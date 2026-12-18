@@ -655,9 +655,10 @@ impl ServiceCore {
     /// An act of the service's **server**, with no pseudo-user (clients see the server's name as its source, as
     /// for uworld's over P10): `Mode` (`channel.mode`), `OpMode` (`channel.opmode`), `ClearMode`
     /// (`channel.clearmode`), `+R` in a mode also `channel.register`; `Kill` (`user.kill`), `Gline` (`gline`), `Jupe`
-    /// (`jupe`), `Kick` (`channel.kick`), `Topic` (`channel.topic`), `Invite` (`channel.invite`), `Sline` (`sline`),
-    /// `UserOpMode` (`user.opmode`, [`ServiceCore::set_user_opmode`]). Checked against the grant at once; apply
-    /// checks again.
+    /// (`jupe`), `Kick` (`channel.kick`), `Topic` (`channel.topic`), `Sline` (`sline`), `UserOpMode` (`user.opmode`,
+    /// [`ServiceCore::set_user_opmode`]). Checked against the grant at once; apply checks again. `Invite` is refused
+    /// here (`service: an invite needs a pseudo-user (by)`): an invite comes from a user, as ircu2's `ms_invite` has
+    /// it, so a service invites through [`ServiceCore::pseudo_act`].
     pub fn server_act(&mut self, now: Time, act: ServiceAct) -> Result<RequestId, SubmitError> {
         self.submit(now, InjectOp::ServiceAct { act, by: None })
     }

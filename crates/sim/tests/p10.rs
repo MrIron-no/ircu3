@@ -3979,8 +3979,8 @@ fn p10_service_bot_recreates_a_channel() {
 
 /// A service member's invite of a P10 user (`ServiceAct::Invite`): with its pseudo-user, a channel service (`+k`)
 /// not on the channel, it reaches the tree as that pseudo-user's `I`, which ircu2's `ms_invite` takes from a channel
-/// service (`ircd/m_invite.c:282`), and the P10 user joins past `+i`. The member's server-sourced act sends nothing:
-/// `ms_invite` refuses an invite from a server.
+/// service (`ircd/m_invite.c:282`), and the P10 user joins past `+i`. The member's server-sourced act is refused when
+/// submitted: `ms_invite` refuses an invite from a server.
 fn service_invites_p10_user(seed: u64) -> [u8; 32] {
     use ircu3_core::event::ServiceAct;
     use ircu3_core::service::{Scope, ServiceGrant};
@@ -4049,22 +4049,33 @@ fn service_invites_p10_user(seed: u64) -> [u8; 32] {
             .collect()
     };
 
-    // The server's own act: applied on the mesh, nothing for the tree.
+    // The server's own act: refused when submitted (an invite comes from a user), so nothing for the mesh or the
+    // tree.
     let mark = w.p10_peer().expect("peer").received.len();
-    inject(
-        &mut w,
-        "x",
-        InjectOp::ServiceAct {
-            act: ServiceAct::Invite {
-                channel: "#closed".into(),
-                target,
+    let r = w
+        .inject(
+            "x",
+            InjectOp::ServiceAct {
+                act: ServiceAct::Invite {
+                    channel: "#closed".into(),
+                    target,
+                },
+                by: None,
             },
-            by: None,
-        },
-    );
+        )
+        .expect("x");
     settle(&mut w, seed, "service invites: server-sourced");
     assert!(
-        chan(&w, "h1", "#closed")
+        matches!(
+            w.inject_outcome(r),
+            Some(ircu3_sim::InjectOutcome::Refused { reason })
+                if reason == ircu3_node::node::SERVER_INVITE_REFUSED
+        ),
+        "seed {seed}: {:?}",
+        w.inject_outcome(r)
+    );
+    assert!(
+        !chan(&w, "h1", "#closed")
             .expect("#closed")
             .invites
             .contains(&target),

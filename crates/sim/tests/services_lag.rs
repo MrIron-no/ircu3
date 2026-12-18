@@ -403,13 +403,18 @@ fn under(seed: u64, p: Profile) -> Report {
                 text: "set under lag".into(),
             },
         ),
-        act(
-            &mut w,
-            ServiceAct::Invite {
-                channel: "#chan".into(),
-                target: carol,
+        // An invite comes from a user: X's.
+        w.inject(
+            "x",
+            InjectOp::ServiceAct {
+                act: ServiceAct::Invite {
+                    channel: "#chan".into(),
+                    target: carol,
+                },
+                by: Some(X),
             },
-        ),
+        )
+        .expect("x"),
         act(
             &mut w,
             ServiceAct::Kill {

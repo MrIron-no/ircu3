@@ -107,7 +107,7 @@ P10. The server-sourced acts (`ServiceAct`, variant order append-only):
 | `Jupe` | `jupe` | `server`, `reason`, `expire_ms`, `active` | `JupeSet`'s rules; a deactivation keeps the reason and expiry; deactivating a server without a live jupe changes nothing |
 | `Kick` | `channel.kick` | `channel`, `target`, `reason` | the member leaves; never a `+k` user |
 | `Topic` | `channel.topic` | `channel`, `text` | the topic (empty clears it) |
-| `Invite` | `channel.invite` | `channel`, `target` | the invite list of an existing channel |
+| `Invite` | `channel.invite` | `channel`, `target` | the invite list of an existing channel; with a pseudo-user (`by`) only: a server's invite is refused when submitted, as ircu2's `ms_invite` refuses one |
 | `Sline` | `sline` | `pattern`, `active`, `expire`, `types` | an S-line (ircu2's `SL`), ordered by the act's stamp |
 | `UserOpMode` | `user.opmode` | `target`, `mode` (`Oper`, `Deoper`, `HideHost`), `class` (with `Oper` only; `None`: the grant's default) | ircu2's `OPMODE <nick> +o\|-o\|+x` (`ms_opmode`), applied as a uworld server's `OM` over P10 (below) |
 

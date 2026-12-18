@@ -1147,7 +1147,8 @@ fn a_service_server_kicks_kills_and_glines() {
             assert_eq!(topic.set_by, "x.simnet", "seed {seed}: {n}");
         }
 
-        // INVITE: carol may join the `+i` channel.
+        // INVITE: refused from the server (an invite comes from a user, as ircu2's `ms_invite` has it); carol is
+        // still kept out of the `+i` channel until a channel operator invites her.
         let r = server_act(
             &mut w,
             "x",
@@ -1157,12 +1158,17 @@ fn a_service_server_kicks_kills_and_glines() {
             },
         );
         w.run_for_ms(1_000);
-        assert!(confirmed(&w, r), "seed {seed}");
-        let lines = w.client_take_lines(c);
-        assert!(
-            has(&lines, ":x.simnet INVITE carol :#chan"),
-            "seed {seed}: {lines:?}"
+        assert_eq!(
+            refused(&w, r).as_deref(),
+            Some(ircu3_node::node::SERVER_INVITE_REFUSED),
+            "seed {seed}"
         );
+        let lines = w.client_take_lines(c);
+        assert!(!has(&lines, " INVITE carol "), "seed {seed}: {lines:?}");
+        let lines = ask(&mut w, c, "JOIN #chan");
+        assert!(has(&lines, " 473 "), "seed {seed}: {lines:?}");
+        ask(&mut w, a, "INVITE carol #chan");
+        w.run_for_ms(500);
         let lines = ask(&mut w, c, "JOIN #chan");
         assert!(has(&lines, "JOIN #chan"), "seed {seed}: {lines:?}");
         assert!(!has(&lines, " 473 "), "seed {seed}: {lines:?}");

@@ -9,7 +9,7 @@
 //!   activate a version themselves: a stale service cannot hold the network's rules back (it halts on a version it
 //!   does not support, as any node, until it is upgraded).
 
-use ircu3_core::event::{Event, Payload};
+use ircu3_core::event::{Event, Payload, ServiceAct};
 use ircu3_core::ids::SessionId;
 use ircu3_core::service;
 
@@ -42,6 +42,18 @@ impl Node {
                 format!("service: {}", service::Refusal::NotForServices),
             );
         }
+        // An invite comes from a user, never from a server: ircu2's `ms_invite` refuses a server's
+        // (`ircd/m_invite.c`, "Server attempting to invite"), so the P10 side could not be told of it. A service
+        // invites through one of its pseudo-users (`by`).
+        if matches!(
+            op,
+            InjectOp::ServiceAct {
+                act: ServiceAct::Invite { .. },
+                by: None,
+            }
+        ) {
+            return refuse(self, SERVER_INVITE_REFUSED.to_string());
+        }
         let (payload, session) = service_payload(op);
         let session = session.map(|sid| (sid, self.current_generation(sid)));
         let candidate = Event {
@@ -59,6 +71,9 @@ impl Node {
         self.create_event(candidate.payload, session, Some(request));
     }
 }
+
+/// The refusal of a service member's own `ServiceAct::Invite` without a pseudo-user (`by: None`).
+pub const SERVER_INVITE_REFUSED: &str = "service: an invite needs a pseudo-user (by)";
 
 /// The event of a service member's inject op, unchecked (apply decides): the ordinary mapping, and the parity ops'
 /// payloads without the operator and owner checks of `Node::parity_payload`.

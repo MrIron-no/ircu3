@@ -2111,9 +2111,9 @@ impl Server {
     /// The invites among `inserted` (as shown: a service pseudo-user's act is its `ChannelInvite`) that go to the
     /// peer, as ircu2's `m_invite` sends one toward the target's server (`ircd/m_invite.c:183-185`): a mesh user's
     /// invite of a P10 user that apply let through (the target is in the channel's invite list). A P10 user's own
-    /// invite (`P10Op::Invite`) came from the peer and is not echoed. A service member's server-sourced
-    /// `ServiceAct::Invite` is not sent: ircu2's `ms_invite` refuses an invite from a server ("Server attempting to
-    /// invite", `ircd/m_invite.c:241-247`), and P10 has no other form for it.
+    /// invite (`P10Op::Invite`) came from the peer and is not echoed. A service member's invite without a
+    /// pseudo-user is refused when submitted: ircu2's `ms_invite` refuses an invite from a server ("Server attempting
+    /// to invite", `ircd/m_invite.c:241-247`), and P10 has no other form for it.
     fn p10_invites(&mut self, inserted: &[Event]) {
         for e in inserted {
             let Payload::ChannelInvite {
