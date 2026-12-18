@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ircu3_core::apply::apply;
-use ircu3_core::event::{ChanFlag, Event, ModeChange, Payload, UserModeChange};
+use ircu3_core::apply::{apply, apply_with};
+use ircu3_core::event::{ChanFlag, Event, ModeChange, Payload, SideRef, UserModeChange};
 use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{Generation, Incarnation, OriginId, ServerId, SessionId};
 use ircu3_core::merge::{KillReason, SideState, merge_sides, merge_sides_at};
@@ -618,4 +618,41 @@ fn soft_merge_is_order_free() {
     let ba = merged(vec![b, a]);
     assert_eq!(ab.state.hash(), ba.state.hash());
     assert_eq!(ab, ba);
+}
+
+/// A server cut off (soft), then taken back in by a growth checkpoint (a `Merge` with one side naming it, as when it
+/// restarted and joined the branch by snapshot) is no longer soft: a user it brings afterwards stays when the old
+/// incarnation's `Netsplit` comes.
+#[test]
+fn a_growth_checkpoint_ends_the_soft_split_of_the_server_it_takes_in() {
+    let s = run(whole(), &[partition(1, 30, &[1, 2])]);
+    assert!(s.soft_split.contains_key(&ServerId(3)));
+    let blob = SideState { state: s.clone() };
+    let refs = vec![SideRef {
+        side: servers(&[1, 2, 3]),
+        cut: BTreeMap::new(),
+        max_stamp: Stamp::ZERO,
+        hash: blob.hash(),
+    }];
+    let blobs = BTreeMap::from([(blob.hash(), blob)]);
+    let mut s = s;
+    assert_eq!(
+        apply_with(
+            &mut s,
+            &ev(1, 40, None, Payload::Merge { sides: refs }),
+            &blobs
+        ),
+        Ok(())
+    );
+    assert!(s.soft_split.is_empty(), "{:?}", s.soft_split);
+    const BOX: SessionId = SessionId(0xb3);
+    let s = run(
+        s,
+        &[
+            register(3, 50, BOX, "box"),
+            join(3, 51, BOX, "#new", None),
+            netsplit(1, 60, &[3]),
+        ],
+    );
+    assert!(s.users.contains_key(&BOX), "the new user was removed");
 }

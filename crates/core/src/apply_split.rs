@@ -190,6 +190,10 @@ fn take_in(state: &mut State, sides: &[SideRef]) {
     }
     let servers: BTreeSet<ServerId> = sides.iter().flat_map(|r| r.side.iter().copied()).collect();
     state.absent_since.retain(|s, _| !servers.contains(s));
+    // A server taken in is no longer split off, so its users are no longer soft, as after any other `Merge`
+    // (`merge::merge_sides_at`). Kept, the old soft mark would make the users of a server that restarted and joined
+    // by snapshot soft, and the old incarnation's `Netsplit` would remove them while the server is up.
+    state.soft_split.retain(|s, _| !servers.contains(s));
     state.side = Some(servers);
 }
 
