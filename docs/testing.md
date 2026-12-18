@@ -750,7 +750,7 @@ An explicit `SIM_SEEDS` overrides every default:
 - `just test-full` (CI `lint-test` job): the workspace suites other than the simulator and scenario crates, then every
   simulator suite and scenario in release with `SIM_SEEDS=1000`, except the lag suites (`lag`, `feature_lag`,
   `network_lag`, `services_lag`, `p10_lag`), which then run in release at their default seeds. `just lag-full [seeds]` runs those with more seeds (default 50);
-  it is slow, and its known heavy-loss edge cases are listed under the README's known limits.
+  it is slow, and its known heavy-loss edge cases are listed in [known-issues.md](known-issues.md).
 - `just sim-nightly` (nightly workflow): `SIM_SEEDS=10000` with a time-based `SIM_SEED_BASE`.
 
 ## Mutation check

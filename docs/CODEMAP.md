@@ -300,6 +300,7 @@ Tests: `runtime/tests.rs` (unit and mesh), `runtime/tests/{clients,network,peers
 
 - [docs/ircu-differences.md](ircu-differences.md): where ircu3 deliberately differs from ircu2, and the opt-in extras
 - [docs/mesh-protocol.md](mesh-protocol.md): the mesh protocol and design, start to finish
+- [docs/known-issues.md](known-issues.md): understood bugs that are not fixed yet
 - [docs/roadmap.md](roadmap.md): what is planned after the first release
 - [docs/testing.md](testing.md): seeds, environment variables, writing scenarios
 - [docs/design/split-semantics.md](design/split-semantics.md): netsplits, merge and soft splits

@@ -74,7 +74,8 @@ as new rules versions (see [Rules versions](docs/operating.md#rules-versions)). 
 - Linux for production. Hot reload needs kernel TLS with rekey support, so Linux 6.14 or newer and the `tls` module;
   macOS builds run without hot reload. FreeBSD is planned (see [docs/roadmap.md](docs/roadmap.md)).
 
-See [docs/operating.md](docs/operating.md#limitations) for the full list.
+See [docs/operating.md](docs/operating.md#limitations) for the full list, and [docs/known-issues.md](docs/known-issues.md)
+for known bugs that are not fixed yet.
 
 ## Quick start
 

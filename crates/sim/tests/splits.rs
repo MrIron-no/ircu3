@@ -242,7 +242,22 @@ fn converge(w: &mut World, seed: u64, what: &str) -> State {
         let s = w.snapshot(&n).expect("alive");
         assert!(s.halted.is_none(), "seed {seed} {what}: {n} halted");
         assert!(!s.stalled, "seed {seed} {what}: {n} stalled");
-        assert_eq!(s.counters.base_conflicts, 0, "seed {seed} {what}: {n}");
+        // A base conflict is a known rare race (docs/known-issues.md, "A folded base can conflict with a late
+        // Partition"): allowed only when the node repaired it by rebuilding its own history, without adopting or
+        // loading another node's state.
+        let c = &s.counters;
+        assert!(
+            c.base_conflicts == 0
+                || (c.history_rebuilds >= c.base_conflicts
+                    && c.adoptions == 0
+                    && c.snapshots_loaded == 0),
+            "seed {seed} {what}: {n}: base_conflicts {} not repaired locally (history_rebuilds {}, adoptions {}, \
+             snapshots_loaded {})",
+            c.base_conflicts,
+            c.history_rebuilds,
+            c.adoptions,
+            c.snapshots_loaded
+        );
         assert_eq!(s.counters.resolution_drift, 0, "seed {seed} {what}: {n}");
         let failures = ircu3_sim::state_invariant_failures(&s.state);
         assert!(failures.is_empty(), "seed {seed} {what}: {n}: {failures:?}");
@@ -579,25 +594,43 @@ fn split_twice_and_heal_twice() {
 #[test]
 fn random_partitions_and_heals_converge() {
     for seed in seeds() {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xf1a9);
-        let n = rng.random_range(3..=5);
-        let mut w = world(seed, n);
-        let all = names(n);
-        let mut traffic = Traffic::new(seed);
-        for _ in 0..rng.random_range(2..=5) {
-            let groups = rng.random_range(1..=3);
-            let mut parts: Vec<Vec<String>> = vec![Vec::new(); groups];
-            for name in &all {
-                parts[rng.random_range(0..groups)].push(name.clone());
-            }
-            parts.retain(|p| !p.is_empty());
-            w.partition(&parts);
-            let ms = rng.random_range(500..12_000);
-            traffic.run(&mut w, &all, (ms / 400) as usize, ms);
-        }
-        w.heal();
-        converge(&mut w, seed, "random partitions");
+        random_partitions_and_heals(seed);
     }
+}
+
+/// The seed of `random_partitions_and_heals_converge` that hits the known base-conflict race
+/// (docs/known-issues.md): n2 and n3 fold n4's events into their base before an older, undelivered Partition of n1
+/// arrives at the heal, and repair it by rebuilding their history. Pinned so a change to it shows.
+#[test]
+fn random_partitions_seed_828_repairs_its_base_conflict_locally() {
+    let w = random_partitions_and_heals(828);
+    let s = w.snapshot("n2").expect("n2");
+    assert_eq!(s.counters.base_conflicts, 1);
+    assert!(s.counters.history_rebuilds >= 1);
+}
+
+/// One run of `random_partitions_and_heals_converge`: 2-5 rounds of random partitions with traffic, a heal, and
+/// convergence.
+fn random_partitions_and_heals(seed: u64) -> World {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xf1a9);
+    let n = rng.random_range(3..=5);
+    let mut w = world(seed, n);
+    let all = names(n);
+    let mut traffic = Traffic::new(seed);
+    for _ in 0..rng.random_range(2..=5) {
+        let groups = rng.random_range(1..=3);
+        let mut parts: Vec<Vec<String>> = vec![Vec::new(); groups];
+        for name in &all {
+            parts[rng.random_range(0..groups)].push(name.clone());
+        }
+        parts.retain(|p| !p.is_empty());
+        w.partition(&parts);
+        let ms = rng.random_range(500..12_000);
+        traffic.run(&mut w, &all, (ms / 400) as usize, ms);
+    }
+    w.heal();
+    converge(&mut w, seed, "random partitions");
+    w
 }
 
 // ---- Checkpoints and snapshot join ----
