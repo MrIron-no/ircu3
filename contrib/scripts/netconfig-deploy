@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sign network.toml as the next version of the running network's config chain and post it to a member.
 #
-#   netconfig-deploy [options] [network.toml]
+#   netconfig-deploy [options] [network.toml]          (default: ./network.toml)
 #
 # Steps: fetch the running chain from a member's admin API, sign the file against it (`ircd network sign --current`,
 # so the new version is newer than the running one whatever this machine's clock says), post it, wait until the
@@ -16,6 +16,8 @@
 #   --copy DEST        after it is accepted, copy the file to DEST (scp syntax, e.g. root@hub1:/etc/ircu3/network.toml);
 #                      repeatable
 #   --out DIR          where the fetched chain and the signed file are kept  [default ./netconfig-history]
+#   --no-fetch         sign without the running chain: the version is the signing time, so this machine's clock
+#                      must be ahead of the version the network runs (else the member answers "not newer")
 #   --dry-run          fetch and sign, but do not post
 #   --yes              do not ask before posting
 #
@@ -31,6 +33,7 @@ ssh_host=""
 copies=()
 out="./netconfig-history"
 dry_run=0
+fetch=1
 yes=0
 input=""
 ircd="${IRCD:-ircd}"
@@ -44,6 +47,7 @@ while [ $# -gt 0 ]; do
         --copy) copies+=("$2"); shift 2;;
         --out) out="$2"; shift 2;;
         --dry-run) dry_run=1; shift;;
+        --no-fetch) fetch=0; shift;;
         --yes|-y) yes=1; shift;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
         -*) die "unknown option $1 (see --help)";;
@@ -90,9 +94,13 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 chain="$out/chain-$stamp.json"
 signed="$out/signed-$stamp.json"
 
-echo "fetching the running chain from the member ..."
-api "$url/network-chain" > "$chain" || die "GET /network-chain failed (URL, token, or the member is down)"
-"$ircd" network sign --key "$key" --current "$chain" --out "$signed" "$input"
+if [ "$fetch" = 1 ]; then
+    echo "fetching the running chain from the member ..."
+    api "$url/network-chain" > "$chain" || die "GET /network-chain failed (URL, token, or the member is down)"
+    "$ircd" network sign --key "$key" --current "$chain" --out "$signed" "$input"
+else
+    "$ircd" network sign --key "$key" --out "$signed" "$input"
+fi
 echo "signed $input -> $signed"
 
 if [ "$dry_run" = 1 ]; then
