@@ -91,6 +91,8 @@ A channel a pseudo-user creates by joining it gives it ops, as a services server
 | `sasl.answer` | answer SASL exchanges sent to it | directed query | checked by the asking server |
 | `sline` | the spam filter: set S-lines, answer held messages | `ServiceAct::Sline`, directed query | at most one member holds it; S-lines need the `[sline]` table |
 | `channel.join` | `JOIN` of an existing channel without its join checks | `ChannelJoin` | bans, `+i`, `+k`, `+l`, `+r` and `+Z` are skipped, as ircu2's `ms_join` never checks a services server's `JOIN`; the channel name and BADCHAN are still checked; decided at apply against the grant at the event's position |
+| `channel.burst` | a burst join of a pseudo-user, with op/voice and modes | `ServiceAct::BurstJoin` (pseudo-user only) | one member of an ircu2 `BURST` at the channel's TS (below); `+R` in its modes also `channel.register` |
+| `channel.burst.ts` | a burst join with a TS older than the channel's | `ServiceAct::BurstJoin` | with `channel.burst`; wipes the channel's modes, bans, topic and every member's op and voice first, as an older `BURST` |
 
 **Acting as a pseudo-user or as the server.** An act may be authored by one of the service's pseudo-users (the
 event's `session`), whose nick is then the setter IRCu shows (a G-line's, a ban's, a topic's), or by the service's
@@ -110,6 +112,30 @@ P10. The server-sourced acts (`ServiceAct`, variant order append-only):
 | `Invite` | `channel.invite` | `channel`, `target` | the invite list of an existing channel; with a pseudo-user (`by`) only: a server's invite is refused when submitted, as ircu2's `ms_invite` refuses one |
 | `Sline` | `sline` | `pattern`, `active`, `expire`, `types` | an S-line (ircu2's `SL`), ordered by the act's stamp |
 | `UserOpMode` | `user.opmode` | `target`, `mode` (`Oper`, `Deoper`, `HideHost`), `class` (with `Oper` only; `None`: the grant's default) | ircu2's `OPMODE <nick> +o\|-o\|+x` (`ms_opmode`), applied as a uworld server's `OM` over P10 (below) |
+| `BurstJoin` | `channel.burst` (an older TS also `channel.burst.ts`; `+R` also `channel.register`) | `channel`, `ts` (`None`: the channel's, or now for a new one), `modes` (the channel modes to add), `op`, `voice` | with a pseudo-user (`by`) only, refused without one when submitted and at apply; the pseudo-user joins as one member of an ircu2 `BURST` (below) |
+
+**Burst joins** (`BurstJoin`, GNUWorld's `xServer::JoinChannel`, `src/server.cc`). A GNUWorld client joins a
+channel through its server's `BURST` while that server bursts, and later with its own `J` and a `+o` from its server;
+either way it may join an existing channel opped, at the channel's TS (GNUWorld never bursts a newer TS than the
+channel's: it takes the channel's). Every node applies the act as one member of an ircu2 `BURST` (`m_burst.c`
+`ms_burst`, core's `strict::burst`):
+
+- **No such channel**: created at `ts` (`None`: the event's time) with exactly `modes`, the pseudo-user joined with
+  `op`/`voice` (as ircu2 creates a channel from a `BURST`).
+- **The channel exists, `ts` `None` or not older**: the channel's TS is kept, the pseudo-user joins with
+  `op`/`voice` (already a member: the status is added), `modes` are added as an equal-TS `BURST` adds them (flags
+  or'ed, the smaller key and limit, `+s` drops `+p`). Nobody else's status changes.
+- **`ts` older than the channel's** (`channel.burst.ts`): as an older `BURST` (`m_burst.c` 281-360) and GNUWorld's
+  `removeAllChanModes`, the channel's modes, key, limit, bans, ban exceptions, topic and every member's op and voice
+  are wiped, the channel takes `ts`, then the pseudo-user joins with its status and `modes` are set. Unlike ircu2's
+  older `BURST`, no member is kicked as a net rider: the P10 side kicks its own.
+
+Clients see what an ircu2 client sees of a netjoin member: the `JOIN`, then a server `MODE` with the status and modes
+(for the wipe, first the server `MODE` removing the others' op and voice). Over P10 (p10-border.md): while the
+service's server is still in its netjoin (introduced, before its `EB`), the membership is part of that server's
+`BURST`; afterwards the pseudo-user's `J` (or `C` for a channel the P10 side lacks) and `<service server> M #chan +o
+<pseudo> <ts>`, as GNUWorld sends them (`server.cc` 1478-1497); an older TS goes as a `BURST` from the service's
+server, which ircu2 takes outside a net burst and applies with its TS rules.
 
 **Operator grants by a service** (`UserOpMode`, GNUWorld `mod.ccontrol`'s remote oper). ircu2's user `OPMODE` is
 the only way a server makes a user an operator, and the act applies it exactly as the P10 border applies a uworld

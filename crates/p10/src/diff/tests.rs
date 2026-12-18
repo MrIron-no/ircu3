@@ -868,12 +868,177 @@ fn a_new_member_is_a_netjoin_ended_by_its_eb_and_ea() {
         vec![
             format!("AB S hub2.net 2 0 {later} J10 AD]]] +6 :the mesh"),
             "AD N Bob 1 1001 ~u h.example DAAAIF ADAAA :real".to_string(),
-            "ADAAA C #c 500".to_string(),
+            "AD B #c 500 ADAAA:o".to_string(),
             "AD EB".to_string(),
             "AD EA".to_string(),
         ]
     );
     assert!(!m.ours[&sn("AD")].bursting);
+}
+
+/// A member that (re)joins brings its users' memberships as its own burst, as an ircu2 hub relays the `BURST` of a
+/// server linking behind it (`ms_burst` relays from the linking server, `m_burst.c`; packed as `send_channel_modes`,
+/// `channel.c`): `<member> B #c <ts> <members>` before its `EB`, ops and voices in the member list, with the
+/// channel's modes and bans only where the peer takes them from the burst (no channel there, or an older TS). A user
+/// joining later still goes as `J` and a server `M`.
+#[test]
+fn a_joining_member_bursts_its_memberships_before_its_eb() {
+    let mut m = mirror();
+    let one = tree_target(false);
+    burst(&mut m, &one, NOW);
+    run(&mut m, "AF N Fred 1 900 ~f f.example DAAAIF AFAAA :fred");
+    run(&mut m, "AFAAA C #c 500");
+    run(&mut m, "AF M #c +nt 500");
+    let mut both = tree_target(true);
+    let mut carol = muser("Carol", 1002);
+    carol.channels.insert("#c".into());
+    both.users.insert(cn("ADAAB"), carol);
+    both.sessions.insert(SessionId(101), cn("ADAAB"));
+    both.sessions.insert(SessionId(1000), cn("AFAAA"));
+    let mut c = chan(
+        "#c",
+        500,
+        &[
+            (cn("ADAAA"), op()),
+            (
+                cn("ADAAB"),
+                MMember {
+                    op: None,
+                    voice: true,
+                },
+            ),
+            (cn("AFAAA"), op()),
+        ],
+    );
+    c.modes.flags = BTreeSet::from(['n', 't']);
+    both.channels.insert("#c".into(), c);
+    let mut new = chan("#new", 700, &[(cn("ADAAA"), op())]);
+    new.modes.flags = BTreeSet::from(['s']);
+    new.bans = vec!["*!*@bad.example".into()];
+    both.channels.insert("#new".into(), new);
+    both.users
+        .get_mut(&cn("ADAAA"))
+        .expect("bob")
+        .channels
+        .insert("#new".into());
+    let later = NOW + 5;
+    let lines = wires(&diff(
+        &mut m,
+        &both,
+        &Hints::default(),
+        &NumnickTable::of_target(&one),
+        &Foreigners,
+        later,
+    ));
+    assert_eq!(
+        lines,
+        vec![
+            format!("AB S hub2.net 2 0 {later} J10 AD]]] +6 :the mesh"),
+            "AD N Bob 1 1001 ~u h.example DAAAIF ADAAA :real".to_string(),
+            "AD N Carol 1 1002 ~u h.example DAAAIF ADAAB :real".to_string(),
+            "AD B #c 500 ADAAB:v,ADAAA:o".to_string(),
+            "AD B #new 700 +s ADAAA:o :%*!*@bad.example".to_string(),
+            "AD EB".to_string(),
+            "AD EA".to_string(),
+        ]
+    );
+    assert_eq!(m.channels["#c"].members[&cn("ADAAA")], op());
+    assert!(m.channels["#c"].members[&cn("ADAAB")].voice);
+    assert_eq!(m.channels["#c"].members[&cn("AFAAA")], op());
+    assert_eq!(
+        run_diff(&mut m, &both, &Hints::default()),
+        Vec::<String>::new()
+    );
+    // A later arrival of a user of the member, now past its EB: JOIN and a server MODE.
+    let mut later_t = both.clone();
+    later_t
+        .channels
+        .get_mut("#new")
+        .expect("#new")
+        .members
+        .insert(cn("ADAAB"), op());
+    later_t
+        .users
+        .get_mut(&cn("ADAAB"))
+        .expect("carol")
+        .channels
+        .insert("#new".into());
+    assert_eq!(
+        run_diff(&mut m, &later_t, &Hints::default()),
+        vec![
+            "ADAAB J #new 700".to_string(),
+            "AB M #new +o ADAAB 700".to_string()
+        ]
+    );
+}
+
+/// A service's burst join after its server's `EB` (a [`Hints::burst_joins`] hint naming the service's P10 server)
+/// goes as GNUWorld's `xServer::JoinChannel` sends it past its burst (`server.cc` 1478-1497): the pseudo-user's `J`
+/// with the channel's TS, then `<its server> M #c +o <pseudo> <ts>`; an older TS as a `BURST` from that server, which
+/// ircu2 takes outside a net burst (`m_burst.c` 203-206) and applies with its TS rules, wiping the peer's side.
+#[test]
+fn a_burst_join_after_the_burst_is_a_join_and_a_server_mode() {
+    let mut m = mirror();
+    let both = tree_target(true);
+    burst(&mut m, &both, NOW);
+    run(&mut m, "AF N Fred 1 900 ~f f.example DAAAIF AFAAA :fred");
+    run(&mut m, "AFAAA J #c 500");
+    run(&mut m, "AF M #c +o AFAAA 500");
+    let mut t = both.clone();
+    t.sessions.insert(SessionId(1000), cn("AFAAA"));
+    t.channels
+        .get_mut("#c")
+        .expect("#c")
+        .members
+        .insert(cn("AFAAA"), op());
+    t.channels
+        .get_mut("#c")
+        .expect("#c")
+        .members
+        .insert(cn("ACAAA"), op());
+    t.users
+        .get_mut(&cn("ACAAA"))
+        .expect("alice")
+        .channels
+        .insert("#c".into());
+    let hints = Hints {
+        burst_joins: BTreeMap::from([("#c".to_string(), sn("AC"))]),
+        ..Hints::default()
+    };
+    let nn = numnicks(&t);
+    assert_eq!(
+        wires(&diff(&mut m, &t, &hints, &nn, &Foreigners, NOW)),
+        vec![
+            "ACAAA J #c 500".to_string(),
+            "AC M #c +o ACAAA 500".to_string()
+        ]
+    );
+    // An older TS: the mesh wiped its side and took it; a BURST from the service's server makes the peer do the same.
+    let mut older = t.clone();
+    let c = older.channels.get_mut("#c").expect("#c");
+    c.ts = 400;
+    c.modes.flags = BTreeSet::from(['s']);
+    for (n, member) in c.members.iter_mut() {
+        if *n != cn("ACAAA") {
+            *member = MMember::default();
+        }
+    }
+    assert_eq!(
+        wires(&diff(&mut m, &older, &hints, &nn, &Foreigners, NOW)),
+        vec![
+            "AC B #c 400 +s ADAAA,ACAAA:o".to_string(),
+            // A member the peer had already joined keeps its op through an older BURST (`m_burst.c` 559-567).
+            "AC M #c -o ADAAA 400".to_string(),
+        ]
+    );
+    let pc = &m.channels["#c"];
+    assert_eq!(pc.ts, 400);
+    assert!(pc.members[&cn("ACAAA")].op.is_some());
+    assert!(pc.members[&cn("AFAAA")].op.is_none() && pc.members[&cn("ADAAA")].op.is_none());
+    assert_eq!(
+        run_diff(&mut m, &older, &Hints::default()),
+        Vec::<String>::new()
+    );
 }
 
 /// A member split off for good goes with one SQUIT (no QUIT per user); when it comes back it is introduced as a
@@ -908,7 +1073,7 @@ fn a_split_member_is_one_squit_and_comes_back_as_a_netjoin() {
         vec![
             format!("AB S hub2.net 2 0 {later} J10 AD]]] +6 :the mesh"),
             "AD N Bob 1 1001 ~u h.example DAAAIF ADAAA :real".to_string(),
-            "ADAAA C #c 500".to_string(),
+            "AD B #c 500 ADAAA:o".to_string(),
             "AD EB".to_string(),
             "AD EA".to_string(),
         ]

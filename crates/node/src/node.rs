@@ -796,7 +796,7 @@ pub use p10::{
 };
 pub use parity::ParityRefusal;
 pub use resume::ResumeRefusal;
-pub use service::SERVER_INVITE_REFUSED;
+pub use service::{SERVER_BURST_JOIN_REFUSED, SERVER_INVITE_REFUSED};
 
 #[cfg(test)]
 mod tests;

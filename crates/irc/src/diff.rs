@@ -153,8 +153,13 @@ pub enum ModeMade {
 pub struct Hints {
     /// `UserQuit` (and `ResumeExpire`) by session.
     pub quits: BTreeMap<SessionId, ReasonHint>,
-    /// `ChannelPart` by (channel, session).
+    /// `ChannelPart` (and a P10 `L`) by (channel, session).
     pub parts: BTreeMap<(String, SessionId), ReasonHint>,
+    /// A P10 `JOIN 0` by session: the user left every channel, with IRCu's reason ([`PART_ALL_REASON`]). A
+    /// `parts` hint of the same channel comes first.
+    ///
+    /// [`PART_ALL_REASON`]: crate::commands::join::PART_ALL_REASON
+    pub part_all: BTreeMap<SessionId, ReasonHint>,
     /// `ChannelKick` by (channel, target).
     pub kicks: BTreeMap<(String, SessionId), KickHint>,
     /// Channel mode events by channel, in event order.
@@ -337,11 +342,24 @@ impl Hints {
                         },
                     );
                 }
-                P10Op::Part { session, channel } => {
+                P10Op::Part {
+                    session,
+                    channel,
+                    reason,
+                } => {
                     self.parts.insert(
                         (casefold_rfc1459(channel), *session),
                         ReasonHint {
-                            reason: String::new(),
+                            reason: reason.clone(),
+                            at_ms,
+                        },
+                    );
+                }
+                P10Op::PartAll { session } => {
+                    self.part_all.insert(
+                        *session,
+                        ReasonHint {
+                            reason: crate::commands::join::PART_ALL_REASON.to_string(),
                             at_ms,
                         },
                     );
@@ -877,12 +895,14 @@ impl Differ<'_> {
                 at_ms: k.at_ms,
             });
         }
-        self.ctx.hints.parts.get(&hk).map(|p| ClientLine::Part {
-            who: self.old_prefix(id),
-            channel: chan.name.clone(),
-            reason: p.reason.clone(),
-            at_ms: p.at_ms,
-        })
+        let part = self.ctx.hints.parts.get(&hk);
+        part.or_else(|| self.ctx.hints.part_all.get(&id))
+            .map(|p| ClientLine::Part {
+                who: self.old_prefix(id),
+                channel: chan.name.clone(),
+                reason: p.reason.clone(),
+                at_ms: p.at_ms,
+            })
     }
 
     /// Step 2.

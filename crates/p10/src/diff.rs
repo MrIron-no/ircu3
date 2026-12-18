@@ -68,6 +68,10 @@ pub struct Hints {
     pub member_modes: BTreeMap<String, Vec<(SessionId, char)>>,
     /// The last topic setter of a channel.
     pub topic_actors: BTreeMap<String, SessionId>,
+    /// Channels a service member's pseudo-user burst-joined (`ServiceAct::BurstJoin`), with the P10 server of that
+    /// member: past its burst the channel's mode changes come from that server, as GNUWorld sends its `+o` (`server.cc`
+    /// 1486-1491), unless a mesh user's do; an older TS goes as its `BURST`.
+    pub burst_joins: BTreeMap<String, ServerNumeric>,
 }
 
 /// Who a mesh kill comes from on the peer (ircu2 `do_kill`'s `sptr`).
@@ -379,6 +383,9 @@ pub fn diff_with(
         }
     }
     diff_user_attributes(&mut out, target);
+    for n in &joining {
+        burst_joining(&mut out, target, *n);
+    }
     let keys: BTreeSet<String> = target
         .channels
         .keys()
@@ -395,6 +402,47 @@ pub fn diff_with(
         out.emit(Message::new(Source::Server(n), Body::EobAck));
     }
     out.lines
+}
+
+/// The channel memberships of `server`, one of ours joining the peer (introduced bursting by this diff), as its own
+/// burst before its `EB`: as an ircu2 hub relays the `BURST` of a server linking behind it, from that server
+/// (`ms_burst` relays with the linking server as the source, `m_burst.c`), packed as `send_channel_modes`
+/// (`channel.c`). Ops and voices ride in the member list. Where the peer has no channel, or one newer than the mesh's,
+/// the burst carries the mesh's timestamp, modes and bans, which the peer takes (an older `BURST` wipes its side,
+/// `m_burst.c` 281-360); otherwise only the members, at the peer's timestamp, so their status merges (equal TS,
+/// 361-365) and the modes are left to [`diff_modes`], which names their actor. Users of `server` joining later go as
+/// `JOIN`/`CREATE` and a `MODE` ([`diff_channel`]).
+fn burst_joining(out: &mut Out, target: &Target, server: ServerNumeric) {
+    for (key, tc) in &target.channels {
+        let mc = out.mirror.channels.get(key);
+        let members: Vec<BurstMember> = tc
+            .members
+            .iter()
+            .filter(|(n, _)| n.server == server && out.mirror.users.contains_key(n))
+            .filter(|(n, _)| mc.is_none_or(|c| !c.members.contains_key(n)))
+            .map(|(n, m)| burst_member(*n, m))
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let peer_ts = mc.map(|c| c.ts).filter(|ts| *ts != 0);
+        let lines = match peer_ts {
+            Some(ts) if tc.ts == 0 || tc.ts >= ts => {
+                pack_burst(server, &tc.name, ts, &BurstModes::default(), &members, &[])
+            }
+            _ => pack_burst(
+                server,
+                &tc.name,
+                tc.ts,
+                &burst_modes(tc),
+                &members,
+                &tc.bans,
+            ),
+        };
+        for m in lines {
+            out.emit(m);
+        }
+    }
 }
 
 /// G-lines and jupes the mesh has newer than the peer.
@@ -549,7 +597,14 @@ fn diff_channel(
     key: &str,
 ) {
     let tc = target.channels.get(key);
-    // A mesh channel older than the peer's: BURST with the older timestamp.
+    // The server of ours a service's burst join names, if the peer knows it.
+    let burst_server = hints
+        .burst_joins
+        .get(key)
+        .copied()
+        .filter(|n| out.mirror.ours.contains_key(n));
+    // A mesh channel older than the peer's: BURST with the older timestamp (from the server of a service's burst join
+    // that took it, as GNUWorld bursts it; else from ours).
     if let (Some(tc), Some(mc)) = (tc, out.mirror.channels.get(key))
         && tc.ts != 0
         && tc.ts < mc.ts
@@ -577,7 +632,8 @@ fn diff_channel(
                 },
             ));
         } else {
-            for m in pack_burst(out.mirror.our, &tc.name, tc.ts, &modes, &ours, &tc.bans) {
+            let from = burst_server.unwrap_or(out.mirror.our);
+            for m in pack_burst(from, &tc.name, tc.ts, &modes, &ours, &tc.bans) {
                 out.emit(m);
             }
         }
@@ -675,12 +731,20 @@ fn diff_channel(
             )),
         }
     }
-    diff_modes(out, tc, hints, target, key);
+    diff_modes(out, tc, hints, target, key, burst_server);
     diff_topic(out, tc, hints, target, key);
 }
 
-/// Channel modes, bans and member status.
-fn diff_modes(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key: &str) {
+/// Channel modes, bans and member status: from the last mesh user that changed them while an op, else from
+/// `server` (a service's burst join), else from ours.
+fn diff_modes(
+    out: &mut Out,
+    tc: &MChannel,
+    hints: &Hints,
+    target: &Target,
+    key: &str,
+    server: Option<ServerNumeric>,
+) {
     let Some(mc) = out.mirror.channels.get(key).cloned() else {
         return;
     };
@@ -769,7 +833,9 @@ fn diff_modes(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key:
     for chunk in mode_chunks(&mc.name, &changes) {
         let source = actor
             .filter(|a| out.mirror.is_op(&mc.name, *a))
-            .map_or(out.server(), Source::User);
+            .map(Source::User)
+            .or(server.map(Source::Server))
+            .unwrap_or(out.server());
         let ts = out
             .mirror
             .channels

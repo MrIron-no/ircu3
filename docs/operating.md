@@ -931,8 +931,8 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
 
 - **Scopes**: `pseudo`, `channel.mode`, `channel.opmode`, `channel.clearmode`, `channel.kick`, `channel.topic`,
   `channel.invite`, `channel.register`, `account.set`, `user.mode`, `user.opmode`, `user.kill`, `gline`, `jupe`,
-  `broadcast`, `wallops`, `server.notice`, `query.answer`, `sasl.answer`, `sline`, `channel.join` (what each allows:
-  service-members.md §2).
+  `broadcast`, `wallops`, `server.notice`, `query.answer`, `sasl.answer`, `sline`, `channel.join`, `channel.burst`,
+  `channel.burst.ts` (what each allows: service-members.md §2).
   Without a scope a pseudo-user is an ordinary user under IRCu's rules. A service may also act and speak as its
   server, with no pseudo-user: `MODE`/`OPMODE`/`CLEARMODE`, `KICK`, `TOPIC`, `INVITE` (its channel scopes), `KILL`
   (`user.kill`), G-lines of every mask form and their deactivation (`gline`), jupes (`jupe`), accounts
@@ -944,8 +944,17 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
   is still the scope, never the pseudo-user's operator status. An unknown scope name is refused by `ircd network
   sign`, and so is a second member holding `sline`.
 - **Joining channels** (`channel.join`): the service's pseudo-users join past bans, `+i`, `+k`, `+l`, `+r` and `+Z`,
-  as ircu2 never checks a services server's `JOIN`. With or without it, a channel a pseudo-user creates gives it no
-  ops (as a services `JOIN` over P10): the service sets them with `MODE` or `OPMODE`.
+  as ircu2 never checks a services server's `JOIN`. With or without it, a pseudo-user that creates a channel gets op,
+  as a client's `CREATE` does (ircu2's `C`); joining a channel that exists gives no op, as for any user: a burst
+  join (below) or `MODE`/`OPMODE` gives it then.
+- **Burst joins** (`channel.burst`, GNUWorld's `xServer::JoinChannel`): a pseudo-user joins a channel as one member
+  of an ircu2 `BURST`, with op or voice and modes. A missing channel is created at the given TS (none: now) with
+  exactly those modes; an existing one keeps its TS (a newer TS given is the channel's, as GNUWorld bursts it) and
+  the modes are added, so a service can join an existing channel opped. A TS older than the channel's also needs
+  `channel.burst.ts`: the channel takes it and its modes, bans, topic and every member's op and voice are wiped first,
+  as an older `BURST` does. Clients see the `JOIN` and then a server `MODE`, as for a netjoin. Over P10 it is part of
+  the service server's burst while that is on its way, else the pseudo-user's `J` and a `MODE` from the service's
+  server (an older TS: a `BURST` from it).
 - **Pseudo-users shown as operators** (`o` in `umodes`): the service introduces them `+o`, one event per
   pseudo-user, and every server shows them as operators (`WHOIS` `313`, `WHO` `*`, `LUSERS`, `+o` over P10). That is
   all `+o` is for them: they have no operator class and no privilege; what they may do is the grant's scopes.
@@ -983,8 +992,8 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
   halts on a version it does not support.
 - **Compatibility**: builds before service members refuse a config with them; cservice-api's chain verifier needs the
   `services` field and the `service` role (netchain vectors `services*.json`) before it follows such a chain. The
-  scope bits are append-only: `channel.invite` is bit 17, `sline` bit 18, `user.opmode` bit 19 and `channel.join`
-  bit 20. The grant's
+  scope bits are append-only: `channel.invite` is bit 17, `sline` bit 18, `user.opmode` bit 19, `channel.join`
+  bit 20, `channel.burst` bit 21 and `channel.burst.ts` bit 22. The grant's
   `oper_classes` is its last field, a list of class names (the netchain vectors `services-opmode*.json` cover it); a
   verifier without it refuses every config with service members.
 

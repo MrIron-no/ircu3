@@ -125,7 +125,9 @@ configuration are judged by the old grant, events after it by the new one, on ev
   rules and needs no scope for that. A pseudo-user that joins a channel that does not exist creates it and is opped,
   as a services server's `CREATE` does over P10. A scope is authority beyond that. `channel.join`, for example, lets
   it join an existing channel past `+i`, `+k`, `+l`, bans, `+r` and `+Z`, as ircu2 never checks a services server's
-  `JOIN`.
+  `JOIN`. `channel.burst` lets a pseudo-user join as one member of an ircu2 `BURST` (`ServiceAct::BurstJoin`,
+  GNUWorld's `xServer::JoinChannel`): opped or voiced and with modes, at the channel's TS; with `channel.burst.ts` at
+  an older TS, which wipes the channel's modes, bans, topic and every member's status as an older `BURST` does.
 - **A service acts as a pseudo-user or as its server.** An act (`ServiceAct`: a forced mode, a kick, a kill, a
   G-line, ...) may name one of the service's pseudo-users as its source (`by`). It is then checked against the
   service's grant, not against anything the pseudo-user is in IRC terms, and shown to clients and to P10 as that

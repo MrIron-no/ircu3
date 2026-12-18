@@ -54,6 +54,17 @@ impl Node {
         ) {
             return refuse(self, SERVER_INVITE_REFUSED.to_string());
         }
+        // A burst join joins one of the service's pseudo-users: there is no server form (GNUWorld's
+        // `xServer::JoinChannel` joins an `xClient`).
+        if matches!(
+            op,
+            InjectOp::ServiceAct {
+                act: ServiceAct::BurstJoin { .. },
+                by: None,
+            }
+        ) {
+            return refuse(self, SERVER_BURST_JOIN_REFUSED.to_string());
+        }
         let (payload, session) = service_payload(op);
         let session = session.map(|sid| (sid, self.current_generation(sid)));
         let candidate = Event {
@@ -74,6 +85,9 @@ impl Node {
 
 /// The refusal of a service member's own `ServiceAct::Invite` without a pseudo-user (`by: None`).
 pub const SERVER_INVITE_REFUSED: &str = "service: an invite needs a pseudo-user (by)";
+
+/// The refusal of a service member's own `ServiceAct::BurstJoin` without a pseudo-user (`by: None`).
+pub const SERVER_BURST_JOIN_REFUSED: &str = "service: a burst join needs a pseudo-user (by)";
 
 /// The event of a service member's inject op, unchecked (apply decides): the ordinary mapping, and the parity ops'
 /// payloads without the operator and owner checks of `Node::parity_payload`.

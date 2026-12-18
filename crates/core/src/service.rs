@@ -68,10 +68,17 @@ pub enum Scope {
     /// `JOIN` from one of its pseudo-users without the join checks of an existing channel (bans, `+i`, `+k`, `+l`,
     /// `+r`, `+Z`), as ircu2 never checks a JOIN from a U-lined server's user (`m_join.c` `ms_join`).
     ChannelJoin,
+    /// A burst join of one of its pseudo-users (`ServiceAct::BurstJoin`): it joins a channel as one member of an ircu2
+    /// `BURST` (`m_burst.c`), with op or voice and modes, at the channel's TS, as GNUWorld's `xServer::JoinChannel`
+    /// does (`server.cc`).
+    ChannelBurst,
+    /// With [`Scope::ChannelBurst`], a burst join with a TS older than the channel's: the channel takes it and its
+    /// modes, bans, topic and every member's op and voice are wiped (`m_burst.c` 281-360).
+    ChannelBurstTs,
 }
 
 /// Every scope, in bit order.
-pub const SCOPES: [Scope; 21] = [
+pub const SCOPES: [Scope; 23] = [
     Scope::Pseudo,
     Scope::ChannelMode,
     Scope::ChannelOpmode,
@@ -93,6 +100,8 @@ pub const SCOPES: [Scope; 21] = [
     Scope::Sline,
     Scope::UserOpmode,
     Scope::ChannelJoin,
+    Scope::ChannelBurst,
+    Scope::ChannelBurstTs,
 ];
 
 impl Scope {
@@ -120,6 +129,8 @@ impl Scope {
             Scope::Sline => "sline",
             Scope::UserOpmode => "user.opmode",
             Scope::ChannelJoin => "channel.join",
+            Scope::ChannelBurst => "channel.burst",
+            Scope::ChannelBurstTs => "channel.burst.ts",
         }
     }
 
@@ -782,6 +793,29 @@ pub(crate) fn check(
                             .is_some_and(|c| rules::oper_class_exists(state, c))
                     {
                         return Err(Refusal::OperClass);
+                    }
+                }
+                ServiceAct::BurstJoin {
+                    channel, ts, modes, ..
+                } => {
+                    // A burst join is a pseudo-user's: there is no server form.
+                    if by.is_none() {
+                        return Err(Refusal::Malformed);
+                    }
+                    need(Scope::ChannelBurst)?;
+                    if modes.registered {
+                        need(Scope::ChannelRegister)?;
+                    }
+                    let older = state
+                        .channels
+                        .get(&rules::casefold_rfc1459(channel))
+                        .is_some_and(|c| {
+                            ts.is_some_and(|ts| {
+                                ts != 0 && ts < crate::p10::strict::ts_of(c.created)
+                            })
+                        });
+                    if older {
+                        need(Scope::ChannelBurstTs)?;
                     }
                 }
                 ServiceAct::Sline { pattern, .. } => {

@@ -1301,6 +1301,7 @@ fn create_and_join_follow_their_ts() {
                 P10Op::Part {
                     session: P2,
                     channel: "#c".into(),
+                    reason: "bye".into(),
                 },
             ],
         )],

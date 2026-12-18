@@ -1314,6 +1314,50 @@ fn ipv6_clients_reach_the_peer_in_the_ipv6_form() {
     assert!(nick.contains(" CABA24_AAF ABAA"), "{nick}");
 }
 
+/// A P10 `L` keeps its reason for mesh clients as ircu2's `joinbuf_join` renders it (`channel.c` 3682-3685): `PART
+/// #c :reason`, and the bare `PART #c` for none or an empty one (`m_part.c` 202); `J 0` parts with IRCu's `Left all
+/// channels` (`m_join.c` 81).
+#[test]
+fn mesh_clients_see_p10_part_reasons() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.cmd(alice, "JOIN #chan");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("BAAAA J #chan");
+    b.take(alice);
+    b.peer("BAAAA L #chan :gone fishing");
+    let lines = b.take(alice);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with(":Clone!clone@fake.p10.example PART #chan :gone fishing")),
+        "{lines:?}"
+    );
+    for part in ["BAAAA L #chan", "BAAAA L #chan :"] {
+        b.peer("BAAAA J #chan");
+        b.take(alice);
+        b.peer(part);
+        let lines = b.take(alice);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.ends_with(":Clone!clone@fake.p10.example PART #chan")),
+            "{part}: {lines:?}"
+        );
+    }
+    b.peer("BAAAA J #chan");
+    b.take(alice);
+    b.peer("BAAAA J 0");
+    let lines = b.take(alice);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with(":Clone!clone@fake.p10.example PART #chan :Left all channels")),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn mesh_clients_see_p10_parts_kicks_quits_and_modes_with_their_actors() {
     let mut b = B::new();
@@ -3381,7 +3425,7 @@ mod xquery;
 
 /// A P10 operator's `SQUIT` of one of the mesh's servers takes it and its users off the P10 side, but the mesh did not
 /// split: the border introduces the server again at once, as a netjoin ending in its `EB` and `EA` (ircu2 forwards a
-/// `SQUIT` of a server it cannot drop the same way back as a new link).
+/// `SQUIT` of a server it cannot drop the same way back as a new link), its memberships in its own `BURST`.
 #[test]
 fn a_squit_of_a_mesh_server_from_p10_is_undone() {
     let mut b = B::new();
@@ -3400,8 +3444,10 @@ fn a_squit_of_a_mesh_server_from_p10_is_undone() {
         "{lines:?}"
     );
     assert!(has(&lines, "AE N alice 1 "), "{lines:?}");
+    // Alice's membership comes back in her server's own burst, before its EB (as ircu2 relays a linking server's).
+    assert!(has(&lines, "AE B #chan "), "{lines:?}");
     assert!(
-        has(&lines, "ABAAA J #chan ") || has(&lines, "ABAAA C #chan "),
+        !has(&lines, " J #chan") && !has(&lines, " C #chan"),
         "{lines:?}"
     );
     assert_eq!(lines[lines.len() - 2..], ["AE EB", "AE EA"], "{lines:?}");

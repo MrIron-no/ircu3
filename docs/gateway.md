@@ -570,7 +570,8 @@ that hub reports the move.
    **Splits.** A member that is only lagging or briefly cut off (the soft split, the first stage of a netsplit) shows
    nothing on the P10 side. When the mesh gives up on it (the `Netsplit`, the second stage) the gateway sends one
    `SQUIT` of that member's server, which takes its users along, as an ircu2 netsplit does. When it comes back its
-   server links again as a netjoin (bursting `SERVER`, its users and channels, `END_OF_BURST`, `EOB_ACK`), as does
+   server links again as a netjoin (bursting `SERVER`, its users, their channels as that server's `BURST`,
+   `END_OF_BURST`, `EOB_ACK`), as does
    the server of a member that joins the mesh while the link is up; the IRCu side's `MAP` then shows it neither
    bursting (`*`) nor awaiting an ack (`!`). A gateway that loses
    its hubs, or whose link closes, still drops the whole mesh from the P10 side with one `SQUIT`.

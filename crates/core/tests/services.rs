@@ -8,14 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::apply::apply;
 use ircu3_core::encoding;
-use ircu3_core::event::{ChanFlag, Event, ModeChange, Payload, UserModeChange};
+use ircu3_core::event::{ChanFlag, Event, ModeChange, Payload, ServiceAct, UserModeChange};
 use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{Generation, Incarnation, OriginId, ServerId, SessionId};
 use ircu3_core::log::Log;
 use ircu3_core::netconfig::{self, NetConfig, NetLink, NetMember, NetRole};
 use ircu3_core::oper;
 use ircu3_core::service::{self, Refusal, Scope, ServiceGrant};
-use ircu3_core::state::{State, UserModes};
+use ircu3_core::state::{ChannelModes, State, UserModes};
 
 const SECRET: [u8; 32] = [7; 32];
 const SVC: u32 = 9;
@@ -728,7 +728,6 @@ fn pseudo_users_go_with_their_service() {
 /// nothing.
 #[test]
 fn server_sourced_acts_within_the_grant() {
-    use ircu3_core::event::ServiceAct;
     let s = base();
     let act =
         |server: u32, act: ServiceAct| ev(server, 60, None, Payload::ServiceAct { act, by: None });
@@ -834,7 +833,6 @@ fn wide() -> State {
 /// name as the setter, refused without the scope, never against a channel service.
 #[test]
 fn server_sourced_kill_gline_jupe_kick_topic_invite_sline() {
-    use ircu3_core::event::ServiceAct;
     use ircu3_core::sline::SlineTypes;
     let s = wide();
     let act = |server: u32, wall: u64, act: ServiceAct| {
@@ -1177,7 +1175,6 @@ fn opmode_world() -> State {
 /// P10 users and without a class. Another service's pseudo-user is an ordinary target.
 #[test]
 fn server_sourced_user_opmode() {
-    use ircu3_core::event::ServiceAct;
     use ircu3_core::oper::OperGrant;
     use ircu3_core::p10::{ClientNumeric, ForeignUser, ServerNumeric, UserOpMode};
     let s = opmode_world();
@@ -1313,7 +1310,6 @@ fn server_sourced_user_opmode() {
 /// grant it gave; another member's grant, a services login grant and an `OPER` grant are kept.
 #[test]
 fn user_opmode_classes() {
-    use ircu3_core::event::ServiceAct;
     use ircu3_core::oper::OperGrant;
     use ircu3_core::p10::UserOpMode;
     let mut s = opmode_world();
@@ -1582,7 +1578,6 @@ fn pseudo_user_operator_mode() {
 /// pseudo-user.
 #[test]
 fn service_acts_by_a_pseudo_user() {
-    use ircu3_core::event::ServiceAct;
     let s = wide();
     let act = |wall: u64, by: Option<SessionId>, act: ServiceAct| {
         ev(SVC, wall, None, Payload::ServiceAct { act, by })
@@ -1788,4 +1783,285 @@ fn pseudo_user_tls_is_the_services_choice() {
     let mut c = s.clone();
     apply(&mut c, &introduce(1, 10, OTHER, "carol", z));
     assert!(c.users.contains_key(&OTHER) && !c.users[&OTHER].umodes.tls);
+}
+
+/// `base()` with alice's `#old` created at TS 5000 (alice op, bob voiced, `+m`, a ban, a topic) and X's grant given
+/// `scopes` besides its own.
+fn burst_world(scopes: &[Scope]) -> State {
+    let mut s = regranted(&base(), 10, 2, |x| {
+        for scope in scopes {
+            x.scopes = x.scopes.with(*scope);
+        }
+    });
+    apply(
+        &mut s,
+        &introduce(1, 4_000_000, OTHER, "bob", UserModes::default()),
+    );
+    let alice = |wall: u64, payload: Payload| ev(1, wall, Some(ALICE), payload);
+    apply(
+        &mut s,
+        &alice(
+            5_000_000,
+            Payload::ChannelJoin {
+                session: ALICE,
+                channel: "#old".into(),
+                key: None,
+            },
+        ),
+    );
+    apply(
+        &mut s,
+        &ev(
+            1,
+            5_000_001,
+            Some(OTHER),
+            Payload::ChannelJoin {
+                session: OTHER,
+                channel: "#old".into(),
+                key: None,
+            },
+        ),
+    );
+    apply(
+        &mut s,
+        &alice(
+            5_000_002,
+            Payload::ChannelMode {
+                session: ALICE,
+                channel: "#old".into(),
+                changes: vec![
+                    ModeChange::Flag {
+                        flag: ChanFlag::Moderated,
+                        on: true,
+                    },
+                    ModeChange::Voice {
+                        target: OTHER,
+                        on: true,
+                    },
+                    ModeChange::Ban {
+                        mask: "*!*@spam.example".into(),
+                        on: true,
+                    },
+                ],
+            },
+        ),
+    );
+    apply(
+        &mut s,
+        &alice(
+            5_000_003,
+            Payload::ChannelTopic {
+                session: ALICE,
+                channel: "#old".into(),
+                text: "old topic".into(),
+            },
+        ),
+    );
+    let chan = &s.channels["#old"];
+    assert_eq!(chan.created.wall_ms / 1000, 5000);
+    assert!(chan.modes.moderated && chan.members[&ALICE].op && chan.members[&OTHER].voice);
+    assert_eq!(chan.bans.len(), 1);
+    assert!(chan.topic.is_some());
+    s
+}
+
+fn burst_join(
+    wall: u64,
+    by: Option<SessionId>,
+    channel: &str,
+    ts: Option<u64>,
+    modes: ChannelModes,
+    op: bool,
+) -> Event {
+    ev(
+        SVC,
+        wall,
+        None,
+        Payload::ServiceAct {
+            act: ServiceAct::BurstJoin {
+                channel: channel.into(),
+                ts,
+                modes,
+                op,
+                voice: false,
+            },
+            by,
+        },
+    )
+}
+
+fn secret() -> ChannelModes {
+    ChannelModes {
+        secret: true,
+        ..ChannelModes::default()
+    }
+}
+
+/// `channel.burst`, a channel the network does not have: created at the given TS (none: the event's time) with the
+/// pseudo-user opped (or not) and exactly the given modes, as an ircu2 `BURST` of a new channel (`m_burst.c`).
+#[test]
+fn burst_join_creates_a_missing_channel() {
+    let s = burst_world(&[Scope::ChannelBurst]);
+    let e = burst_join(6_000_000, Some(XUSER), "#fresh", Some(4000), secret(), true);
+    assert_eq!(refused(&s, &e), None);
+    let mut t = s.clone();
+    apply(&mut t, &e);
+    let chan = &t.channels["#fresh"];
+    assert_eq!(chan.created.wall_ms, 4_000_000);
+    assert_eq!(chan.modes, secret());
+    assert_eq!(chan.members.len(), 1);
+    assert!(chan.members[&XUSER].op && !chan.members[&XUSER].delayed);
+    assert!(t.users[&XUSER].channels.contains("#fresh"));
+
+    let mut t = s.clone();
+    let e = burst_join(
+        6_000_000,
+        Some(XUSER),
+        "#fresh",
+        None,
+        ChannelModes::default(),
+        false,
+    );
+    apply(&mut t, &e);
+    let chan = &t.channels["#fresh"];
+    assert_eq!(chan.created.wall_ms, 6_000_000, "the event's time");
+    assert!(!chan.members[&XUSER].op);
+    // A name that is no channel name creates nothing.
+    let mut t = s.clone();
+    apply(
+        &mut t,
+        &burst_join(6_000_000, Some(XUSER), "nochan", None, secret(), true),
+    );
+    assert_eq!(t.channels, s.channels);
+}
+
+/// An existing channel and no TS, the channel's or a newer one: the pseudo-user joins with the requested status,
+/// the network's TS is kept (GNUWorld `xServer::JoinChannel` bursts the channel's TS, `server.cc` 1452-1458) and the
+/// modes are added as an equal-TS `BURST` adds them (`m_burst.c` 361-365); nobody else's status changes.
+#[test]
+fn burst_join_of_an_existing_channel_keeps_its_ts() {
+    let s = burst_world(&[Scope::ChannelBurst]);
+    for ts in [None, Some(0), Some(5000), Some(9000)] {
+        let e = burst_join(6_000_000, Some(XUSER), "#old", ts, secret(), true);
+        assert_eq!(refused(&s, &e), None, "{ts:?}");
+        let mut t = s.clone();
+        apply(&mut t, &e);
+        let chan = &t.channels["#old"];
+        assert_eq!(chan.created, s.channels["#old"].created, "{ts:?}");
+        assert!(chan.members[&XUSER].op, "{ts:?}");
+        assert!(chan.members[&ALICE].op && chan.members[&OTHER].voice);
+        assert!(chan.modes.moderated && chan.modes.secret);
+        assert_eq!(chan.bans.len(), 1);
+        assert!(chan.topic.is_some());
+        assert!(t.users[&XUSER].channels.contains("#old"));
+    }
+    // Already a member: the status is added, as for a member a `BURST` lists again.
+    let mut t = s.clone();
+    let plain = |wall: u64, op: bool| {
+        burst_join(wall, Some(XUSER), "#old", None, ChannelModes::default(), op)
+    };
+    apply(&mut t, &plain(6_000_000, false));
+    assert!(!t.channels["#old"].members[&XUSER].op);
+    apply(&mut t, &plain(6_000_001, true));
+    assert!(t.channels["#old"].members[&XUSER].op);
+}
+
+/// An older TS (`channel.burst.ts`): as an older ircu2 `BURST` (`m_burst.c` 281-360) and GNUWorld's
+/// `removeAllChanModes`, the network's modes, bans, topic and every member's op and voice go, the channel takes the
+/// older TS, and the pseudo-user is opped with the given modes. Without the scope it is refused and changes nothing.
+#[test]
+fn burst_join_with_an_older_ts_wipes_the_channel() {
+    let s = burst_world(&[Scope::ChannelBurst, Scope::ChannelBurstTs]);
+    let e = burst_join(6_000_000, Some(XUSER), "#old", Some(4000), secret(), true);
+    assert_eq!(refused(&s, &e), None);
+    let mut t = s.clone();
+    apply(&mut t, &e);
+    let chan = &t.channels["#old"];
+    assert_eq!(chan.created.wall_ms, 4_000_000);
+    assert_eq!(chan.modes, secret());
+    assert!(chan.bans.is_empty() && chan.topic.is_none());
+    assert!(chan.members[&XUSER].op);
+    assert!(!chan.members[&ALICE].op && !chan.members[&OTHER].voice);
+    assert_eq!(chan.members.len(), 3);
+    // The same events give the same state on another node.
+    let mut u = s.clone();
+    apply(&mut u, &e);
+    assert_eq!(u, t);
+
+    let weak = burst_world(&[Scope::ChannelBurst]);
+    assert_eq!(
+        refused(&weak, &e),
+        Some(Refusal::Scope(Scope::ChannelBurstTs))
+    );
+    let mut t = weak.clone();
+    apply(&mut t, &e);
+    assert_eq!(t.channels, weak.channels);
+    // The scope is not needed for a TS that is not older.
+    let same = burst_join(6_000_000, Some(XUSER), "#old", Some(5000), secret(), true);
+    assert_eq!(refused(&weak, &same), None);
+}
+
+/// The refusals, at submit (`service::refusal`) and at apply alike: no `channel.burst`, no pseudo-user (`by`), not
+/// its own pseudo-user, `+R` without `channel.register`.
+#[test]
+fn burst_join_refusals() {
+    let s = burst_world(&[]);
+    let cases = vec![
+        (
+            burst_join(6_000_000, Some(XUSER), "#old", None, secret(), true),
+            Refusal::Scope(Scope::ChannelBurst),
+        ),
+        (
+            burst_join(6_000_000, Some(XUSER), "#fresh", None, secret(), true),
+            Refusal::Scope(Scope::ChannelBurst),
+        ),
+    ];
+    let granted = burst_world(&[Scope::ChannelBurst]);
+    let registered = ChannelModes {
+        registered: true,
+        ..ChannelModes::default()
+    };
+    let granted_cases = vec![
+        (
+            burst_join(6_000_000, None, "#old", None, secret(), true),
+            Refusal::Malformed,
+        ),
+        (
+            burst_join(6_000_000, Some(YUSER), "#old", None, secret(), true),
+            Refusal::NotOwn,
+        ),
+        (
+            burst_join(6_000_000, Some(ALICE), "#old", None, secret(), true),
+            Refusal::NotOwn,
+        ),
+        (
+            burst_join(6_000_000, Some(XUSER), "#old", None, registered, true),
+            Refusal::Scope(Scope::ChannelRegister),
+        ),
+    ];
+    for (state, cases) in [(&s, &cases), (&granted, &granted_cases)] {
+        for (e, why) in cases {
+            assert_eq!(refused(state, e).as_ref(), Some(why), "{e:?}");
+            let mut t = state.clone();
+            apply(&mut t, e);
+            assert_eq!(t.channels, state.channels, "{e:?}");
+            assert_eq!(t.users, state.users, "{e:?}");
+        }
+    }
+}
+
+/// The scopes' names and bits: `channel.burst` is bit 21, `channel.burst.ts` bit 22 (append-only).
+#[test]
+fn burst_scopes_names_and_bits() {
+    assert_eq!(Scope::from_name("channel.burst"), Some(Scope::ChannelBurst));
+    assert_eq!(
+        Scope::from_name("channel.burst.ts"),
+        Some(Scope::ChannelBurstTs)
+    );
+    let bits = |scope: Scope| {
+        let bytes = encoding::encode(&service::Scopes::of(&[scope]));
+        encoding::decode::<u64>(&bytes).expect("u64")
+    };
+    assert_eq!(bits(Scope::ChannelBurst), 1 << 21);
+    assert_eq!(bits(Scope::ChannelBurstTs), 1 << 22);
 }

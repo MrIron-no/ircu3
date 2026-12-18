@@ -2894,7 +2894,7 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 27] = [
+    let scenarios: [(&str, Scenario); 28] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
@@ -2928,6 +2928,7 @@ fn the_scenarios_are_deterministic() {
         ("flat_tree", flat_tree),
         ("handoff_keeps_numnicks", handoff_keeps_numnicks),
         ("two_stage_split", two_stage_split),
+        ("service_burst_joins", service_burst_joins),
     ];
     for (name, f) in scenarios {
         assert_eq!(f(21), f(21), "{name}");
@@ -4014,6 +4015,280 @@ fn service_bot_recreates_a_channel(seed: u64) -> [u8; 32] {
 #[test]
 fn p10_service_bot_recreates_a_channel() {
     service_bot_recreates_a_channel(30);
+}
+
+/// The nicks and op status of `channel`'s members on `node`, sorted by nick.
+fn mesh_ops(w: &World, node: &str, channel: &str) -> Vec<(String, bool)> {
+    let st = w.node(node).expect("node").state();
+    let mut ops: Vec<(String, bool)> = chan(w, node, channel)
+        .expect("channel")
+        .members
+        .iter()
+        .map(|(s, m)| (st.users[s].nick.clone(), m.op))
+        .collect();
+    ops.sort();
+    ops
+}
+
+/// The nicks and op status of `channel`'s members on the tree, sorted by nick.
+fn tree_ops(w: &World, channel: &str) -> Vec<(String, bool)> {
+    let peer = w.p10_peer().expect("peer");
+    let c = peer.mirror.channel(channel).expect("channel on the tree");
+    let mut ops: Vec<(String, bool)> = c
+        .members
+        .iter()
+        .map(|(n, m)| (peer.mirror.users[n].nick.clone(), m.op.is_some()))
+        .collect();
+    ops.sort();
+    ops
+}
+
+/// A service's burst join (`ServiceAct::BurstJoin`, GNUWorld's `xServer::JoinChannel`) after its server's `EB`: the
+/// service `x`, linked from the start, introduces its bot `euworld` and burst-joins it opped into `#opers`, which a
+/// mesh client created (op) and a P10 user joined. The tree gets GNUWorld's post-burst lines (`server.cc` 1478-1497):
+/// the bot's `J #opers <ts>` and `<x's server> M #opers +o <bot> <ts>`; both sides end with the bot and iron opped
+/// at the same TS, and iron sees the bot's `JOIN` and then a server `MODE +o`. Then an older TS on `#old`
+/// (`channel.burst.ts`): the mesh wipes its side and takes the TS, the tree gets a `BURST` from x's server and does
+/// the same (`m_burst.c` 281-360): only the bot is opped, on both sides, at the older TS. Last, x restarts and
+/// burst-joins a new bot as soon as it is up, before the tree is shown its server again: the membership goes in that
+/// server's netjoin as its `BURST`, before its `EB`, as ircu2 relays a linking server's burst.
+fn service_burst_joins(seed: u64) -> [u8; 32] {
+    use ircu3_core::event::ServiceAct;
+    use ircu3_core::service::{Scope, ServiceGrant};
+    use ircu3_core::state::{ChannelModes, UserModes};
+    const BOT: SessionId = SessionId(0x5e_0001);
+    let grant = ServiceGrant {
+        nicks: vec!["euworld".into()],
+        umodes: "ok".into(),
+        ..ServiceGrant::new(
+            "x",
+            &[Scope::Pseudo, Scope::ChannelBurst, Scope::ChannelBurstTs],
+        )
+    };
+    let mut w = service_world(seed, grant);
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let iron = client(&mut w, "h3", "iron");
+    send(&mut w, iron, "JOIN #opers");
+    settle(&mut w, seed, "burst join: iron in");
+    w.with_p10_peer(|p, now| {
+        let fred = p.add_user(Some(sn(LEAF_NUM)), &NewUser::plain("fred"), now);
+        p.join(fred, "#opers", now);
+    });
+    settle(&mut w, seed, "burst join: fred in");
+    let bot_intro = |session: SessionId| InjectOp::Introduce {
+        session,
+        nick: "euworld".into(),
+        ident: "uworld".into(),
+        host: "services.simnet".into(),
+        ip: "127.0.0.1".into(),
+        realname: "ccontrol".into(),
+        account: None,
+        umodes: UserModes {
+            pseudo_oper: true,
+            chserv: true,
+            ..UserModes::default()
+        },
+        tls: true,
+        invisible: false,
+        hydra: None,
+    };
+    inject(&mut w, "x", bot_intro(BOT));
+    settle(&mut w, seed, "burst join: bot introduced");
+    let x = sn(MESH_NUM + 9);
+    let bot = w
+        .p10_peer()
+        .expect("peer")
+        .user("euworld")
+        .expect("euworld on the tree");
+    let ts = chan(&w, "h1", "#opers").expect("#opers").created.wall_ms / 1000;
+    let mark = w.p10_peer().expect("peer").received.len();
+    w.client_take_lines(iron);
+    let burst_join = |channel: &str, ts: Option<u64>| InjectOp::ServiceAct {
+        act: ServiceAct::BurstJoin {
+            channel: channel.into(),
+            ts,
+            modes: ChannelModes::default(),
+            op: true,
+            voice: false,
+        },
+        by: Some(BOT),
+    };
+    // Without a pseudo-user: refused at submit, nothing applied.
+    let mut server_form = burst_join("#opers", None);
+    if let InjectOp::ServiceAct { by, .. } = &mut server_form {
+        *by = None;
+    }
+    let r = w.inject("x", server_form).expect("x");
+    w.run_for_ms(500);
+    assert!(
+        w.outputs_for(r).iter().any(|o| matches!(
+            o,
+            Output::Refused { reason, .. } if reason == ircu3_node::node::SERVER_BURST_JOIN_REFUSED
+        )),
+        "seed {seed}: {:?}",
+        w.outputs_for(r)
+    );
+    assert!(received_since(&w, mark).is_empty(), "seed {seed}");
+    inject(&mut w, "x", burst_join("#opers", None));
+    settle(&mut w, seed, "burst join: #opers");
+    let seen = received_since(&w, mark);
+    assert!(
+        seen.contains(&format!("{bot} J #opers {ts}"))
+            && seen.contains(&format!("{x} M #opers +o {bot} {ts}")),
+        "seed {seed}: {seen:?}"
+    );
+    let ops_opers = vec![
+        ("euworld".to_string(), true),
+        ("fred".to_string(), false),
+        ("iron".to_string(), true),
+    ];
+    assert_eq!(mesh_ops(&w, "h1", "#opers"), ops_opers, "seed {seed}");
+    assert_eq!(tree_ops(&w, "#opers"), ops_opers, "seed {seed}");
+    let pc = w
+        .p10_peer()
+        .expect("peer")
+        .mirror
+        .channel("#opers")
+        .expect("#opers");
+    assert_eq!(pc.ts, ts, "seed {seed}");
+    assert_eq!(
+        chan(&w, "h1", "#opers").expect("#opers").created.wall_ms / 1000,
+        ts,
+        "seed {seed}"
+    );
+    let lines = w.client_take_lines(iron);
+    let join = lines
+        .iter()
+        .position(|l| l.starts_with(":euworld!") && l.contains(" JOIN #opers"));
+    let mode = lines
+        .iter()
+        .position(|l| !l.contains('!') && l.contains(" MODE #opers +o euworld"));
+    assert!(
+        join.is_some() && mode.is_some() && join < mode,
+        "seed {seed}: {lines:?}"
+    );
+
+    // An older TS: both sides wipe theirs and take it.
+    send(&mut w, iron, "JOIN #old");
+    settle(&mut w, seed, "burst join: #old");
+    let old_ts = chan(&w, "h1", "#old").expect("#old").created.wall_ms / 1000;
+    let mark = w.p10_peer().expect("peer").received.len();
+    w.client_take_lines(iron);
+    inject(&mut w, "x", burst_join("#old", Some(old_ts - 100)));
+    settle(&mut w, seed, "burst join: #old older");
+    // iron sees the bot's JOIN, then the wipe of its op and the bot's op in one server MODE, as an older BURST.
+    let lines = w.client_take_lines(iron);
+    let join = lines
+        .iter()
+        .position(|l| l.starts_with(":euworld!") && l.contains(" JOIN #old"));
+    let mode = lines
+        .iter()
+        .position(|l| !l.contains('!') && l.contains(" MODE #old -o+o iron euworld"));
+    assert!(
+        join.is_some() && mode.is_some() && join < mode,
+        "seed {seed}: {lines:?}"
+    );
+    let seen = received_since(&w, mark);
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with(&format!("{x} B #old {} ", old_ts - 100))),
+        "seed {seed}: {seen:?}"
+    );
+    let ops = vec![("euworld".to_string(), true), ("iron".to_string(), false)];
+    assert_eq!(mesh_ops(&w, "h1", "#old"), ops, "seed {seed}");
+    assert_eq!(tree_ops(&w, "#old"), ops, "seed {seed}");
+    let pc = w
+        .p10_peer()
+        .expect("peer")
+        .mirror
+        .channel("#old")
+        .expect("#old");
+    assert_eq!(pc.ts, old_ts - 100, "seed {seed}");
+    assert_eq!(
+        chan(&w, "h1", "#old").expect("#old").created.wall_ms / 1000,
+        old_ts - 100,
+        "seed {seed}"
+    );
+
+    // x restarts (its bot goes with it) and burst-joins a new bot as soon as it is up: while its server's netjoin is
+    // still on its way to the tree, the membership is part of that server's burst.
+    let net = w.node("x").expect("x").network().clone();
+    w.kill("x");
+    w.run_for_ms(5_000);
+    let mark = w.p10_peer().expect("peer").received.len();
+    w.restart("x", node_config("x", 9, &net));
+    for _ in 0..200 {
+        w.run_for_ms(10);
+        // Up, and its old bot gone (the restart's cleanup applied), so the new one takes the nick.
+        if w.node("x")
+            .is_some_and(|n| n.ready() && !n.state().users.values().any(|u| u.nick == "euworld"))
+        {
+            break;
+        }
+    }
+    assert!(
+        w.node("x").is_some_and(|n| n.ready()) && received_since(&w, mark).is_empty(),
+        "seed {seed}: x is up and not yet shown again"
+    );
+    const BOT2: SessionId = SessionId(0x5e_0002);
+    let mut requests = Vec::new();
+    for op in [
+        bot_intro(BOT2),
+        InjectOp::ServiceAct {
+            act: ServiceAct::BurstJoin {
+                channel: "#opers".into(),
+                ts: None,
+                modes: ChannelModes::default(),
+                op: true,
+                voice: false,
+            },
+            by: Some(BOT2),
+        },
+    ] {
+        requests.push(w.inject("x", op).expect("x"));
+    }
+    settle(&mut w, seed, "burst join: x back");
+    for r in requests {
+        assert!(
+            w.outputs_for(r)
+                .iter()
+                .any(|o| matches!(o, Output::Created { .. })),
+            "seed {seed}: {:?}",
+            w.outputs_for(r)
+        );
+    }
+    let bot = w
+        .p10_peer()
+        .expect("peer")
+        .user("euworld")
+        .expect("euworld on the tree");
+    let seen: Vec<String> = received_since(&w, mark)
+        .into_iter()
+        .filter(|l| l.starts_with(&format!("{x} ")) || l.starts_with(&bot.to_string()))
+        .collect();
+    assert_eq!(seen.len(), 4, "seed {seed}: {seen:?}");
+    assert!(
+        seen[0].starts_with(&format!("{x} N euworld ")),
+        "seed {seed}: {seen:?}"
+    );
+    assert_eq!(
+        seen[1..],
+        [
+            format!("{x} B #opers {ts} {bot}:o"),
+            format!("{x} EB"),
+            format!("{x} EA"),
+        ],
+        "seed {seed}"
+    );
+    assert_eq!(mesh_ops(&w, "h1", "#opers"), ops_opers, "seed {seed}");
+    assert_eq!(tree_ops(&w, "#opers"), ops_opers, "seed {seed}");
+    w.trace_hash()
+}
+
+#[test]
+fn p10_service_burst_joins() {
+    service_burst_joins(31);
 }
 
 /// A service member's invite of a P10 user (`ServiceAct::Invite`): with its pseudo-user, a channel service (`+k`)

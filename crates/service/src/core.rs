@@ -678,6 +678,42 @@ impl ServiceCore {
         self.submit(now, InjectOp::ServiceAct { act, by: Some(by) })
     }
 
+    /// A burst join of your pseudo-user `by` (`channel.burst`; GNUWorld's `xServer::JoinChannel`): it joins `channel`
+    /// as one member of an ircu2 `BURST`, with op and voice as asked and `modes` added, wherever it joins from:
+    /// - no such channel: created at `ts` (`None`: now) with exactly `modes`;
+    /// - the channel exists and `ts` is `None` or not older than its TS: the channel's TS is kept and `modes` are
+    ///   added (an equal-TS `BURST`): the way to join an existing channel opped;
+    /// - `ts` older than the channel's (also needs `channel.burst.ts`): the channel takes it, and its modes, bans,
+    ///   topic and every member's op and voice are wiped first, as an older `BURST` wipes them.
+    ///
+    /// `+R` in `modes` also needs `channel.register`. Clients see the `JOIN` and then a `MODE` from a server, as for
+    /// a netjoin. On the P10 side it is part of your server's burst while that is still on its way, else your
+    /// pseudo-user's `J` (or `C`) and a `MODE` from your server (an older TS: a `BURST` from your server). Refused
+    /// without a pseudo-user (`service: a burst join needs a pseudo-user (by)`) or for one that is not yours.
+    #[allow(clippy::too_many_arguments)]
+    pub fn burst_join(
+        &mut self,
+        now: Time,
+        by: SessionId,
+        channel: &str,
+        ts: Option<u64>,
+        modes: ircu3_core::state::ChannelModes,
+        op: bool,
+        voice: bool,
+    ) -> Result<RequestId, SubmitError> {
+        self.pseudo_act(
+            now,
+            by,
+            ServiceAct::BurstJoin {
+                channel: channel.into(),
+                ts,
+                modes,
+                op,
+                voice,
+            },
+        )
+    }
+
     /// A user `OPMODE` from the service's server (`user.opmode`; ircu2's `OPMODE <nick> +o|-o|+x`, as a uworld
     /// server's): `Oper` makes a mesh user who is no operator an operator of `class`, network-wide: one of the
     /// grant's `oper_classes`, `None` for its first. A later `Oper` of another class re-classes an operator grant this

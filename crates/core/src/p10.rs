@@ -516,10 +516,16 @@ pub enum P10Op {
         channel: String,
         ts: Option<u64>,
     },
-    /// `JOIN 0`: the user leaves every channel.
+    /// `JOIN 0`: the user leaves every channel (clients see IRCu's `Left all channels`, `m_join.c` 81).
     PartAll { session: SessionId },
-    /// `PART`/`L` (§8.4), one channel.
-    Part { session: SessionId, channel: String },
+    /// `PART`/`L` (§8.4), one channel, with the line's reason: empty for none (ircu2 `ms_part` takes an empty
+    /// reason as none, `m_part.c` 202). JSON may omit it.
+    Part {
+        session: SessionId,
+        channel: String,
+        #[serde(default)]
+        reason: String,
+    },
     /// `KICK`/`K` (§8.5).
     Kick {
         by: P10Source,

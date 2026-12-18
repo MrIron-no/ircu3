@@ -455,13 +455,37 @@ pub enum ServiceAct {
         /// carries one.
         class: Option<String>,
     },
+    /// A burst join of the act's pseudo-user (`by`, required; scope `channel.burst`), applied by every node as one
+    /// member of an ircu2 `BURST` (`m_burst.c` `ms_burst`), as GNUWorld's `xServer::JoinChannel` joins its clients
+    /// (`server.cc`):
+    /// - no such channel: it is created at `ts` (`None`: the event's time) with exactly `modes`, the pseudo-user
+    ///   joined with `op`/`voice`;
+    /// - the channel exists, `ts` is `None` (or 0) or not older than the channel's: the pseudo-user joins with
+    ///   `op`/`voice` at the channel's TS (GNUWorld never bursts a newer one, `server.cc` 1452-1458), `modes` are
+    ///   added as an equal-TS `BURST` adds them (flags or'ed, the smaller key and limit), already a member: the
+    ///   status is added;
+    /// - `ts` older than the channel's (scope `channel.burst.ts` too): the channel takes it, its modes, key, limit,
+    ///   bans, ban exceptions, topic and every member's op and voice are wiped (`m_burst.c` 281-360; GNUWorld's
+    ///   `removeAllChanModes`), then the pseudo-user is joined with its status and `modes` set. Members are not
+    ///   kicked as net riders.
+    ///
+    /// `+R` in `modes` also needs `channel.register`. Clients see the `JOIN` and then a server `MODE`, as for a
+    /// member of a netjoin.
+    BurstJoin {
+        channel: String,
+        ts: Option<u64>,
+        modes: crate::state::ChannelModes,
+        op: bool,
+        voice: bool,
+    },
 }
 
 impl ServiceAct {
     /// The pseudo-user event `by`'s act is shown as (and applied as, once the service check passed): `Mode` a
     /// `ChannelMode`, `OpMode` an `OperMode`, `ClearMode` a `ClearMode`, `Kill` a `UserKill`, `Gline` a `GlineSet`,
     /// `Jupe` a `JupeSet`, `Kick` a `ChannelKick`, `Topic` a `ChannelTopic`, `Invite` a `ChannelInvite`. `UserOpMode`
-    /// and `Sline` have no user form (`None`): they stay the server's.
+    /// and `Sline` have no user form (`None`): they stay the server's; `BurstJoin` neither (it is a join and the
+    /// server's mode, as a `BURST` is shown).
     pub fn as_pseudo_user(&self, by: SessionId) -> Option<Payload> {
         let session = by;
         Some(match self.clone() {
@@ -531,7 +555,9 @@ impl ServiceAct {
                 channel,
                 target,
             },
-            ServiceAct::UserOpMode { .. } | ServiceAct::Sline { .. } => return None,
+            ServiceAct::UserOpMode { .. }
+            | ServiceAct::Sline { .. }
+            | ServiceAct::BurstJoin { .. } => return None,
         })
     }
 }
@@ -1084,6 +1110,48 @@ mod tests {
                     reason: "out".into(),
                 },
                 by: None,
+            })
+        );
+    }
+
+    /// The `ServiceAct::BurstJoin` act (11, appended) and the reason of `P10Op::Part` (15): their postcard bytes, and
+    /// JSON that may omit the part's reason.
+    #[test]
+    fn burst_join_act_and_part_reason_bytes() {
+        let p = Payload::ServiceAct {
+            act: ServiceAct::BurstJoin {
+                channel: "#c".into(),
+                ts: Some(5000),
+                modes: crate::state::ChannelModes {
+                    secret: true,
+                    ..Default::default()
+                },
+                op: true,
+                voice: false,
+            },
+            by: Some(SessionId(9)),
+        };
+        assert_eq!(
+            hex(&encode(&p)),
+            "2b0b0223630188270000000001000000000000000000000001000109"
+        );
+        let part = Payload::P10Ops {
+            ops: vec![crate::p10::P10Op::Part {
+                session: SessionId(7),
+                channel: "#c".into(),
+                reason: "bye".into(),
+            }],
+        };
+        assert_eq!(hex(&encode(&part)), "29010f0702236303627965");
+        let bare = serde_json::json!({"P10Ops": {"ops": [{"Part": {"session": SessionId(7), "channel": "#c"}}]}});
+        assert_eq!(
+            serde_json::from_value::<Payload>(bare).ok(),
+            Some(Payload::P10Ops {
+                ops: vec![crate::p10::P10Op::Part {
+                    session: SessionId(7),
+                    channel: "#c".into(),
+                    reason: String::new(),
+                }],
             })
         );
     }

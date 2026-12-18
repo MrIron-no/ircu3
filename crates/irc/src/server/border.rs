@@ -2554,6 +2554,21 @@ fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
             );
         }
     }
+    // A service member's burst join: the channel's modes past that member's burst come from its P10 server, as
+    // GNUWorld's `+o` after its `J` (`server.cc` 1486-1491), and an older TS goes as its `BURST`.
+    for e in events {
+        if let Payload::ServiceAct {
+            act: ServiceAct::BurstJoin { channel, .. },
+            by: Some(_),
+        } = &e.payload
+            && let Some(n) = members
+                .iter()
+                .find(|(id, _, _)| *id == e.origin.server)
+                .and_then(|(_, n, _)| ServerNumeric::from_core(*n))
+        {
+            out.burst_joins.insert(casefold_rfc1459(channel), n);
+        }
+    }
     for (k, p) in &h.parts {
         out.parts.insert(k.clone(), p.reason.clone());
     }

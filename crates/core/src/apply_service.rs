@@ -17,11 +17,14 @@ use crate::apply;
 use crate::apply_ban;
 use crate::apply_channel;
 use crate::apply_oper;
+use crate::apply_p10;
 use crate::apply_user;
 use crate::event::{ChanFlag, Event, ModeChange, Payload, ServiceAct};
+use crate::ids::SessionId;
+use crate::p10::strict::{self, BurstChannel};
 use crate::rules;
 use crate::service::{self, Authority, Scope, ServiceGrant};
-use crate::state::{State, Topic};
+use crate::state::{Channel, ChannelModes, Membership, State, Topic};
 
 /// What `apply` does with a service member's event after the service check.
 pub(crate) enum Outcome {
@@ -184,6 +187,17 @@ fn forced(state: &mut State, grant: &ServiceGrant, event: &Event) {
                 invite(state, channel, *target);
             }
         }
+        Payload::ServiceAct {
+            act:
+                ServiceAct::BurstJoin {
+                    channel,
+                    ts,
+                    modes,
+                    op,
+                    voice,
+                },
+            by: Some(by),
+        } => burst_join(state, event, *by, channel, *ts, modes, (*op, *voice)),
         // With a source pseudo-user, as that pseudo-user's forced event (its setter is the pseudo-user).
         Payload::ServiceAct { act, by: Some(by) } if act.as_pseudo_user(*by).is_some() => {
             forced(state, grant, &event.presented());
@@ -280,6 +294,8 @@ fn server_act(state: &mut State, grant: &ServiceGrant, event: &Event, act: &Serv
             };
             apply_user::user_opmode(state, event, *target, *mode, given);
         }
+        // A pseudo-user's only (`service::check`), applied by `burst_join`.
+        ServiceAct::BurstJoin { .. } => {}
         ServiceAct::Sline {
             pattern,
             active,
@@ -299,6 +315,95 @@ fn server_act(state: &mut State, grant: &ServiceGrant, event: &Event, act: &Serv
                 },
             );
         }
+    }
+}
+
+/// `ServiceAct::BurstJoin` of pseudo-user `by`: one member of an ircu2 `BURST` (`m_burst.c` `ms_burst`, core's
+/// [`strict::burst`]) whose TS is `ts`, clamped to the channel's as GNUWorld clamps it (`server.cc` 1452-1458), with
+/// `modes` and no bans: a missing channel is created at `ts` (none: the event's stamp) with `modes`; the channel's TS
+/// merges the modes and adds the status; an older one wipes the channel's modes, bans, ban exceptions, topic and
+/// every member's status first (`service::check` asked for `channel.burst.ts`). Nobody is kicked as a net rider. The
+/// pseudo-user's `+D` join is delayed without a status, as a bursted member is (`write_back` in `apply_p10`).
+fn burst_join(
+    state: &mut State,
+    event: &Event,
+    by: SessionId,
+    name: &str,
+    ts: Option<u64>,
+    modes: &ChannelModes,
+    (op, voice): (bool, bool),
+) {
+    if !state.users.contains_key(&by) || !rules::valid_channel_name(name) {
+        return;
+    }
+    let ts = ts.filter(|t| *t != 0);
+    let key = rules::casefold_rfc1459(name);
+    let mut chan = match state.channels.get(&key) {
+        Some(chan) => chan.clone(),
+        None => Channel {
+            name: name.to_owned(),
+            created: ts.map_or(event.stamp, |t| apply_p10::ts_stamp(event.origin, t)),
+            members: Default::default(),
+            modes: modes.clone(),
+            topic: None,
+            bans: Default::default(),
+            excepts: Default::default(),
+            invites: Default::default(),
+        },
+    };
+    if !chan.members.is_empty() {
+        let chan_ts = strict::ts_of(chan.created);
+        let ours = BurstChannel {
+            ts: chan_ts,
+            modes: chan.modes.clone(),
+            members: chan
+                .members
+                .iter()
+                .map(|(s, m)| (*s, (m.op, m.voice)))
+                .collect(),
+            bans: chan.bans.keys().cloned().collect(),
+        };
+        let theirs = BurstChannel {
+            ts: ts.map_or(chan_ts, |t| t.min(chan_ts)),
+            modes: modes.clone(),
+            members: [(by, (op, voice))].into(),
+            bans: Default::default(),
+        };
+        let out = strict::burst(&ours, &theirs, |_| None);
+        if out.channel.ts != chan_ts {
+            chan.created = apply_p10::ts_stamp(event.origin, out.channel.ts);
+        }
+        if out.wiped {
+            chan.topic = None;
+            chan.excepts.clear();
+        }
+        if out.net_ride {
+            chan.invites.clear();
+        }
+        chan.modes = out.channel.modes;
+        chan.bans.retain(|k, _| out.channel.bans.contains(k));
+        for (sid, (op, voice)) in &out.channel.members {
+            if let Some(m) = chan.members.get_mut(sid) {
+                m.op = *op;
+                m.voice = *voice;
+                m.delayed &= !(*op || *voice);
+            }
+        }
+    }
+    if !chan.members.contains_key(&by) {
+        chan.members.insert(
+            by,
+            Membership {
+                op,
+                voice,
+                delayed: chan.modes.del_joins && !op && !voice,
+            },
+        );
+    }
+    chan.invites.remove(&by);
+    state.channels.insert(key.clone(), chan);
+    if let Some(u) = state.users.get_mut(&by) {
+        u.channels.insert(key);
     }
 }
 

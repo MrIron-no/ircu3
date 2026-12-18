@@ -128,12 +128,22 @@ Rules per op:
   - **Net burst:** our `SERVER` is `J10`; the member and Hydra servers are `P10`, being past their own bursts
     (`s_serv.c:235`), so they need no `EB` or `EA`. Our `EB` ends the burst and the peer's `EA` answers it; our `EA`
     to the peer's `EB` clears the peer's ack flag of our server. A gateway handoff is a new link with this burst.
-  - **Netjoin** (a member new to the mesh, or back at the heal of a stage-2 split): `S … J10`, its users and channels,
-    then `<server> EB` and `<server> EA`, as ircu2 relays a server linking behind it. The mesh already holds the
-    peer's side, so the `EA` follows the `EB` at once.
+  - **Netjoin** (a member new to the mesh, or back at the heal of a stage-2 split): `S … J10`, its users, its users'
+    channel memberships as that server's own burst (`<server> B #c <ts> <num>[:o|:v|:ov],…`, packed as ircu2's
+    `send_channel_modes`; ircu2 relays a linking server's `BURST` from that server, `m_burst.c`), then `<server> EB`
+    and `<server> EA`, as ircu2 relays a server linking behind it. The `B` carries the mesh's TS, modes and bans where
+    the peer has no channel or a newer one (it takes them); otherwise only the members, at the peer's TS, so their op
+    and voice merge, and the modes follow as a `MODE`. The mesh already holds the peer's side, so the `EA` follows the
+    `EB` at once. A user of the member joining later goes as `J` (or `C`) and a `MODE`.
   - The peer's `EB` for a server behind it is not answered (ircu2 does not either); its `EA` is noticed.
 - **Steady state:**
   - J / C / L / K / M / T / I / Q / N / A / AC / D come from `irc::diff::Hints::from_events` (`diff.rs:127-255`), so the actor appears as the P10 source. Without a hint the change is server-sourced (`YY M …`).
+  - A service's burst join (`ServiceAct::BurstJoin`, service-members.md) past its server's burst goes as GNUWorld's
+    `xServer::JoinChannel` sends it (`server.cc` 1478-1497): the pseudo-user's `J #c <ts>` (`C` where the peer has no
+    channel) and `<service server> M #c +o <pseudo> <ts>`; the channel's modes come from that server too. An older TS
+    goes as a `BURST` from the service's server, which ircu2 takes outside a net burst (`m_burst.c` 203-206) and
+    applies with its TS rules. While the service's server is still in its netjoin the membership is part of that
+    server's `B` (above).
   - A mesh KILL, of a P10 user or of a mesh user, is sent as ircu2 relays a remote kill (`m_kill.c` 134): `<killer> D <victim> :<path> (<reason>)`. The killer is the operator's or the service pseudo-user's numnick, with the path `<its server>!<its displayed host>!<its nick>`, or, for a service member's server-sourced KILL, that member's P10 server, with the path `<server>!<server>`. The peer then quits the victim with `Killed (<killer> (<reason>))`. The hint is keyed by the victim's session, and a P10 victim is no longer in the replicated state by then, so the border looks it up in its translator. A kill the border cannot attribute is sent from our server as `<our name> (<reason>)`.
   - BURST packing and continuations, and the mode order `s|p m t i n r D R c C u M Z l k`, follow P11.md §8.1 and §15.1.
   - Mode letters are filtered to the domain's `chanmodes`; an unknown letter in B is a protocol violation at `m_burst.c:297`.
@@ -173,6 +183,7 @@ Rules per op:
 - A held (resumable) session stays introduced, as in the client view.
 - A KILL from P10 ends the whole session (as in A4). As the victim's server, the border sends no `QUIT` for it (ircu2's `FLAG_KILLED`); the only line back is `ms_kill`'s bounce towards the kill's direction, `<our> D <victim> :<path> (Ghost 5 Numeric Collided)`, which the peer drops as a kill of an unknown user.
 - A KICK of a mesh user from P10 is acknowledged as the user's own server does in `make_zombie` (`channel.c`): `<user> L <#chan>` back to the link, which takes the zombie member off the peer's channel. The diff sends nothing more for it.
+- A P10 user's `L #c :reason` keeps its reason (`P10Op::Part`): mesh clients see `PART #c :reason` as ircu2's `joinbuf_join` renders it (`channel.c`), and a bare `PART #c` for none or an empty one (`ms_part` takes an empty reason as none, `m_part.c`). A `J 0` parts every channel with IRCu's `Left all channels` (`m_join.c` `last0`).
 
 ## Services (GNUWorld)
 
@@ -680,7 +691,8 @@ while the member is on the gateway's side (`State::side`, the whole network befo
 split (`State::soft_split`): the first stage changes nothing on the P10 side. When the `Netsplit` ends the soft split,
 the member leaves the target and the diff sends one `SQUIT <member's server> <link-ts> :Split from the mesh`, which
 takes its users with it on the peer (no `QUIT` per user). At the heal its server is introduced again as a netjoin:
-`SERVER` as bursting (`J10`), its users (from their server), their joins, modes and topics, then `<server> EB` and
+`SERVER` as bursting (`J10`), its users (from their server), their memberships as its `BURST`, modes and topics,
+then `<server> EB` and
 `<server> EA`, so the peer has it neither bursting nor awaiting an ack ("Burst flags" above). A member new to the mesh
 is introduced the same way. A member whose server is renamed or renumbered by a config change is squit and
 introduced again.

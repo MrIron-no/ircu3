@@ -167,7 +167,8 @@ impl Scope {
     }
 
     /// As [`Scope::add`] for a service member's server-sourced act. Its modes may wipe what they do not name (a
-    /// forced mode, a `CLEARMODE`) and a G-line removes whom it matches: not narrowed.
+    /// forced mode, a `CLEARMODE`) and a G-line removes whom it matches: not narrowed; nor is a burst join, whose
+    /// modes are a forced mode's.
     fn add_service_act(&mut self, act: &ServiceAct) -> bool {
         match act {
             ServiceAct::Kill { target, .. } => self.name(*target),
@@ -185,7 +186,8 @@ impl Scope {
             ServiceAct::Mode { .. }
             | ServiceAct::OpMode { .. }
             | ServiceAct::ClearMode { .. }
-            | ServiceAct::Gline { .. } => return false,
+            | ServiceAct::Gline { .. }
+            | ServiceAct::BurstJoin { .. } => return false,
         }
         true
     }
@@ -207,7 +209,9 @@ impl Scope {
             P10Op::UserOpMode { target, .. } | P10Op::Account { target, .. } => {
                 self.name(*target);
             }
-            P10Op::Part { session, channel } => {
+            P10Op::Part {
+                session, channel, ..
+            } => {
                 self.name(*session);
                 self.channel(channel, false);
             }

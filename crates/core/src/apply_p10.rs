@@ -245,7 +245,7 @@ fn foreign_grant(class: &str) -> OperGrant {
 }
 
 /// The stamp of a P10 TS (seconds), on the border's server and incarnation.
-fn ts_stamp(origin: OriginId, ts: u64) -> Stamp {
+pub(crate) fn ts_stamp(origin: OriginId, ts: u64) -> Stamp {
     Stamp {
         wall_ms: ts.saturating_mul(1000),
         counter: 0,
@@ -353,7 +353,9 @@ impl Cx<'_> {
                     apply_channel::leave_all(state, *session, &channels);
                 }
             }
-            P10Op::Part { session, channel } => {
+            P10Op::Part {
+                session, channel, ..
+            } => {
                 if is_foreign(state, *session) {
                     apply_channel::part(state, *session, channel);
                 }

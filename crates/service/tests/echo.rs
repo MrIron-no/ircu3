@@ -485,6 +485,25 @@ async fn the_echo_service_answers_a_message_over_an_in_process_mesh() {
             "service: missing scope user.kill".into()
         ))
     );
+    // A burst join needs `channel.burst`, which x's grant lacks.
+    let burst = ask(&x_handle, move |c: &mut ServiceCore, now| {
+        c.burst_join(
+            now,
+            echo_session,
+            "#echo",
+            None,
+            ircu3_core::state::ChannelModes::default(),
+            true,
+            false,
+        )
+    })
+    .await;
+    assert_eq!(
+        burst,
+        Err(SubmitError::Refused(
+            "service: missing scope channel.burst".into()
+        ))
+    );
     assert_eq!(
         opered.1,
         Err(SubmitError::Refused("service: own pseudo-user".into()))

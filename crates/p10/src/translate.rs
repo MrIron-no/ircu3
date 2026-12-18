@@ -681,12 +681,13 @@ impl Translator {
                     }
                 }
             }
-            Body::Part { channels, .. } => {
+            Body::Part { channels, reason } => {
                 if let Some(session) = user_session(self) {
                     for c in channels.iter().filter(|c| c.starts_with('#')) {
                         out.ops.push(P10Op::Part {
                             session,
                             channel: c.clone(),
+                            reason: reason.clone().unwrap_or_default(),
                         });
                     }
                 }
