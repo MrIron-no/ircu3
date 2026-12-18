@@ -122,6 +122,9 @@ impl Host for ClientHost {
     fn dial_targets(&self) -> Vec<(Member, String)> {
         self.host.dial_targets()
     }
+    fn shutdown(&mut self, now: Time) {
+        self.host.shutdown(now);
+    }
 }
 
 fn hub(name: &str, id: u32, dial: Vec<(Member, String)>, now: Time) -> ServerHost {

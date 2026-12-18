@@ -70,8 +70,9 @@ pub trait Host: Send + 'static {
         &[]
     }
     /// The member is stopping: it says goodbye on its links (`Input::Shutdown`), so its neighbours split it off for
-    /// their clients at once instead of after their stage 2 timer. Default: nothing.
-    fn shutdown(&mut self, _now: Time) {}
+    /// their clients at once instead of after their stage 2 timer. No default: a host that forgot it would leave
+    /// silently, and the network would keep its users for the stage 2 timer.
+    fn shutdown(&mut self, now: Time);
 }
 
 impl Host for ServiceCore {
