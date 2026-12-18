@@ -12,7 +12,7 @@ set -euo pipefail
 SRC=/gnuworld/etc-template
 DST=/gnuworld/etc
 VARS=(GW_UPLINK_HOST GW_UPLINK_PORT GW_UPLINK_PASSWORD GW_SERVER_NAME
-      GW_SERVER_DESC GW_NUMERIC GW_TLS GW_HIDDEN_HOST_SUFFIX)
+      GW_SERVER_DESC GW_NUMERIC GW_TLS GW_HIDDEN_HOST_SUFFIX GW_DS_CONSOLE GW_DS_GLINE)
 
 esc() { printf '%s' "$1" | sed -e 's/[\/&|]/\\&/g'; }
 

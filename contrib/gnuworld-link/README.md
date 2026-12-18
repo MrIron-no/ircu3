@@ -44,7 +44,12 @@ Databases (user/pass `cservice`/`cservice`): `cservice`, `ccontrol`,
 `chanfix`, `dronescan`, `local_db`. The cservice Admin user (id 1, password
 `temPass2020@`) gets IP restrictions for `172.16.0.0/12`, `10.0.0.0/8` and
 `192.168.0.0/16`, so it can log in from Docker bridge networks. The init runs
-only on an empty `ircu3-gw-pgdata` volume.
+only on an empty `ircu3-gw-pgdata` volume. In `dronescan` the harness account
+`alice` is a user with access 1000, so alice administers E.
+
+mod.dronescan (E) reports to `GW_DS_CONSOLE` (default `#ds.console`). Its
+join-flood check only reports unless `GW_DS_GLINE=1`, which sets
+`jcGlineEnable` so it G-lines as configured (`jcGlineLength`, `jcGlineReason`).
 
 ## Up / down
 

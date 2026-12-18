@@ -63,6 +63,9 @@ services:
       GW_SERVER_DESC: ${GW_SERVER_DESC:-ircu3 test services}
       GW_NUMERIC: ${GW_NUMERIC:-51}
       GW_HIDDEN_HOST_SUFFIX: ${GW_HIDDEN_HOST_SUFFIX:-.users.undernet.org}
+      # mod.dronescan (E): its console channel, and whether its join-flood check sets G-lines (1) or only reports (0).
+      GW_DS_CONSOLE: ${GW_DS_CONSOLE:-#ds.console}
+      GW_DS_GLINE: ${GW_DS_GLINE:-0}
       # Used by the stock entrypoint to self-sign a cert if GW_TLS=yes.
       GNUWORLD_CERT_BASENAME: services
       GNUWORLD_TLS_CN: ${GW_SERVER_NAME:-services.testnet}

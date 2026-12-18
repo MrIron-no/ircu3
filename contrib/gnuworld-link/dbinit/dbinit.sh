@@ -39,6 +39,10 @@ done
 
 echo "$0: Setting up dronescan db"
 ${psql[@]} --dbname dronescan < /gnuworld/doc/dronescan.sql
+# The harness account alice administers E (access 1000), as ccontrol.addme.sql does for UWorld.
+${psql[@]} --dbname dronescan <<-'EOSQL'
+	INSERT INTO users (user_name, last_updated_by, access) VALUES ('alice', 'harness', 1000);
+EOSQL
 
 echo "$0: Setting up local db"
 ${psql[@]} --dbname local_db < /gnuworld/doc/cservice.web.sql
