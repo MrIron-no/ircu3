@@ -10,12 +10,13 @@ lint:
 test:
     cargo nextest run --workspace
 
-# The workspace suites, then the simulator and scenario suites in release with 1,000 seeds per test (CI). Release
-# keeps the long seed runs inside the per-test timeout. The lag suites run at their default seeds in the first pass;
-# `just lag-full` runs them with more.
+# CI: the workspace suites without the simulator and scenario crates, then those crates in release with 1,000 seeds
+# per test (release keeps the long seed runs inside the per-test timeout), then the lag suites in release at their
+# default seeds. `just lag-full` runs the lag suites with more seeds.
 test-full:
-    cargo nextest run --workspace
+    cargo nextest run --workspace -E 'not (package(ircu3-sim) | package(ircu3-scenarios))'
     SIM_SEEDS=1000 cargo nextest run --release -p ircu3-sim -p ircu3-scenarios -E 'not binary(/lag$/)'
+    cargo nextest run --release -p ircu3-sim -E 'binary(/lag$/)'
 
 # The lag suites (minutes of simulated lag and loss) with more seeds, in release. Slow; not part of CI. Run before a
 # release or after changing link timers, splits or heals.
