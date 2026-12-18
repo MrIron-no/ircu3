@@ -329,8 +329,8 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   signed config) closes its P10 link (`P10 gateway moved`), as does a border no hub confirms any more (`No hub
   reachable`).
 - **On the link** the border speaks P10 as ircu2 does: `PASS` and `SERVER <p10.name> 1 <start> <now> J10
-  <YY>]]] +h6 :<description>` (at once when it dials, after the peer's when it accepts), then its burst and `EB`,
-  `EA` to the peer's `EB`, `PING` when the link is idle for `ping_freq_secs`. The peer's `SERVER` must name the entry,
+  <YY>]]] +h6 :<description>` (at once when it dials, after the peer's when it accepts), then its burst (the member
+  servers as `P10`, past their own bursts) and `EB`, `EA` to the peer's `EB`, `PING` when the link is idle for `ping_freq_secs`. The peer's `SERVER` must name the entry,
   carry its password, speak `J10`/`P10` (or GNUWorld's `J11`; the border answers `J10`, so no P11 is negotiated) and
   be one of the `[p10] uplinks`; else the border answers `ERROR :Closing Link: … (Bad password)` (or `No Connect
   block`, `Incompatible protocol`, `Server not allowed`, `Server exists`) and closes. When the link drops, every P10 server and user leaves the mesh
@@ -565,7 +565,9 @@ that hub reports the move.
    **Splits.** A member that is only lagging or briefly cut off (the soft split, the first stage of a netsplit) shows
    nothing on the P10 side. When the mesh gives up on it (the `Netsplit`, the second stage) the gateway sends one
    `SQUIT` of that member's server, which takes its users along, as an ircu2 netsplit does. When it comes back its
-   server links again as a netjoin (bursting `SERVER`, its users and channels, `END_OF_BURST`). A gateway that loses
+   server links again as a netjoin (bursting `SERVER`, its users and channels, `END_OF_BURST`, `EOB_ACK`), as does
+   the server of a member that joins the mesh while the link is up; the IRCu side's `MAP` then shows it neither
+   bursting (`*`) nor awaiting an ack (`!`). A gateway that loses
    its hubs, or whose link closes, still drops the whole mesh from the P10 side with one `SQUIT`.
 2. **The gateway's `gateway.toml`** gets the link. GNUWorld dials its uplink, so the border accepts it, here in plaintext
    (a private network; GNUWorld with `tls = yes` and a certificate is pinned with `tls = true` and `cert_sha256` or

@@ -25,7 +25,9 @@ use ircu3_node::config::NodeConfig;
 use ircu3_node::io::{InjectOp, Input, Output, RequestId};
 use ircu3_p10::base64::{ClientNumeric, ServerNumeric};
 use ircu3_p10::parse::{BurstMember, BurstModes, ChanMode, ChanModeChange, MAX_OPLEVEL, Source};
-use ircu3_sim::p10peer::{CheckService, NewUser, SaslService, SimP10Peer, p10_failures};
+use ircu3_sim::p10peer::{
+    BurstFlags, CheckService, NewUser, SaslService, SimP10Peer, p10_failures,
+};
 use ircu3_sim::{
     BOOT_MS, SimNodeSpec, World, WorldOptions, mesh_failures, network_config, seed_range_capped,
 };
@@ -2985,7 +2987,8 @@ fn p10_flat_tree() {
 }
 
 /// A gateway handoff renumbers nobody: the new gateway introduces every user of a member that is no gateway under
-/// the numnick the old one used (the numnicks are replicated), the Hydra session included.
+/// the numnick the old one used (the numnicks are replicated), the Hydra session included. The new link's bursts end
+/// both ways: the tree has no server bursting or awaiting an ack.
 fn handoff_keeps_numnicks(seed: u64) -> [u8; 32] {
     let mut w = world(seed, "h1");
     w.attach_p10_peer(peer());
@@ -3020,6 +3023,7 @@ fn handoff_keeps_numnicks(seed: u64) -> [u8; 32] {
         ours.contains(&member_numeric("h1")) && !ours.contains(&member_numeric("h2")),
         "seed {seed}: {ours:?}"
     );
+    assert_bursts_ended(&w, seed, "handoff_keeps_numnicks: moved to h2");
     w.trace_hash()
 }
 
@@ -3030,8 +3034,8 @@ fn p10_handoff_keeps_numnicks() {
 
 /// The two-stage netsplit as P10 sees it: while h4 is only soft split (stage 1) nothing reaches the tree; when the
 /// `Netsplit` ends the soft split (stage 2) exactly one `SQUIT`, of h4's server, takes its users with it (no
-/// `QUIT`s); at the heal h4's server joins again as a netjoin (`S` bursting, its users, its `EB`) and its users keep
-/// their numnicks.
+/// `QUIT`s); at the heal h4's server joins again as a netjoin (`S` bursting, its users, its `EB`, its `EA`), the tree
+/// is left with no server bursting or awaiting an ack, and its users keep their numnicks.
 fn two_stage_split(seed: u64) -> [u8; 32] {
     const DELAY_MS: u64 = 30_000;
     let mut w = world_full(seed, "h1", WorldOptions::default(), |c| {
@@ -3097,7 +3101,13 @@ fn two_stage_split(seed: u64) -> [u8; 32] {
         ),
         "seed {seed}: {heal:?}"
     );
-    assert!(heal.contains(&format!("{h4} EB")), "seed {seed}: {heal:?}");
+    let eb = heal.iter().position(|l| *l == format!("{h4} EB"));
+    let ea = heal.iter().position(|l| *l == format!("{h4} EA"));
+    assert!(
+        eb.is_some() && ea == eb.map(|i| i + 1),
+        "seed {seed}: its EB, then its EA: {heal:?}"
+    );
+    assert_bursts_ended(&w, seed, "two_stage_split: healed");
     assert_eq!(
         w.p10_peer().expect("peer").user("carol"),
         Some(carol_n),
@@ -3109,6 +3119,127 @@ fn two_stage_split(seed: u64) -> [u8; 32] {
 #[test]
 fn p10_two_stage_split() {
     two_stage_split(23);
+}
+
+// ---- Burst flags (ircu2 FLAG_BURST / FLAG_BURST_ACK, m_server.c ms_server, m_endburst.c) ----
+
+/// The tree tracked the border's own server on the current link, and has none of the border's servers bursting
+/// (`MAP` `*`) or awaiting the ack of its burst (`!`).
+#[track_caller]
+fn assert_bursts_ended(w: &World, seed: u64, what: &str) {
+    let peer = w.p10_peer().expect("peer");
+    assert!(peer.registered(), "seed {seed}: {what}: not linked");
+    assert_eq!(
+        peer.burst_flags.get(&sn(MESH_NUM)),
+        Some(&BurstFlags::default()),
+        "seed {seed}: {what}: the border's server"
+    );
+    assert_eq!(
+        peer.unsettled(),
+        Vec::new(),
+        "seed {seed}: {what}: {:#?}",
+        peer.wire.iter().rev().take(40).collect::<Vec<_>>()
+    );
+}
+
+/// The lines the border sent on the current link, from its `SERVER` on.
+fn this_link(w: &World) -> Vec<String> {
+    let received = &w.p10_peer().expect("peer").received;
+    let start = received
+        .iter()
+        .rposition(|l| l.starts_with("SERVER "))
+        .expect("the border's SERVER");
+    received[start..].to_vec()
+}
+
+/// The net burst as ircu2's `server_estab` sends it (`s_serv.c` 227-279): the member servers, already past their
+/// own bursts, are `P10` (`IsBurst` is false), so they get no `EB` or `EA`; the border's own server is bursting
+/// from its `SERVER` (`J10`) until its `EB`, and awaits the ack until it answers the tree's `EB` with `EA`.
+fn initial_burst_flags(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    client(&mut w, "h2", "alice");
+    client(&mut w, "h4", "bob");
+    settle(&mut w, seed, "initial_burst_flags: linked");
+    assert_bursts_ended(&w, seed, "initial_burst_flags: linked");
+    let mesh = sn(MESH_NUM);
+    let lines = this_link(&w);
+    assert!(lines[0].contains(" J10 "), "seed {seed}: {lines:?}");
+    let intros: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with(&format!("{mesh} S ")))
+        .collect();
+    assert_eq!(intros.len(), 4, "seed {seed}: {lines:?}");
+    assert!(
+        intros.iter().all(|l| l.contains(" P10 ")),
+        "seed {seed}: {intros:?}"
+    );
+    let ends: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.ends_with(" EB") || l.ends_with(" EA"))
+        .collect();
+    assert_eq!(
+        ends,
+        [&format!("{mesh} EB"), &format!("{mesh} EA")],
+        "seed {seed}: {lines:?}"
+    );
+    w.trace_hash()
+}
+
+#[test]
+fn p10_initial_burst_flags() {
+    initial_burst_flags(24);
+}
+
+/// A member that joins the mesh while the P10 link is up (h4 comes up after the link): its server is introduced as
+/// an ircu2 hub relays a server linking behind it (`ms_server` passes the `S` on with `J10`, `m_endburst.c` 122
+/// and 161 pass its `EB` and `EA` on). Exactly `S … J10`, `EB`, `EA` from the new server, which the tree no longer
+/// has marked bursting or awaiting an ack.
+fn new_member_netjoin(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    let net = w.node("h4").expect("alive").network().clone();
+    w.kill("h4");
+    w.run_for_ms(10_000);
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    w.run_for_ms(10_000);
+    let h4 = member_numeric("h4");
+    let peer = w.p10_peer().expect("peer");
+    assert!(
+        peer.registered() && !peer.mirror.ours.contains_key(&h4),
+        "seed {seed}: h4 is not shown while it is away"
+    );
+    assert_bursts_ended(&w, seed, "new_member_netjoin: linked");
+    let mark = peer.received.len();
+    w.restart("h4", node_config("h4", id_of("h4"), &net));
+    settle(&mut w, seed, "new_member_netjoin: h4 joined");
+    let peer = w.p10_peer().expect("peer");
+    assert_eq!(peer.links, 1, "seed {seed}: the link stayed up");
+    let name = peer.mirror.ours[&h4].name.clone();
+    let mesh = sn(MESH_NUM);
+    let seen: Vec<String> = received_since(&w, mark)
+        .into_iter()
+        .filter(|l| l.starts_with(&format!("{mesh} S {name} ")) || l.starts_with(&format!("{h4} ")))
+        .collect();
+    assert_eq!(seen.len(), 3, "seed {seed}: {seen:?}");
+    assert!(
+        seen[0].starts_with(&format!("{mesh} S {name} 2 0 "))
+            && seen[0].ends_with(&format!(" J10 {h4}]]] +6 :the mesh")),
+        "seed {seed}: {seen:?}"
+    );
+    assert_eq!(
+        seen[1..],
+        [format!("{h4} EB"), format!("{h4} EA")],
+        "seed {seed}: {seen:?}"
+    );
+    assert_bursts_ended(&w, seed, "new_member_netjoin: h4 joined");
+    w.trace_hash()
+}
+
+#[test]
+fn p10_new_member_netjoin() {
+    new_member_netjoin(25);
 }
 
 /// A service member's pseudo-users over P10: one introduced `+o` (its grant lists `o`) and on TLS (the service's

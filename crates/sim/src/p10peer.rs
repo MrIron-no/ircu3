@@ -8,7 +8,13 @@
 //! mirror the peer answers as ircu2 does where ircu2 sends something back:
 //! - handshake (`mr_server`): it accepts the border's `PASS`/`SERVER` (it is the accepting hub; the border dials),
 //!   answers with its own and its net burst (G-lines, jupes, servers, users, channels with topics, `EB`);
-//! - `EB` is answered `EA`, `G` with `Z`;
+//! - burst flags (`FLAG_BURST`, `FLAG_BURST_ACK`) of every server the border introduces, as ircu2 keeps them
+//!   ([`SimP10Peer::burst_flags`]): the border's own server is bursting from its `SERVER` (`server_estab`,
+//!   `s_serv.c` 153), a server introduced with `J` from its `S` (`ms_server`, `m_server.c` 785-787; `P` sets
+//!   nothing); its `EB` clears `FLAG_BURST` and sets `FLAG_BURST_ACK` (`ms_end_of_burst`, `m_endburst.c` 123-124),
+//!   its `EA` clears that (`ms_end_of_burst_ack`, `m_endburst.c` 162);
+//! - `EB` of the direct link (the border's own server) is answered `EA` (`MyConnect(sptr)`, `m_endburst.c` 125-126;
+//!   another server's `EB` gets no answer), `G` with `Z`;
 //! - nick collisions (`ms_nick`, `m_nick.c` 408-495): a `KILL` for every loser, the incoming user or ours;
 //! - an older `BURST` with net-ride modes kicks our riders (`ms_burst`, `m_burst.c` 308-318, core's
 //!   `strict::NetRide`), as `K :Net Rider` from the rider's server;
@@ -99,6 +105,9 @@ pub struct SimP10Peer {
     pub got_eob: bool,
     /// The border answered our `EB` (`EA`) on the current link.
     pub got_eob_ack: bool,
+    /// ircu2's burst flags of the servers the border introduced on the current link (see the module docs); a server
+    /// the tree no longer knows may keep a stale entry, which [`SimP10Peer::unsettled`] skips.
+    pub burst_flags: BTreeMap<ServerNumeric, BurstFlags>,
     /// Links completed (registered) so far.
     pub links: u64,
     /// A ccontrol-like check service on one of the tree's servers, if any.
@@ -133,6 +142,16 @@ pub struct CheckService {
     pub url: String,
     /// Every query received: `(routing, query)`.
     pub queries: Vec<(String, String)>,
+}
+
+/// A server's `FLAG_BURST` and `FLAG_BURST_ACK` (`include/client.h` 160-161) on the tree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BurstFlags {
+    /// `FLAG_BURST`: the server's burst has not ended (no `EB` yet); `MAP` shows `*`.
+    pub burst: bool,
+    /// `FLAG_BURST_ACK`: the server ended its burst and has not acknowledged the other side's (`EA`); `MAP` shows
+    /// `!`.
+    pub ack: bool,
 }
 
 /// A user to introduce.
@@ -219,6 +238,7 @@ impl SimP10Peer {
             notes: Vec::new(),
             got_eob: false,
             got_eob_ack: false,
+            burst_flags: BTreeMap::new(),
             links: 0,
             checks: None,
             sasl: None,
@@ -254,6 +274,21 @@ impl SimP10Peer {
         self.close = None;
         self.got_eob = false;
         self.got_eob_ack = false;
+        self.burst_flags.clear();
+    }
+
+    /// The servers of the border's side the tree still has marked bursting or awaiting an ack (`IsBurstOrBurstAck`),
+    /// with their flags. Empty once every burst ended both ways.
+    pub fn unsettled(&self) -> Vec<(ServerNumeric, BurstFlags)> {
+        self.burst_flags
+            .iter()
+            .filter(|(n, f)| {
+                (f.burst || f.ack)
+                    && ((**n == self.mirror.our && self.registered())
+                        || self.mirror.ours.contains_key(*n))
+            })
+            .map(|(n, f)| (*n, *f))
+            .collect()
     }
 
     /// The link is gone: the mesh's server and its users leave the tree (ircu2 `exit_client` of the server, `*.net
@@ -272,6 +307,7 @@ impl SimP10Peer {
             self.mirror.remove_user(n);
         }
         self.mirror.ours.clear();
+        self.burst_flags.clear();
     }
 
     /// One line from the border. `now` is in seconds.
@@ -324,6 +360,15 @@ impl SimP10Peer {
                 }
                 self.phase = PeerPhase::Registered;
                 self.links += 1;
+                // server_estab: SetBurst(cptr).
+                self.burst_flags.clear();
+                self.burst_flags.insert(
+                    si.numeric,
+                    BurstFlags {
+                        burst: true,
+                        ack: false,
+                    },
+                );
                 self.send_burst(now);
             }
             _ => self.violation(line, "unexpected before registration"),
@@ -549,12 +594,26 @@ impl SimP10Peer {
                 return;
             }
             Body::EndOfBurst => {
-                self.got_eob = true;
-                self.queue(&Message::new(Source::Server(self.numeric), Body::EobAck));
+                let Some(s) = m.source.map(Source::server) else {
+                    return;
+                };
+                let f = self.burst_flags.entry(s).or_default();
+                f.burst = false;
+                f.ack = true;
+                if s == self.mirror.our {
+                    self.got_eob = true;
+                    self.queue(&Message::new(Source::Server(self.numeric), Body::EobAck));
+                }
                 return;
             }
             Body::EobAck => {
-                self.got_eob_ack = true;
+                let Some(s) = m.source.map(Source::server) else {
+                    return;
+                };
+                self.burst_flags.entry(s).or_default().ack = false;
+                if s == self.mirror.our {
+                    self.got_eob_ack = true;
+                }
                 return;
             }
             Body::Burst(b) => self.net_riders(b, now),
@@ -575,6 +634,18 @@ impl SimP10Peer {
             _ => None,
         };
         let fx = self.mirror.apply(m, now);
+        // ms_server: a new server's flags start clear; `J` sets FLAG_BURST.
+        if let Body::Server(si) = &m.body
+            && self.mirror.ours.contains_key(&si.numeric)
+        {
+            self.burst_flags.insert(
+                si.numeric,
+                BurstFlags {
+                    burst: si.bursting,
+                    ack: false,
+                },
+            );
+        }
         for e in &fx {
             match e {
                 Effect::Removed { numeric, reason } if !reason.contains("Ghost") => {
@@ -863,7 +934,9 @@ impl SimP10Peer {
 
     // ---- generated traffic ----
 
-    /// A server behind `uplink` (`None`: the hub), introduced with `S` and ended with its `EB`.
+    /// A server behind `uplink` (`None`: the hub), introduced with `S` and ended with its `EB` and its `EA`: what an
+    /// ircu2 hub relays of a server linking behind it (`ms_end_of_burst` and `ms_end_of_burst_ack` pass the new
+    /// server's `EB` and `EA` on, `m_endburst.c` 122, 161).
     pub fn add_server(
         &mut self,
         name: &str,
@@ -898,6 +971,7 @@ impl SimP10Peer {
             &Message::new(Source::Server(numeric), Body::EndOfBurst),
             now,
         );
+        self.emit(&Message::new(Source::Server(numeric), Body::EobAck), now);
         numeric
     }
 
@@ -1674,11 +1748,22 @@ fn diff_maps<K: Ord + std::fmt::Debug, V: PartialEq + std::fmt::Debug>(
 }
 
 /// The P10 oracle on a quiet world: every live node's projection is the same, and the peer's tree believes exactly
-/// that; the peer saw no protocol violation. `now_ms` is the world's wall time. Empty = pass.
+/// that; the peer saw no protocol violation and has none of the border's servers bursting or awaiting the ack of its
+/// burst ([`SimP10Peer::unsettled`]). `now_ms` is the world's wall time. Empty = pass.
 pub fn p10_failures(world: &crate::World, peer: &SimP10Peer, now_ms: u64) -> Vec<String> {
     let mut out = Vec::new();
     for v in &peer.violations {
         out.push(format!("peer: protocol violation {:?}: {}", v.line, v.what));
+    }
+    for (n, f) in peer.unsettled() {
+        out.push(format!(
+            "peer: server {n} still {}",
+            if f.burst {
+                "bursting"
+            } else {
+                "awaiting the ack of its burst"
+            }
+        ));
     }
     let mut first: Option<(String, P10View)> = None;
     for name in world.node_names() {

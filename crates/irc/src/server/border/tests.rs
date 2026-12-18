@@ -3342,8 +3342,8 @@ mod sline;
 mod xquery;
 
 /// A P10 operator's `SQUIT` of one of the mesh's servers takes it and its users off the P10 side, but the mesh did not
-/// split: the border introduces the server again at once, as a netjoin (ircu2 forwards a `SQUIT` of a server it
-/// cannot drop the same way back as a new link).
+/// split: the border introduces the server again at once, as a netjoin ending in its `EB` and `EA` (ircu2 forwards a
+/// `SQUIT` of a server it cannot drop the same way back as a new link).
 #[test]
 fn a_squit_of_a_mesh_server_from_p10_is_undone() {
     let mut b = B::new();
@@ -3366,7 +3366,7 @@ fn a_squit_of_a_mesh_server_from_p10_is_undone() {
         has(&lines, "ABAAA J #chan ") || has(&lines, "ABAAA C #chan "),
         "{lines:?}"
     );
-    assert_eq!(lines.last().map(String::as_str), Some("AE EB"), "{lines:?}");
+    assert_eq!(lines[lines.len() - 2..], ["AE EB", "AE EA"], "{lines:?}");
     // The mesh kept alice all along.
     assert!(b.server.state().nicks.contains_key("alice"));
 }

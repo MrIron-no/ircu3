@@ -796,8 +796,40 @@ fn the_burst_introduces_our_servers_then_their_users() {
     assert!(m.is_ours(cn("ADAAA")) && m.ours.contains_key(&sn("AD")));
 }
 
+/// A member that joins the mesh while the link is up is introduced as ircu2 relays a server linking behind it
+/// (`ms_server`, then `ms_end_of_burst` and `ms_end_of_burst_ack` passing the new server's `EB` and `EA` on): `S` as
+/// bursting, its users and channels, its `EB`, then its `EA`. The peer, which set the server's `FLAG_BURST` at the
+/// `S`, clears it at the `EB` and the `FLAG_BURST_ACK` that sets at the `EA`; nothing is left awaiting an ack.
+#[test]
+fn a_new_member_is_a_netjoin_ended_by_its_eb_and_ea() {
+    let mut m = mirror();
+    let one = tree_target(false);
+    burst(&mut m, &one, NOW);
+    let both = tree_target(true);
+    let later = NOW + 5;
+    let lines = wires(&diff(
+        &mut m,
+        &both,
+        &Hints::default(),
+        &NumnickTable::of_target(&one),
+        &Foreigners,
+        later,
+    ));
+    assert_eq!(
+        lines,
+        vec![
+            format!("AB S hub2.net 2 0 {later} J10 AD]]] +6 :the mesh"),
+            "AD N Bob 1 1001 ~u h.example DAAAIF ADAAA :real".to_string(),
+            "ADAAA C #c 500".to_string(),
+            "AD EB".to_string(),
+            "AD EA".to_string(),
+        ]
+    );
+    assert!(!m.ours[&sn("AD")].bursting);
+}
+
 /// A member split off for good goes with one SQUIT (no QUIT per user); when it comes back it is introduced as a
-/// netjoin: `S` as bursting, its users and channels, its `EB`.
+/// netjoin: `S` as bursting, its users and channels, its `EB` and its `EA`.
 #[test]
 fn a_split_member_is_one_squit_and_comes_back_as_a_netjoin() {
     let mut m = mirror();
@@ -830,6 +862,7 @@ fn a_split_member_is_one_squit_and_comes_back_as_a_netjoin() {
             "AD N Bob 1 1001 ~u h.example DAAAIF ADAAA :real".to_string(),
             "ADAAA C #c 500".to_string(),
             "AD EB".to_string(),
+            "AD EA".to_string(),
         ]
     );
     assert_eq!(
@@ -881,7 +914,10 @@ fn a_squit_of_our_server_by_the_peer_is_undone() {
         lines[0],
         format!("AB S hub2.net 2 0 {NOW} J10 AD]]] +6 :the mesh")
     );
-    assert_eq!(lines.last().map(String::as_str), Some("AD EB"));
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["AD EB".to_string(), "AD EA".to_string()]
+    );
     // A peer server taking one of our numerics or names is refused.
     run(&mut m, "AF S x.example.net 2 0 1 P10 ADAAA + :x");
     run(&mut m, "AF S hub1.net 2 0 1 P10 AXAAA + :x");

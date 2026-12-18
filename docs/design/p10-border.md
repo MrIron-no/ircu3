@@ -118,6 +118,20 @@ Rules per op:
 - `crates/p10/src/diff.rs`: `diff(mirror, project_p10(state, domain), hints) -> Vec<P10Out>`. Each line is also applied to the mirror with ircu2 semantics: TS rules on our B/C/J, and the collision rule on our N, so the mirror predicts kills the peer makes on its own.
 - `project_p10` covers everything except the domain's own servers and users: mesh users (under YY), other domains' servers and users (future transit), channels with all members, G-lines, jupes and config.
 - **Burst order** (`s_serv.c:205-279`): GL / JU / CF → S → N (+A away) → B (+T topic) → EB. The border replies EA to the peer's EB.
+- **Burst flags.** ircu2 marks a server bursting (`FLAG_BURST`, `*` in `MAP`, `B` in `STATS V`) from its
+  introduction with `J` (`server_estab`, `s_serv.c:153`, for the direct link; `ms_server`, `m_server.c:785-787`, for a
+  server behind it; `P` sets nothing), trades that for `FLAG_BURST_ACK` (`!`, `A`) at the server's `EB`
+  (`ms_end_of_burst`, `m_endburst.c:123-124`), and clears it at the server's `EA` (`ms_end_of_burst_ack`,
+  `m_endburst.c:162`). It answers only its direct link's `EB` with its own `EA` (`MyConnect(sptr)`,
+  `m_endburst.c:125-126`); a hub passes the `EB` and `EA` of a server linking behind it on to its other links
+  (`m_endburst.c:122`, `161`). The border leaves every server it introduces with neither flag:
+  - **Net burst:** our `SERVER` is `J10`; the member and Hydra servers are `P10`, being past their own bursts
+    (`s_serv.c:235`), so they need no `EB` or `EA`. Our `EB` ends the burst and the peer's `EA` answers it; our `EA`
+    to the peer's `EB` clears the peer's ack flag of our server. A gateway handoff is a new link with this burst.
+  - **Netjoin** (a member new to the mesh, or back at the heal of a stage-2 split): `S … J10`, its users and channels,
+    then `<server> EB` and `<server> EA`, as ircu2 relays a server linking behind it. The mesh already holds the
+    peer's side, so the `EA` follows the `EB` at once.
+  - The peer's `EB` for a server behind it is not answered (ircu2 does not either); its `EA` is noticed.
 - **Steady state:**
   - J / C / L / K / M / T / I / Q / N / A / AC / D come from `irc::diff::Hints::from_events` (`diff.rs:127-255`), so the actor appears as the P10 source. Without a hint the change is server-sourced (`YY M …`).
   - A mesh KILL, of a P10 user or of a mesh user, is sent as ircu2 relays a remote kill (`m_kill.c` 134): `<killer> D <victim> :<path> (<reason>)`. The killer is the operator's or the service pseudo-user's numnick, with the path `<its server>!<its displayed host>!<its nick>`, or, for a service member's server-sourced KILL, that member's P10 server, with the path `<server>!<server>`. The peer then quits the victim with `Killed (<killer> (<reason>))`. The hint is keyed by the victim's session, and a P10 victim is no longer in the replicated state by then, so the border looks it up in its translator. A kill the border cannot attribute is sent from our server as `<our name> (<reason>)`.
@@ -664,8 +678,10 @@ while the member is on the gateway's side (`State::side`, the whole network befo
 split (`State::soft_split`): the first stage changes nothing on the P10 side. When the `Netsplit` ends the soft split,
 the member leaves the target and the diff sends one `SQUIT <member's server> <link-ts> :Split from the mesh`, which
 takes its users with it on the peer (no `QUIT` per user). At the heal its server is introduced again as a netjoin:
-`SERVER` as bursting (`J10`), its users (from their server), their joins, modes and topics, then `<server> EB`. A
-member whose server is renamed or renumbered by a config change is squit and introduced again.
+`SERVER` as bursting (`J10`), its users (from their server), their joins, modes and topics, then `<server> EB` and
+`<server> EA`, so the peer has it neither bursting nor awaiting an ack ("Burst flags" above). A member new to the mesh
+is introduced the same way. A member whose server is renamed or renumbered by a config change is squit and
+introduced again.
 
 The gateway losing its hub lease or its link, or a config moving the link, still drops the whole mesh from the P10
 side with one `SQUIT` of the gateway's server ("Gateway handoff and the link gate").

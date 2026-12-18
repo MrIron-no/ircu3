@@ -15,7 +15,11 @@
 //!
 //! The mesh's servers form a flat tree behind ours (p10-border.md "Presentation to P10"). One that leaves the target
 //! (a member split off for good) goes with one `SQUIT`, which takes its users along on the peer; one that comes
-//! back is introduced as a netjoin: `S` as bursting, its users and channels, then its `EB`.
+//! back, or a member new to the mesh, is introduced as a netjoin, as an ircu2 hub relays a server linking behind it:
+//! `S` as bursting (`J10`), its users and channels, then its `EB` and its `EA`. The peer sets the server's
+//! `FLAG_BURST` at the `S` (`ircd/m_server.c:785-787`), trades it for `FLAG_BURST_ACK` at the `EB` and clears that at
+//! the `EA` (`ircd/m_endburst.c:123-124`, `162`). The net burst's servers are past their own bursts and go as `P10`
+//! (`server_estab`, `ircd/s_serv.c:235`), which sets neither flag.
 //!
 //! Mesh heals stay on the mesh side: a channel whose mesh timestamp is older than the peer's is sent as a `BURST`
 //! with the older timestamp outside the net burst (accepted, `ircd/m_burst.c:203-206`), then modes are corrected
@@ -287,7 +291,7 @@ pub fn diff_with(
         numnicks.session(n).or_else(|| foreign.session_of(n))
     };
     diff_policy(&mut out, target);
-    // Our servers: those split off go with their users; those back are introduced (their `EB` comes last).
+    // Our servers: those split off go with their users; those back are introduced (their `EB` and `EA` come last).
     let split: Vec<(ServerNumeric, MServer)> = out
         .mirror
         .ours
@@ -381,8 +385,11 @@ pub fn diff_with(
     for key in keys {
         diff_channel(&mut out, target, hints, &session_of, &key);
     }
+    // As an ircu2 hub relays a server linking behind it: its `EB`, then its `EA` (the mesh holds the peer's side
+    // already), which clear the peer's `FLAG_BURST` and `FLAG_BURST_ACK` of it (`ircd/m_endburst.c` 122-124, 161-162).
     for n in joining {
         out.emit(Message::new(Source::Server(n), Body::EndOfBurst));
+        out.emit(Message::new(Source::Server(n), Body::EobAck));
     }
     out.lines
 }
