@@ -338,6 +338,7 @@ fn project_channel(
             upass: None,
         },
         members,
+        zombies: Default::default(),
         bans: c.bans.values().map(|b| b.mask.clone()).collect(),
         topic: c.topic.as_ref().map(|t| MTopic {
             text: t.text.clone(),

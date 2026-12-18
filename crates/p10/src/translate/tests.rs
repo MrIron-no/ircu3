@@ -745,6 +745,7 @@ fn a_channel_the_peer_holds_older_is_taken_by_the_mesh() {
                         voice: false,
                     },
                 )]),
+                zombies: Default::default(),
                 bans: Vec::new(),
                 topic: None,
             },

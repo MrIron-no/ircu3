@@ -67,6 +67,7 @@ fn chan(name: &str, ts: u64, members: &[(ClientNumeric, MMember)]) -> MChannel {
         ts,
         modes: MModes::default(),
         members: members.iter().copied().collect(),
+        zombies: Default::default(),
         bans: vec![],
         topic: None,
     }
@@ -694,6 +695,7 @@ fn arb_target() -> impl Strategy<Value = Target> {
                         ..MModes::default()
                     },
                     members,
+                    zombies: Default::default(),
                     bans,
                     topic: None,
                 },

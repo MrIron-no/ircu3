@@ -13,7 +13,12 @@
 //! - Mode bounces of a non-op user's `MODE`/`KICK` are predicted (the change is not applied); the peer's bounce
 //!   lines are applied when they come back.
 //! - Empty channels are dropped at once (no zannels), unless they have an admin pass (`+A`).
-//! - Hidden (`+D`) membership, op levels beyond the stored number, zombies and SILENCE are not modelled.
+//! - Hidden (`+D`) membership, op levels beyond the stored number and SILENCE are not modelled.
+//!
+//! Zombies are modelled for our users only ([`MChannel::zombies`]): a `KICK` of one of our members that does not come
+//! from the member's own server (or a server between it and us) leaves the member a zombie (`make_zombie`,
+//! `ircd/channel.c`), which still keeps the channel and its timestamp alive, until the member's `PART` (its server's
+//! acknowledgement), `QUIT` or `JOIN` takes it off.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -109,9 +114,20 @@ pub struct MChannel {
     pub ts: u64,
     pub modes: MModes,
     pub members: BTreeMap<ClientNumeric, MMember>,
+    /// Our users kicked here whose own server has not acknowledged the kick with a `PART` yet: no members (they see
+    /// and do nothing on the channel), but they keep it from being empty (`make_zombie`, `ircd/channel.c`).
+    #[serde(default)]
+    pub zombies: BTreeSet<ClientNumeric>,
     /// Ban masks in the order set.
     pub bans: Vec<String>,
     pub topic: Option<MTopic>,
+}
+
+impl MChannel {
+    /// Whether the channel has neither members nor zombies (ircu2's `chptr->users == 0`).
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty() && self.zombies.is_empty()
+    }
 }
 
 /// A global G-line.
@@ -361,10 +377,12 @@ impl Mirror {
                             || self.is_ours(k) == self.is_ours(*target)
                     }
                 };
-                if allowed {
-                    self.remove_member(&key, *target);
-                } else {
+                if !allowed {
                     fx.push(Effect::Ignored("kick by a non-op is bounced"));
+                } else if self.kick_leaves_zombie(m.source, *target) {
+                    self.make_zombie(&key, *target);
+                } else {
+                    self.remove_member(&key, *target);
                 }
             }
             Body::Topic {
@@ -394,7 +412,7 @@ impl Mirror {
             Body::Destruct { channel, ts } => {
                 let key = casefold_rfc1459(channel);
                 if let Some(c) = self.channels.get(&key)
-                    && c.members.is_empty()
+                    && c.is_empty()
                     && *ts <= c.ts
                 {
                     self.channels.remove(&key);
@@ -902,9 +920,49 @@ impl Mirror {
     fn drop_member(&mut self, key: &str, n: ClientNumeric) {
         if let Some(c) = self.channels.get_mut(key) {
             c.members.remove(&n);
-            if c.members.is_empty() && c.modes.apass.is_none() {
+            c.zombies.remove(&n);
+            if c.is_empty() && c.modes.apass.is_none() {
                 self.channels.remove(key);
             }
+        }
+    }
+
+    /// Whether a `KICK` from `source` leaves `target` a zombie here (`make_zombie`, `ircd/channel.c`): only one of our
+    /// users, and only when no server on the way from the kicker's server to us is the target's own (that server
+    /// removed it already and sends no `PART`). A kick from the peer's side always does: our `PART` acknowledges it.
+    fn kick_leaves_zombie(&self, source: Option<Source>, target: ClientNumeric) -> bool {
+        if !self.is_ours(target) {
+            return false;
+        }
+        let mut cur = source.map(|s| s.server());
+        for _ in 0..=self.ours.len() {
+            let Some(s) = cur.filter(|s| self.is_our_server(*s)) else {
+                break;
+            };
+            if s == target.server {
+                return false;
+            }
+            if s == self.our {
+                break;
+            }
+            cur = Some(self.ours.get(&s).and_then(|o| o.uplink).unwrap_or(self.our));
+        }
+        true
+    }
+
+    /// Turns `n`'s membership of `key` into a zombie; when only zombies would be left, `n` goes at once instead
+    /// (`channel_all_zombies`, `ircd/channel.c:1552`).
+    fn make_zombie(&mut self, key: &str, n: ClientNumeric) {
+        let Some(c) = self.channels.get_mut(key) else {
+            return;
+        };
+        if c.members.remove(&n).is_none() {
+            return;
+        }
+        if c.members.is_empty() {
+            self.remove_member(key, n);
+        } else {
+            c.zombies.insert(n);
         }
     }
 
@@ -917,6 +975,7 @@ impl Mirror {
                 ts,
                 modes: MModes::default(),
                 members: BTreeMap::new(),
+                zombies: BTreeSet::new(),
                 bans: Vec::new(),
                 topic: None,
             });
@@ -931,10 +990,7 @@ impl Mirror {
         let key = casefold_rfc1459(&b.channel);
         let mut ts = b.ts;
         let zannel = b.modes.is_none() && b.members.is_empty() && b.bans.is_empty();
-        let existing = self
-            .channels
-            .get(&key)
-            .map(|c| (c.ts, !c.members.is_empty()));
+        let existing = self.channels.get(&key).map(|c| (c.ts, !c.is_empty()));
         // `creationtime` 0 means new or unknown (m_burst.c:228).
         let (mut ours, has_users) = existing.unwrap_or((0, false));
         if ours != 0 {
@@ -967,6 +1023,7 @@ impl Mirror {
                 ts,
                 modes: MModes::default(),
                 members: BTreeMap::new(),
+                zombies: BTreeSet::new(),
                 bans: Vec::new(),
                 topic: None,
             });
@@ -1088,7 +1145,7 @@ impl Mirror {
         if self
             .channels
             .get(&key)
-            .is_some_and(|c| c.members.is_empty() && c.modes.apass.is_none())
+            .is_some_and(|c| c.is_empty() && c.modes.apass.is_none())
         {
             self.channels.remove(&key);
         }
@@ -1108,10 +1165,15 @@ impl Mirror {
             return;
         }
         let key = casefold_rfc1459(name);
-        let bursting = self.servers.get(&u.server).is_some_and(|s| s.bursting);
+        let bursting = self
+            .servers
+            .get(&u.server)
+            .or_else(|| self.ours.get(&u.server))
+            .is_some_and(|s| s.bursting);
         let op = match self.channels.get(&key) {
             None => true,
-            Some(c) if c.members.contains_key(&u) => {
+            // `find_member_link` finds a zombie too.
+            Some(c) if c.members.contains_key(&u) || c.zombies.contains(&u) => {
                 fx.push(Effect::Ignored("create of a channel already joined"));
                 return;
             }
@@ -1120,11 +1182,16 @@ impl Mirror {
                 // +A takes a CREATE that is not stale (the mesh's channels always have members, so core never
                 // meets these).
                 let stale = now.saturating_sub(ts) > strict::TS_LAG_TIME;
-                let exempt = c.ts == 0 || (c.members.is_empty() && c.modes.apass.is_none());
+                let exempt = c.ts == 0 || (c.is_empty() && c.modes.apass.is_none());
                 if (exempt && !stale)
                     || strict::create(c.ts, ts, now, bursting) == strict::Create::Op
                 {
                     true
+                } else if bursting {
+                    // m_create.c:210-217: a user of a server still bursting joins without op, and nothing is
+                    // bounced.
+                    fx.push(Effect::Ignored("create op dropped during the burst"));
+                    false
                 } else {
                     fx.push(Effect::Ignored("create op bounced"));
                     false
@@ -1148,6 +1215,14 @@ impl Mirror {
         }
         let key = casefold_rfc1459(name);
         let creation = ts.unwrap_or(0);
+        // A zombie's `JOIN` takes the zombie off first, then joins as anyone (m_join.c:372-382).
+        if self
+            .channels
+            .get(&key)
+            .is_some_and(|c| c.zombies.contains(&u))
+        {
+            self.remove_member(&key, u);
+        }
         if let Some(c) = self.channels.get_mut(&key) {
             if c.members.contains_key(&u) {
                 return;
@@ -1155,7 +1230,7 @@ impl Mirror {
             // An older timestamp, or any timestamp on an empty channel without +A, is adopted and wipes every
             // mode, ops and voices (m_join.c:400-440).
             if strict::join_wipes(c.ts, ts)
-                || (creation != 0 && c.modes.apass.is_none() && c.members.is_empty())
+                || (creation != 0 && c.modes.apass.is_none() && c.is_empty())
             {
                 c.ts = creation;
                 c.modes = MModes::default();

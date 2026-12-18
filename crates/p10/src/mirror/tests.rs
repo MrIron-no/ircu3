@@ -579,3 +579,69 @@ fn glines_jupes_and_config_follow_lastmod() {
     run(&mut m, "AF CF 11 sasl.server");
     assert!(!m.config.contains_key("sasl.server"));
 }
+
+/// A `KICK` of one of our members leaves a zombie unless it comes from the member's own server (`make_zombie`): the
+/// zombie is no member but keeps the channel and its timestamp, and its `PART`, `QUIT` or `JOIN` takes it off. A
+/// `CREATE` by a user of one of our servers still bursting then joins the zombie-kept channel without op and without a
+/// bounce (`m_create.c` 210-217).
+#[test]
+fn kicked_members_of_ours_stay_zombies_until_they_leave() {
+    let mut m = mirror();
+    run(
+        &mut m,
+        "AB S one.mesh.example.net 2 0 947957600 P10 AC]]] + :one",
+    );
+    run(
+        &mut m,
+        "AB S two.mesh.example.net 2 0 947957600 P10 AD]]] + :two",
+    );
+    user(&mut m, "ACAAA", "iron", 100, "i", "B]AAAB");
+    user(&mut m, "ADAAA", "bot", 100, "b", "B]AAAC");
+    run(&mut m, &format!("ACAAA C #c {}", NOW - 100));
+    run(&mut m, &format!("ADAAA J #c {}", NOW - 100));
+    // From our server: a zombie until its PART.
+    run(&mut m, "AB K #c ACAAA :out");
+    let c = m.channel("#c").expect("#c");
+    assert!(!c.members.contains_key(&cn("ACAAA")));
+    assert_eq!(c.zombies, BTreeSet::from([cn("ACAAA")]));
+    run(&mut m, "ACAAA L #c");
+    assert!(m.channel("#c").expect("#c").zombies.is_empty());
+    // From the member's own server: gone at once.
+    run(&mut m, &format!("ACAAA J #c {}", NOW - 100));
+    run(&mut m, "AC K #c ACAAA :out");
+    let c = m.channel("#c").expect("#c");
+    assert!(c.zombies.is_empty() && !c.members.contains_key(&cn("ACAAA")));
+    // The zombie keeps the channel when its last member quits.
+    run(&mut m, &format!("ACAAA J #c {}", NOW - 100));
+    run(&mut m, "AB K #c ACAAA :out");
+    run(&mut m, "ADAAA Q :bye");
+    let c = m.channel("#c").expect("kept by the zombie");
+    assert_eq!((c.ts, c.members.len()), (NOW - 100, 0));
+    // A CREATE from a bursting server of ours: no op, no bounce.
+    run(
+        &mut m,
+        "AB S three.mesh.example.net 2 0 947957600 J10 AE]]] + :three",
+    );
+    user(&mut m, "AEAAA", "bot", 100, "b", "B]AAAC");
+    let fx = run(&mut m, &format!("AEAAA C #c {NOW}"));
+    assert_eq!(
+        fx,
+        vec![Effect::Ignored("create op dropped during the burst")]
+    );
+    let c = m.channel("#c").expect("#c");
+    assert_eq!((c.ts, c.members[&cn("AEAAA")].op), (NOW - 100, None));
+    // The zombie's JOIN takes it off and joins it plain.
+    run(&mut m, &format!("ACAAA J #c {NOW}"));
+    let c = m.channel("#c").expect("#c");
+    assert!(c.zombies.is_empty());
+    assert_eq!(c.members[&cn("ACAAA")].op, None);
+    // Kicked as the last member that is not a zombie: gone at once (`channel_all_zombies`); the older zombie stays
+    // until its PART.
+    run(&mut m, "AB K #c AEAAA :out");
+    run(&mut m, "AB K #c ACAAA :out");
+    let c = m.channel("#c").expect("#c");
+    assert_eq!(c.zombies, BTreeSet::from([cn("AEAAA")]));
+    assert!(!m.users[&cn("ACAAA")].channels.contains("#c"));
+    run(&mut m, "AEAAA L #c");
+    assert!(m.channel("#c").is_none());
+}

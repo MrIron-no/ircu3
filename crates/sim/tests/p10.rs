@@ -3740,6 +3740,177 @@ fn p10_kick_of_a_mesh_user_is_acknowledged() {
     p10_kick_of_a_mesh_user(28);
 }
 
+/// A mesh `KICK` of a mesh user from another server (here alice on h2 kicks bob on h3) is followed by bob's `PART`,
+/// as bob's own server acknowledges a kick in ircu2 (`make_zombie`): the tree, which holds a kicked member as a zombie
+/// until that acknowledgement, then has no zombie of bob left.
+fn mesh_kick_of_a_mesh_user(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let alice = client(&mut w, "h2", "alice");
+    send(&mut w, alice, "JOIN #chan");
+    w.run_for_ms(500);
+    let bob = client(&mut w, "h3", "bob");
+    send(&mut w, bob, "JOIN #chan");
+    w.with_p10_peer(|p, now| {
+        let pete = p.add_user(None, &NewUser::plain("pete"), now);
+        p.join(pete, "#chan", now);
+    });
+    settle(&mut w, seed, "mesh kick: joined");
+    let peer = w.p10_peer().expect("peer");
+    let alice_n = peer.user("alice").expect("alice");
+    let bob_n = peer.user("bob").expect("bob");
+    let mark = peer.received.len();
+    send(&mut w, alice, "KICK #chan bob :out");
+    settle(&mut w, seed, "mesh kick: kicked");
+    let lines = received_since(&w, mark);
+    let about: Vec<&String> = lines.iter().filter(|l| l.contains("#chan")).collect();
+    assert_eq!(
+        about,
+        [
+            &format!("{alice_n} K #chan {bob_n} :out"),
+            &format!("{bob_n} L #chan"),
+        ],
+        "seed {seed}: {lines:?}"
+    );
+    let c = w.p10_peer().expect("peer").mirror.channel("#chan").cloned();
+    assert!(
+        c.is_some_and(|c| c.zombies.is_empty() && !c.members.contains_key(&bob_n)),
+        "seed {seed}"
+    );
+    w.trace_hash()
+}
+
+#[test]
+fn p10_mesh_kick_of_a_mesh_user_is_acknowledged() {
+    mesh_kick_of_a_mesh_user(29);
+}
+
+/// A service bot recreating a channel after it kicked the channel's op and lost it. The service member `x` (zero
+/// votes) kicks iron, a mesh client and `#opers`' op, as a ccontrol-like bot kicks non-operators; x then dies, which
+/// takes its bot and with it the mesh's `#opers`. Restarted, x introduces its bot again, which joins `#opers` (creating
+/// it) while iron joins back: the tree's `#opers` then has the mesh's timestamp and ops. Before, the kick reached the
+/// tree without iron's `PART`, so the tree kept iron as a zombie and its `#opers` outlived the mesh's with the old
+/// timestamp; the `CREATE`s that recreated it were refused op there (bounced, or dropped while x's server was still
+/// bursting), and the ops on the two sides differed.
+fn service_bot_recreates_a_channel(seed: u64) -> [u8; 32] {
+    use ircu3_core::event::ServiceAct;
+    use ircu3_core::service::{Scope, ServiceGrant};
+    use ircu3_core::state::UserModes;
+    let grant = ServiceGrant {
+        nicks: vec!["euworld".into()],
+        umodes: "ok".into(),
+        ..ServiceGrant::new(
+            "x",
+            &[
+                Scope::Pseudo,
+                Scope::ChannelJoin,
+                Scope::ChannelMode,
+                Scope::ChannelKick,
+            ],
+        )
+    };
+    let mut w = service_world(seed, grant);
+    let net = w.node("x").expect("x").network().clone();
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let bot = |w: &mut World, session: SessionId| {
+        inject(
+            w,
+            "x",
+            InjectOp::Introduce {
+                session,
+                nick: "euworld".into(),
+                ident: "uworld".into(),
+                host: "services.simnet".into(),
+                ip: "127.0.0.1".into(),
+                realname: "ccontrol".into(),
+                account: None,
+                umodes: UserModes {
+                    pseudo_oper: true,
+                    chserv: true,
+                    ..UserModes::default()
+                },
+                tls: true,
+                invisible: false,
+                hydra: None,
+            },
+        );
+        inject(
+            w,
+            "x",
+            InjectOp::Join {
+                session,
+                channel: "#opers".into(),
+                key: None,
+            },
+        );
+    };
+    let iron = client(&mut w, "h3", "iron");
+    send(&mut w, iron, "JOIN #opers");
+    settle(&mut w, seed, "recreate: iron in");
+    bot(&mut w, SessionId(0x5e_0001));
+    settle(&mut w, seed, "recreate: bot in");
+    let iron_s = w
+        .node("h1")
+        .expect("h1")
+        .state()
+        .users
+        .iter()
+        .find(|(_, u)| u.nick == "iron")
+        .map(|(s, _)| *s)
+        .expect("iron");
+    inject(
+        &mut w,
+        "x",
+        InjectOp::ServiceAct {
+            act: ServiceAct::Kick {
+                channel: "#opers".into(),
+                target: iron_s,
+                reason: "not an operator".into(),
+            },
+            by: None,
+        },
+    );
+    settle(&mut w, seed, "recreate: iron kicked");
+    w.kill("x");
+    w.run_for_ms(5_000);
+    assert!(chan(&w, "h1", "#opers").is_none(), "seed {seed}");
+    w.restart("x", node_config("x", 9, &net));
+    w.run_for_ms(5_000);
+    bot(&mut w, SessionId(0x5e_0002));
+    send(&mut w, iron, "JOIN #opers");
+    settle(&mut w, seed, "recreate: bot back");
+    let c = chan(&w, "h1", "#opers")
+        .expect("#opers on the mesh")
+        .clone();
+    let st = w.node("h1").expect("h1").state();
+    let ops: Vec<(String, bool)> = c
+        .members
+        .iter()
+        .map(|(s, m)| (st.users[s].nick.clone(), m.op))
+        .collect();
+    assert_eq!(
+        ops,
+        [("euworld".to_string(), true), ("iron".to_string(), false)],
+        "seed {seed}"
+    );
+    let peer = w.p10_peer().expect("peer");
+    let pc = peer.mirror.channel("#opers").expect("#opers on the tree");
+    assert_eq!(pc.ts, c.created.wall_ms / 1000, "seed {seed}");
+    assert!(
+        peer.mirror
+            .is_op("#opers", peer.user("euworld").expect("euworld")),
+        "seed {seed}"
+    );
+    w.trace_hash()
+}
+
+#[test]
+fn p10_service_bot_recreates_a_channel() {
+    service_bot_recreates_a_channel(30);
+}
+
 #[test]
 fn p10_services_opmode_reaches_the_tree() {
     services_opmode_reaches_the_tree(26);

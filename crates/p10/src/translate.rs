@@ -697,13 +697,15 @@ impl Translator {
                 reason,
             } => {
                 if let (Some((member, chan)), None) = (&kicked_ours, ignored) {
-                    out.replies.push(Message::new(
+                    let ack = Message::new(
                         Source::User(*member),
                         Body::Part {
                             channels: vec![chan.clone()],
                             reason: None,
                         },
-                    ));
+                    );
+                    mirror.apply(&ack, now);
+                    out.replies.push(ack);
                 }
                 if let Some(t) = self.session(numnicks, *target) {
                     out.ops.push(P10Op::Kick {

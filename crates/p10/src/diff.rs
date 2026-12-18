@@ -617,11 +617,28 @@ fn diff_channel(
             out.emit(Message::new(
                 source,
                 Body::Kick {
-                    channel: name,
+                    channel: name.clone(),
                     target: n,
                     reason,
                 },
             ));
+            // The peer keeps our kicked member as a zombie until the member's own server acknowledges the kick with
+            // its `PART`, as ircu2's does on receiving a `KICK` (`make_zombie`, `ircd/channel.c`). Without it the
+            // zombie keeps the peer's channel, and its timestamp, alive after the mesh's is gone.
+            if out
+                .mirror
+                .channels
+                .get(key)
+                .is_some_and(|c| c.zombies.contains(&n))
+            {
+                out.emit(Message::new(
+                    Source::User(n),
+                    Body::Part {
+                        channels: vec![name],
+                        reason: None,
+                    },
+                ));
+            }
         }
     }
     let Some(tc) = tc else {

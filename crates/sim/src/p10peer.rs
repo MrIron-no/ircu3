@@ -21,7 +21,8 @@
 //! - bounces: a `MODE` by a non-op (`ms_mode`, `m_mode.c` 233-242: the effective changes reversed, the source
 //!   deopped) or with a newer channel timestamp (`channel.c` 3530-3556, reversed; not deopped here, see below); a
 //!   `KICK` by a non-op of one of our users (`ms_kick`, `m_kick.c` 249-271: the victim re-joins, op/voice given back,
-//!   the kicker deopped); a `CREATE` whose op is refused (`ms_create`: `-o`).
+//!   the kicker deopped); a `CREATE` whose op is refused (`ms_create`: `-o`; none while the user's server is still
+//!   bursting, `m_create.c` 200-218).
 //!
 //! Deviation: ircu2 also deops the source of a bounced newer-timestamp `MODE`, without applying that deop itself
 //! (`channel.c` 3555), a desync of ircu2's own; the peer bounces it without the deop.
@@ -1530,7 +1531,8 @@ pub struct VUser {
     pub account: Option<String>,
 }
 
-/// A channel as both sides must see it; members by casefolded nick with (op, voice).
+/// A channel as both sides must see it; members by casefolded nick with (op, voice). `zombies`: kicked members the
+/// tree still holds because their server never acknowledged the kick (the mesh has none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VChannel {
     pub ts: u64,
@@ -1538,6 +1540,7 @@ pub struct VChannel {
     pub limit: Option<u32>,
     pub key: Option<String>,
     pub members: BTreeMap<String, (bool, bool)>,
+    pub zombies: BTreeSet<String>,
     pub bans: BTreeSet<String>,
     pub topic: Option<String>,
 }
@@ -1715,6 +1718,11 @@ fn vchannel(c: &MChannel, nick_of: &BTreeMap<ClientNumeric, String>) -> VChannel
                     (m.op.is_some(), m.voice),
                 )
             })
+            .collect(),
+        zombies: c
+            .zombies
+            .iter()
+            .map(|n| nick_of.get(n).cloned().unwrap_or_else(|| format!("?{n}")))
             .collect(),
         bans: c.bans.iter().map(|b| casefold_rfc1459(b)).collect(),
         topic: c.topic.as_ref().map(|t| t.text.clone()),
