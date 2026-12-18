@@ -1369,6 +1369,66 @@ fn gnuworld_invite_checks(seed: u64) -> [u8; 32] {
     w.trace_hash()
 }
 
+/// A mesh user's `INVITE` of a P10 user reaches the tree as ircu2 relays one toward the target's server (`m_invite`,
+/// `ircd/m_invite.c:183-185`): `<inviter> I <nick> <#chan> <channel TS>`, which the tree applies (`ms_invite`), so
+/// the P10 user joins past `+i`. An invite of a mesh user, or of a P10 user that apply refused, sends nothing.
+fn mesh_invites_p10_user(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let carol = w.with_p10_peer(|p, now| p.add_user(None, &NewUser::plain("carol"), now));
+    let alice = client(&mut w, "h2", "alice");
+    let bob = client(&mut w, "h3", "bob");
+    send(&mut w, alice, "JOIN #closed");
+    w.run_for_ms(100);
+    send(&mut w, alice, "MODE #closed +i");
+    settle(&mut w, seed, "mesh invites: channel");
+    let ts = w
+        .p10_peer()
+        .expect("peer")
+        .mirror
+        .channel("#closed")
+        .expect("#closed")
+        .ts;
+    let alice_n = w.p10_peer().expect("peer").user("alice").expect("alice");
+
+    // Refused before the invite (ircu2 `can_join`: ERR_INVITEONLYCHAN).
+    assert!(!w.with_p10_peer(|p, now| p.join_checked(carol, "#closed", now)));
+
+    // A mesh target, and a refused invite (bob is no channel operator): nothing for the tree.
+    let mark = w.p10_peer().expect("peer").received.len();
+    send(&mut w, alice, "INVITE bob #closed");
+    send(&mut w, bob, "INVITE carol #closed");
+    settle(&mut w, seed, "mesh invites: none for the tree");
+    let lines = received_since(&w, mark);
+    assert!(
+        !lines.iter().any(|l| l.split(' ').nth(1) == Some("I")),
+        "seed {seed}: {lines:?}"
+    );
+
+    let mark = w.p10_peer().expect("peer").received.len();
+    send(&mut w, alice, "INVITE carol #closed");
+    settle(&mut w, seed, "mesh invites: carol invited");
+    let invites: Vec<String> = received_since(&w, mark)
+        .into_iter()
+        .filter(|l| l.split(' ').nth(1) == Some("I"))
+        .collect();
+    assert_eq!(
+        invites,
+        [format!("{alice_n} I carol #closed {ts}")],
+        "seed {seed}"
+    );
+    assert!(w.with_p10_peer(|p, now| p.join_checked(carol, "#closed", now)));
+    settle(&mut w, seed, "mesh invites: carol joined");
+    assert_eq!(
+        chan(&w, "h4", "#closed").expect("#closed").members.len(),
+        2,
+        "seed {seed}"
+    );
+    assert!(w.p10_peer().expect("peer").violations.is_empty());
+    w.trace_hash()
+}
+
 /// ccontrol's limits check, as the network config would name it.
 fn limits_check() -> RegCheck {
     RegCheck {
@@ -2420,6 +2480,11 @@ fn p10_gnuworld_invite_checks() {
 }
 
 #[test]
+fn p10_mesh_invites_p10_user() {
+    mesh_invites_p10_user(31);
+}
+
+#[test]
 fn p10_directed_messages() {
     directed_messages(11);
 }
@@ -2790,7 +2855,7 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 26] = [
+    let scenarios: [(&str, Scenario); 27] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
@@ -2813,6 +2878,7 @@ fn the_scenarios_are_deterministic() {
         ("gnuworld_flows", gnuworld_flows),
         ("gnuworld_invites", gnuworld_invites),
         ("gnuworld_invite_checks", gnuworld_invite_checks),
+        ("mesh_invites_p10_user", mesh_invites_p10_user),
         ("directed_messages", directed_messages),
         ("unsolicited_numerics", unsolicited_numerics),
         ("gateway_and_hubs", gateway_and_hubs),
@@ -3909,6 +3975,137 @@ fn service_bot_recreates_a_channel(seed: u64) -> [u8; 32] {
 #[test]
 fn p10_service_bot_recreates_a_channel() {
     service_bot_recreates_a_channel(30);
+}
+
+/// A service member's invite of a P10 user (`ServiceAct::Invite`): with its pseudo-user, a channel service (`+k`)
+/// not on the channel, it reaches the tree as that pseudo-user's `I`, which ircu2's `ms_invite` takes from a channel
+/// service (`ircd/m_invite.c:282`), and the P10 user joins past `+i`. The member's server-sourced act sends nothing:
+/// `ms_invite` refuses an invite from a server.
+fn service_invites_p10_user(seed: u64) -> [u8; 32] {
+    use ircu3_core::event::ServiceAct;
+    use ircu3_core::service::{Scope, ServiceGrant};
+    use ircu3_core::state::UserModes;
+    const BOT: SessionId = SessionId(0x5e_0001);
+    let grant = ServiceGrant {
+        nicks: vec!["Chanbot".into()],
+        umodes: "k".into(),
+        ..ServiceGrant::new("x", &[Scope::Pseudo, Scope::ChannelInvite])
+    };
+    let mut w = service_world(seed, grant);
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let carol = w.with_p10_peer(|p, now| p.add_user(None, &NewUser::plain("carol"), now));
+    let alice = client(&mut w, "h3", "alice");
+    send(&mut w, alice, "JOIN #closed");
+    w.run_for_ms(100);
+    send(&mut w, alice, "MODE #closed +i");
+    inject(
+        &mut w,
+        "x",
+        InjectOp::Introduce {
+            session: BOT,
+            nick: "Chanbot".into(),
+            ident: "bot".into(),
+            host: "services.simnet".into(),
+            ip: "127.0.0.1".into(),
+            realname: "channel service".into(),
+            account: None,
+            umodes: UserModes {
+                chserv: true,
+                ..UserModes::default()
+            },
+            tls: true,
+            invisible: false,
+            hydra: None,
+        },
+    );
+    settle(&mut w, seed, "service invites: channel and bot");
+    let ts = w
+        .p10_peer()
+        .expect("peer")
+        .mirror
+        .channel("#closed")
+        .expect("#closed")
+        .ts;
+    let bot_n = w
+        .p10_peer()
+        .expect("peer")
+        .user("Chanbot")
+        .expect("Chanbot");
+    // x is member 9: its P10 server is the gateway's numeric plus 9.
+    assert_eq!(bot_n.server, sn(MESH_NUM + 9), "seed {seed}");
+    let target = w
+        .node("h1")
+        .expect("h1")
+        .state()
+        .nicks
+        .get("carol")
+        .copied()
+        .expect("carol on the mesh");
+    let invites_since = |w: &World, mark: usize| -> Vec<String> {
+        received_since(w, mark)
+            .into_iter()
+            .filter(|l| l.split(' ').nth(1) == Some("I"))
+            .collect()
+    };
+
+    // The server's own act: applied on the mesh, nothing for the tree.
+    let mark = w.p10_peer().expect("peer").received.len();
+    inject(
+        &mut w,
+        "x",
+        InjectOp::ServiceAct {
+            act: ServiceAct::Invite {
+                channel: "#closed".into(),
+                target,
+            },
+            by: None,
+        },
+    );
+    settle(&mut w, seed, "service invites: server-sourced");
+    assert!(
+        chan(&w, "h1", "#closed")
+            .expect("#closed")
+            .invites
+            .contains(&target),
+        "seed {seed}"
+    );
+    assert_eq!(invites_since(&w, mark), Vec::<String>::new(), "seed {seed}");
+    assert!(!w.with_p10_peer(|p, now| p.join_checked(carol, "#closed", now)));
+
+    // The pseudo-user's act: its `I`.
+    let mark = w.p10_peer().expect("peer").received.len();
+    inject(
+        &mut w,
+        "x",
+        InjectOp::ServiceAct {
+            act: ServiceAct::Invite {
+                channel: "#closed".into(),
+                target,
+            },
+            by: Some(BOT),
+        },
+    );
+    settle(&mut w, seed, "service invites: pseudo-user");
+    assert_eq!(
+        invites_since(&w, mark),
+        [format!("{bot_n} I carol #closed {ts}")],
+        "seed {seed}"
+    );
+    assert!(w.with_p10_peer(|p, now| p.join_checked(carol, "#closed", now)));
+    settle(&mut w, seed, "service invites: carol joined");
+    assert_eq!(
+        chan(&w, "h4", "#closed").expect("#closed").members.len(),
+        2,
+        "seed {seed}"
+    );
+    assert!(w.p10_peer().expect("peer").violations.is_empty());
+    w.trace_hash()
+}
+
+#[test]
+fn p10_service_invites_p10_user() {
+    service_invites_p10_user(32);
 }
 
 #[test]

@@ -45,7 +45,8 @@
 //!   invite list) is rendered `:inviter INVITE <target> :<#chan>` after the deliveries,
 //!   whichever server the inviter is on. A `P10Op::Invite` to a channel that does not exist is rendered as well, with
 //!   the name as given (IRCu's `ms_invite`). Dropped like a delivery if its origin or the inviter's server is not shown
-//!   when flushed. An invite inserted `Held` or `Unplaced` and applied only later is not rendered.
+//!   when flushed. An invite inserted `Held` or `Unplaced` and applied only later is not rendered. On the gateway, a
+//!   `ChannelInvite` of a P10 user goes to the P10 side as the inviter's `I` (`server/border.rs`).
 //! - **Disconnect**: `QUIT` submits a `quit` with the sanitized reason; any other close of a registered client submits
 //!   `quit "Connection closed"` (or the close reason), queued in `pending_quits` while the node is not Ready.
 //! - **Sweep** (every `sweep_interval_ms`, [`ServerOutput::SetSweep`]): connection timers, frozen-view closes, retries

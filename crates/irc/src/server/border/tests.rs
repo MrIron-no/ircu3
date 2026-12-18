@@ -1061,6 +1061,40 @@ fn channel_messages_reach_p10_members() {
     assert!(!has(&b.take_link(), " P #mesh "));
 }
 
+/// A mesh user's `INVITE` of a P10 user goes to the peer as ircu2 relays one toward the target's server (`m_invite`,
+/// `ircd/m_invite.c:183-185`): `<inviter> I <nick> <#chan> <channel TS>`. An invite of a mesh user, one apply
+/// refused and the peer's own `I` are not sent to the peer.
+#[test]
+fn invites_of_p10_users_reach_the_peer() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    let (bob, _) = b.client(2, "bob");
+    b.cmd(alice, "JOIN #inv");
+    b.cmd(alice, "MODE #inv +i");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.take_link();
+    b.take(alice);
+    let ts = b.server.border.links[&LINK]
+        .proto
+        .mirror
+        .channel("#inv")
+        .expect("#inv on the peer")
+        .ts;
+    b.cmd(alice, "INVITE Clone #inv");
+    assert_eq!(b.take_link(), vec![format!("ABAAA I Clone #inv {ts}")]);
+    // A mesh user, and a refused invite (bob is not on the channel).
+    b.cmd(alice, "INVITE bob #inv");
+    b.cmd(bob, "INVITE Clone #inv");
+    assert!(!has(&b.take_link(), " I "));
+    // The peer's own invite of a mesh user is not echoed back.
+    b.take(bob);
+    b.peer(&format!("AzAAA I bob #inv {ts}"));
+    b.settle();
+    assert!(has(&b.take(bob), "INVITE bob :#inv"));
+    assert!(!has(&b.take_link(), " I "));
+}
+
 /// A hub's client sees the gateway as a mesh server one hop away, and the P10 tree below it: the peer behind the
 /// gateway, the servers behind the peer.
 #[test]

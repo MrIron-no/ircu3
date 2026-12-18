@@ -32,9 +32,11 @@
 //! **Outbound.** After each input, once the node is Ready and `p10_unapplied()` is `None`, a link whose state may
 //! have changed gets `project` + `diff` (crate `ircu3-p10`) with hints from the applied events (actors and reasons),
 //! then the mesh messages for P10 recipients that were delivered meanwhile (`P`/`O`/`WC`/`WV`/`WA`/`WU` from the
-//! sender's numnick), so a message never overtakes the JOIN before it. Messages alone need no projection; a diff
-//! within the coalescing window of the previous one ([`Server::p10_coalesce_window_ns`], from the state's size) waits
-//! for the window's end (an early sweep timer), so a busy large state is projected at most once per window.
+//! sender's numnick) and the applied invites of P10 users (`I` from the inviter's numnick, as ircu2's `m_invite` relays
+//! one toward the target's server), in the order they came, so neither overtakes the JOIN before it. Messages and
+//! invites alone need no projection; a diff within the coalescing window of the previous one
+//! ([`Server::p10_coalesce_window_ns`], from the state's size) waits for the window's end (an early sweep timer), so a
+//! busy large state is projected at most once per window.
 //!
 //! **No clients.** The border runs on a gateway member ([`Server::is_gateway`]), which takes no clients: every mesh
 //! user is another member's, and reaches the P10 side through the mesh. A mesh user's query of a P10 server comes as
@@ -180,8 +182,9 @@ pub(crate) struct Border {
     hints_overflow: bool,
     /// The state changed since the last outbound diff.
     dirty: bool,
-    /// Mesh messages delivered here since the last flush, for P10 recipients.
-    outbox: VecDeque<NodeMessage>,
+    /// Mesh messages delivered here and invites of P10 users applied here since the last flush, in that order (at
+    /// most [`MAX_OUTBOX`]).
+    outbox: VecDeque<Outgoing>,
     /// Queries sent to the peer for mesh users, waiting for their numerics (oldest first).
     queries: VecDeque<PeerQuery>,
     /// P10 users' `WHOIS` waiting for the owning members' idle times (at most [`MAX_PEER_QUERIES`]).
@@ -197,6 +200,26 @@ pub(crate) struct Border {
     /// Measurements only: diff after every input, as before the coalescing.
     #[cfg(test)]
     pub(super) no_coalescing: bool,
+}
+
+/// What goes to the peer after the next outbound diff, in the order it happened here.
+#[derive(Debug, Clone)]
+enum Outgoing {
+    /// A mesh message for P10 recipients ([`relay`]).
+    Message(NodeMessage),
+    /// A mesh user's invite of a P10 user that apply let through ([`relay_invite`]).
+    Invite(OutInvite),
+}
+
+/// An applied `ChannelInvite` of a P10 user, as [`Server::p10_observe`] found it.
+#[derive(Debug, Clone)]
+struct OutInvite {
+    /// The event's origin server: shown here when it goes, or it is dropped.
+    origin: ServerId,
+    by: SessionId,
+    target: SessionId,
+    /// The casefolded channel name.
+    channel: String,
 }
 
 /// Where the answer to a query asked of the peer goes: the query of the member whose user asked
@@ -2066,12 +2089,14 @@ impl Server {
             .any(|l| l.proto.phase == Phase::Registered)
     }
 
-    /// Events inserted into the state: the next outbound diff's hints.
+    /// Events inserted into the state: the next outbound diff's hints, and the invites of P10 users for the peer
+    /// ([`Server::p10_invites`]).
     pub(super) fn p10_observe(&mut self, inserted: &[Event]) {
         if !self.p10_active() {
             return;
         }
         self.border.dirty = true;
+        self.p10_invites(inserted);
         if self.border.hints_overflow {
             return;
         }
@@ -2081,6 +2106,46 @@ impl Server {
             return;
         }
         self.border.hint_events.extend(inserted.iter().cloned());
+    }
+
+    /// The invites among `inserted` (as shown: a service pseudo-user's act is its `ChannelInvite`) that go to the
+    /// peer, as ircu2's `m_invite` sends one toward the target's server (`ircd/m_invite.c:183-185`): a mesh user's
+    /// invite of a P10 user that apply let through (the target is in the channel's invite list). A P10 user's own
+    /// invite (`P10Op::Invite`) came from the peer and is not echoed. A service member's server-sourced
+    /// `ServiceAct::Invite` is not sent: ircu2's `ms_invite` refuses an invite from a server ("Server attempting to
+    /// invite", `ircd/m_invite.c:241-247`), and P10 has no other form for it.
+    fn p10_invites(&mut self, inserted: &[Event]) {
+        for e in inserted {
+            let Payload::ChannelInvite {
+                session,
+                channel,
+                target,
+            } = &e.payload
+            else {
+                continue;
+            };
+            let state = self.node.state();
+            let key = casefold_rfc1459(channel);
+            if state.p10.user(*target).is_none()
+                || state.p10.user(*session).is_some()
+                || !state
+                    .channels
+                    .get(&key)
+                    .is_some_and(|c| c.invites.contains(target))
+            {
+                continue;
+            }
+            let invite = OutInvite {
+                origin: e.origin.server,
+                by: *session,
+                target: *target,
+                channel: key,
+            };
+            if self.border.outbox.len() >= MAX_OUTBOX {
+                self.border.outbox.pop_front();
+            }
+            self.border.outbox.push_back(Outgoing::Invite(invite));
+        }
     }
 
     /// A mesh message delivered here: kept for the P10 side unless it came from it. A `$mask` message ([`TAG_MASK`])
@@ -2110,7 +2175,9 @@ impl Server {
         if self.border.outbox.len() >= MAX_OUTBOX {
             self.border.outbox.pop_front();
         }
-        self.border.outbox.push_back(message.clone());
+        self.border
+            .outbox
+            .push_back(Outgoing::Message(message.clone()));
     }
 
     /// After every input: waiting lines, then the outbound diff and messages (see the module docs).
@@ -2169,7 +2236,7 @@ impl Server {
             self.border.diffs += 1;
         }
         let hints = p10_hints(self.node.state(), &events);
-        let outbox: Vec<NodeMessage> = self.border.outbox.drain(..).collect();
+        let outbox: Vec<Outgoing> = self.border.outbox.drain(..).collect();
         let now_ms = self.now.wall_ms;
         let links: Vec<P10LinkId> = self
             .border
@@ -2223,10 +2290,13 @@ impl Server {
                     recorded.push((link, gone));
                 }
             }
-            for m in &outbox {
-                if let Some(line) = relay(state, p, m) {
-                    lines.push(line);
-                }
+            let shown = self.node.shown();
+            for o in &outbox {
+                let line = match o {
+                    Outgoing::Message(m) => relay(state, p, m),
+                    Outgoing::Invite(i) => relay_invite(state, shown, p, i),
+                };
+                lines.extend(line);
             }
             for line in &lines {
                 self.p10_send(link, line);
@@ -2610,6 +2680,39 @@ fn relay(state: &ircu3_core::state::State, p: &Proto, m: &NodeMessage) -> Option
             .saturating_sub(len.saturating_sub(MAX_BODY_BYTES));
         *text = truncate_bytes(text, keep).to_string();
     }
+    wire(&msg).map(|_| msg)
+}
+
+/// An invite of a P10 user as the peer's `I` (ircu2 `m_invite`, `ircd/m_invite.c:183-185`): `<inviter> I <nick>
+/// <#chan> <channel TS>`, with the nick and the timestamp the peer knows. Sent from the inviter's numnick, which the
+/// peer must know; dropped, as a delivery is, if the event's origin or the inviter's server is not shown here, and if
+/// the target or the channel is gone from the peer's view.
+fn relay_invite(
+    state: &ircu3_core::state::State,
+    shown: &BTreeSet<ServerId>,
+    p: &Proto,
+    i: &OutInvite,
+) -> Option<Message> {
+    let inviter = state.users.get(&i.by)?;
+    if !shown.contains(&i.origin) || !shown.contains(&inviter.owner.server) {
+        return None;
+    }
+    let from = p.numnicks.get(i.by)?;
+    if !p.mirror.users.contains_key(&from) {
+        return None;
+    }
+    let f = state.p10.user(i.target)?;
+    let target = ClientNumeric::from_core(f.server, f.numeric)?;
+    let nick = &p.mirror.users.get(&target)?.nick;
+    let c = p.mirror.channels.get(&i.channel)?;
+    let msg = Message::new(
+        Source::User(from),
+        Body::Invite {
+            nick: nick.clone(),
+            channel: c.name.clone(),
+            ts: Some(c.ts),
+        },
+    );
     wire(&msg).map(|_| msg)
 }
 

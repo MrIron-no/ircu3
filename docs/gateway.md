@@ -351,6 +351,11 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   `LUSERS`, `STATS`, `TRACE`, `WHOIS`) are answered as for another member's user. A P10 user's `WHOIS` of a mesh
   user includes the idle time and the WebIRC line, which the gateway asks of the user's own server; a server that does
   not answer within 5 s leaves them out.
+- **Invites** go both ways. A P10 user's `INVITE` (`I`) of a mesh user reaches the target and lets it join past `+i`.
+  A mesh user's `INVITE` of a P10 user, or a service pseudo-user's, goes to the P10 side as ircu2 relays one toward
+  the target's server, `<inviter> I <nick> <#chan> <channel ts>`, and the P10 server lets its user join past `+i`.
+  A service member's `INVITE` without a pseudo-user is not sent: ircu2 refuses an invite from a server, so only mesh
+  users see it.
 - **Protocol violations** (lines that do not parse, unknown or fake sources, a refused `SERVER` or `NICK`) are noticed
   to operators (`Protocol Violation from <peer>: <why>`, server notice mask `HACK2`, at most 5 per minute); more than
   100 within a minute close the link (`Too many protocol violations`, noticed under `NETWORK`).

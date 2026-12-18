@@ -35,6 +35,8 @@
 //!   that server as GNUWorld's `cservice::doXQSASL` does for `PLAIN` (`cservice.cc`): `SASL +` to the first step,
 //!   then `OK <account>:<id>:0`, or for a registered user (named by numnick) an `AC` and `OK `, or `NO AUTHENTICATION
 //!   FAILED as <name>`.
+//! - invites: an `I` from the border is checked as ircu2's `ms_invite` does and invites our user
+//!   ([`SimP10Peer::invites`]); [`SimP10Peer::join_checked`] joins past `+i` only with an invite.
 //! - S-lines: [`SimP10Peer::sline`] sends an `SL`, which the border ignores (there is no P10 spam filter).
 //!
 //! The peer checks the direction of every line (a source must be the mesh's server or one of its users) and counts
@@ -115,6 +117,9 @@ pub struct SimP10Peer {
     pub checks: Option<CheckService>,
     /// A GNUWorld-like SASL service on one of the tree's servers, if any.
     pub sasl: Option<SaslService>,
+    /// Our users' invites from the border's `I` (ircu2 `add_invite` in `ms_invite`): (user, casefolded channel).
+    /// [`SimP10Peer::join_checked`] lets an invited user past `+i` and uses the invite up.
+    pub invites: BTreeSet<(ClientNumeric, String)>,
 }
 
 /// A service answering relayed SASL `PLAIN` as GNUWorld's `cservice::doXQSASL`: queries aimed at `server` (by numeric
@@ -243,6 +248,7 @@ impl SimP10Peer {
             links: 0,
             checks: None,
             sasl: None,
+            invites: BTreeSet::new(),
         }
     }
 
@@ -618,6 +624,10 @@ impl SimP10Peer {
                 return;
             }
             Body::Burst(b) => self.net_riders(b, now),
+            Body::Invite { nick, channel, ts } => {
+                self.ms_invite(line, m.source, nick, channel, *ts);
+                return;
+            }
             Body::Other {
                 command: Command::Xquery,
                 params,
@@ -668,6 +678,66 @@ impl SimP10Peer {
                 _ => {}
             }
         }
+    }
+
+    /// ircu2's `ms_invite` (`ircd/m_invite.c:235-326`) for an `I` from the border: a server source is a protocol
+    /// violation; the target must be one of our users; an invite to a channel the tree lacks, with a TS newer than the
+    /// channel's, or without one while the source's server is bursting, or from a user who is neither on the channel
+    /// nor a channel service (`+k`), or for a member, is dropped; else the target is invited (`add_invite`).
+    fn ms_invite(
+        &mut self,
+        line: &str,
+        source: Option<Source>,
+        nick: &str,
+        channel: &str,
+        ts: Option<u64>,
+    ) {
+        let Some(Source::User(by)) = source else {
+            self.violation(line, "Server attempting to invite");
+            return;
+        };
+        let Some(target) = self.mirror.find_nick(nick) else {
+            self.note(line, "invite: no such nick".into());
+            return;
+        };
+        if self.mirror.is_ours(target) {
+            self.violation(line, "invite of a user of the border's side");
+            return;
+        }
+        let Some(c) = self.mirror.channel(channel) else {
+            self.note(line, "invite: no such channel".into());
+            return;
+        };
+        match ts {
+            Some(ts) if ts > c.ts => {
+                self.note(line, "invite: newer channel TS".into());
+                return;
+            }
+            None if self
+                .burst_flags
+                .get(&by.server)
+                .is_some_and(|f| f.burst || f.ack) =>
+            {
+                self.note(line, "invite: no TS while bursting".into());
+                return;
+            }
+            _ => {}
+        }
+        let chserv = self
+            .mirror
+            .users
+            .get(&by)
+            .is_some_and(|u| u.umodes.has('k'));
+        if !chserv && !c.members.contains_key(&by) {
+            self.note(line, "invite: inviter not on the channel".into());
+            return;
+        }
+        if c.members.contains_key(&target) {
+            self.note(line, "invite: target on the channel".into());
+            return;
+        }
+        let key = casefold_rfc1459(channel);
+        self.invites.insert((target, key));
     }
 
     /// `ms_burst`'s Net Rider kicks (m_burst.c 296-318): an older `BURST` with `+i`, `+k` (another key), `+r` or
@@ -1137,6 +1207,25 @@ impl SimP10Peer {
             ),
         };
         self.emit(&m, now);
+    }
+
+    /// `JOIN` of one of our users with ircu2's local `+i` check (`can_join`, `ircd/channel.c`): refused
+    /// (`ERR_INVITEONLYCHAN`, `false`) on a `+i` channel without an invite, else joined as [`SimP10Peer::join`],
+    /// using an invite up (`del_invite`, as `m_join` does, `ircd/m_join.c:294`).
+    pub fn join_checked(&mut self, who: ClientNumeric, channel: &str, now: u64) -> bool {
+        let key = casefold_rfc1459(channel);
+        let invited = self.invites.contains(&(who, key.clone()));
+        if self
+            .mirror
+            .channel(channel)
+            .is_some_and(|c| c.modes.flags.contains(&'i'))
+            && !invited
+        {
+            return false;
+        }
+        self.invites.remove(&(who, key));
+        self.join(who, channel, now);
+        true
     }
 
     /// `C` with an explicit timestamp.
