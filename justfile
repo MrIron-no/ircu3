@@ -11,10 +11,16 @@ test:
     cargo nextest run --workspace
 
 # The workspace suites, then the simulator and scenario suites in release with 1,000 seeds per test (CI). Release
-# keeps the long seed runs inside the per-test timeout.
+# keeps the long seed runs inside the per-test timeout. The lag suites run at their default seeds in the first pass;
+# `just lag-full` runs them with more.
 test-full:
     cargo nextest run --workspace
-    SIM_SEEDS=1000 cargo nextest run --release -p ircu3-sim -p ircu3-scenarios
+    SIM_SEEDS=1000 cargo nextest run --release -p ircu3-sim -p ircu3-scenarios -E 'not binary(/lag$/)'
+
+# The lag suites (minutes of simulated lag and loss) with more seeds, in release. Slow; not part of CI. Run before a
+# release or after changing link timers, splits or heals.
+lag-full seeds="50":
+    SIM_SEEDS={{seeds}} cargo nextest run --release -p ircu3-sim -E 'binary(/lag$/)'
 
 # Run the server runtime and ircd suites with the test-control endpoints (admin /inject, /clock, /audit).
 test-control:

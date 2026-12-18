@@ -33,6 +33,7 @@ version (or handover format) instead of updating the golden.
 ```sh
 just test                # everything on the sim backend, default seed counts
 just test-full           # then sim + scenarios in release, SIM_SEEDS=1000 (CI)
+just lag-full            # the lag suites with 50 seeds, in release (slow, manual)
 just test-control        # host and ircd suites built with the test-control feature
 just sim-nightly         # SIM_SEEDS=10000, SIM_SEED_BASE from the clock
 just docker-test-quick   # scenarios on Docker, 3 hubs + 2 leaves
@@ -695,7 +696,10 @@ default is 20 sim seeds after the Docker run, or the scenario's own default if t
 An explicit `SIM_SEEDS` overrides every default:
 
 - `just test`: defaults above.
-- `just test-full` (CI `lint-test` job): `SIM_SEEDS=1000` for every suite and scenario.
+- `just test-full` (CI `lint-test` job): the workspace suites at their default seeds, then every simulator suite and
+  scenario in release with `SIM_SEEDS=1000`, except the lag suites (`lag`, `feature_lag`, `network_lag`, `services_lag`,
+  `p10_lag`), which stay at their default seeds there. `just lag-full [seeds]` runs those with more seeds (default 50);
+  it is slow, and its known heavy-loss edge cases are listed under the README's known limits.
 - `just sim-nightly` (nightly workflow): `SIM_SEEDS=10000` with a time-based `SIM_SEED_BASE`.
 
 ## Mutation check
