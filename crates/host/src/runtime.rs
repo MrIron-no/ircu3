@@ -381,6 +381,11 @@ enum Command {
         attempt: u64,
         result: OperResult,
     },
+    /// The policy backend's answer to a service member's account lookup (`ServerOutput::AccountLookup`).
+    AccountLookupDone {
+        id: u64,
+        result: ircu3_irc::remote::AccountLookupResult,
+    },
     Clients {
         reply: oneshot::Sender<Vec<ClientInfo>>,
     },
@@ -466,6 +471,7 @@ impl std::fmt::Debug for Command {
             Command::OperDone { conn, attempt, .. } => {
                 write!(f, "OperDone({}, {attempt})", conn.0)
             }
+            Command::AccountLookupDone { id, .. } => write!(f, "AccountLookupDone({id})"),
             Command::Clients { .. } => write!(f, "Clients"),
             Command::Freeze { .. } => write!(f, "Freeze"),
             Command::P10(c) => write!(f, "{c:?}"),

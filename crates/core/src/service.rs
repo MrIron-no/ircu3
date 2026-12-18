@@ -75,10 +75,17 @@ pub enum Scope {
     /// With [`Scope::ChannelBurst`], a burst join with a TS older than the channel's: the channel takes it and its
     /// modes, bans, topic and every member's op and voice are wiped (`m_burst.c` 281-360).
     ChannelBurstTs,
+    /// Send an `XQUERY` to another server (ircu2's `m_xquery.c`): a P10 server through the border, or another
+    /// service member over the mesh, and receive its `XREPLY` lines. Answering an `XQUERY` addressed to this member
+    /// needs no scope.
+    QueryXquery,
+    /// Look up an account by name in the network's policy backend (cservice-api), through a member that has one: its
+    /// canonical name and id, or that it does not exist.
+    AccountLookup,
 }
 
 /// Every scope, in bit order.
-pub const SCOPES: [Scope; 23] = [
+pub const SCOPES: [Scope; 25] = [
     Scope::Pseudo,
     Scope::ChannelMode,
     Scope::ChannelOpmode,
@@ -102,6 +109,8 @@ pub const SCOPES: [Scope; 23] = [
     Scope::ChannelJoin,
     Scope::ChannelBurst,
     Scope::ChannelBurstTs,
+    Scope::QueryXquery,
+    Scope::AccountLookup,
 ];
 
 impl Scope {
@@ -131,6 +140,8 @@ impl Scope {
             Scope::ChannelJoin => "channel.join",
             Scope::ChannelBurst => "channel.burst",
             Scope::ChannelBurstTs => "channel.burst.ts",
+            Scope::QueryXquery => "query.xquery",
+            Scope::AccountLookup => "account.lookup",
         }
     }
 

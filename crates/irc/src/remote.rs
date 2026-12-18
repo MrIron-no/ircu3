@@ -159,6 +159,66 @@ pub enum RemoteRequest {
     /// Whether the border can relay SASL now, and with which mechanisms and timeout: answered with a
     /// [`SaslRelayStatus`].
     SaslRelayInfo,
+    /// A service member's `XQUERY` (ircu2's `m_xquery.c`, scope `query.xquery`): query `key` of the asking member
+    /// for the server `server`, with the asker's `routing`. Sent to the P10 border when `server` is a P10 server (it
+    /// relays `XQ <server> service:<token> :<query>`), else to the service member `server` itself, which hands it to
+    /// its service. Acknowledged with an [`IauthAck`] (`Unreachable`: the server is not linked, or the asker lacks
+    /// the scope). The `XREPLY` lines come back as [`RemoteRequest::XReply`] queries. A build without this variant
+    /// passes it up unanswered: the asker fails the query once it times out.
+    XQuery {
+        key: u64,
+        server: String,
+        routing: String,
+        query: String,
+    },
+    /// One `XREPLY` line to the asker of an [`RemoteRequest::XQuery`]: `server` is the server that answers (the P10
+    /// server, relayed by the border, or the service member itself), `routing` the asker's. Answered with an empty
+    /// [`RemoteReply`].
+    XReply {
+        server: String,
+        routing: String,
+        text: String,
+    },
+    /// The asking member no longer waits for its relayed `XQUERY` `key`: the border forgets its token. Answered with
+    /// an empty [`RemoteReply`].
+    XQueryDone { key: u64 },
+    /// A service member's account lookup (scope `account.lookup`): the account named `name` in the network's policy
+    /// backend (cservice-api's `GET /irc/v1/account/{name}`). Sent to a linked member whose host has a policy backend
+    /// (`ServerConfig::account_lookup`), which asks it and answers with an [`AccountLookupReply`]; a member without one
+    /// answers `NoBackend` at once. A build without this variant passes it up unanswered: the asker tries the next
+    /// member once the query times out.
+    AccountLookup { name: String },
+}
+
+/// What a policy backend says of an account name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccountLookupResult {
+    /// The account exists: its name as the backend spells it, and its id.
+    Found { name: String, id: u64 },
+    /// No such account.
+    NotFound,
+    /// The backend could not answer (no backend reachable, a transport error, a timeout, an invalid answer).
+    Unavailable(String),
+}
+
+/// The answer to a [`RemoteRequest::AccountLookup`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccountLookupReply {
+    /// The backend's answer.
+    Result(AccountLookupResult),
+    /// This member has no policy backend: ask another.
+    NoBackend,
+}
+
+impl AccountLookupReply {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    /// `None`: not an answer of this protocol.
+    pub fn decode(payload: &[u8]) -> Option<AccountLookupReply> {
+        decode(payload)
+    }
 }
 
 /// One step of a relayed SASL exchange ([`RemoteRequest::SaslRelay`]).

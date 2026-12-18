@@ -169,7 +169,8 @@ impl H {
                 | ServerOutput::Restart { .. }
                 | ServerOutput::Die { .. }
                 | ServerOutput::P10(_)
-                | ServerOutput::Service(_) => {}
+                | ServerOutput::Service(_)
+                | ServerOutput::AccountLookup { .. } => {}
                 ServerOutput::Warning { text } => self.warnings.push(text),
                 ServerOutput::Log { .. } => {}
             }

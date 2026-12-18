@@ -275,6 +275,8 @@ impl Server {
             Pending::SaslRelayAck { key } => self.sasl_relay_ack(key, None),
             Pending::SaslRelayStatus => self.sasl_relay_status_reply(None),
             Pending::Stealth { conn, name, kind } => self.stealth_reply(conn, &name, kind, None),
+            Pending::XQueryAck { key } => self.xquery_ack(key, None),
+            Pending::AccountLookup { key } => self.account_lookup_reply(key, None),
             hydra => self.hydra_refused(request, hydra, reason),
         }
     }
@@ -732,6 +734,8 @@ impl Server {
         self.hydra_sweep();
         self.resume_sweep();
         self.p10_sweep();
+        self.xquery_sweep();
+        self.account_lookup_sweep();
         self.sasl_relay_poll();
         self.label_sweep();
         self.visibility_sweep();

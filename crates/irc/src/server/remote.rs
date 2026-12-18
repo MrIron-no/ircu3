@@ -172,6 +172,15 @@ impl Server {
         if self.on_spam_query(from, id, &request) {
             return true;
         }
+        // A service member's account lookup, for this node's policy backend (`server/account_lookup.rs`).
+        if let RemoteRequest::AccountLookup { name } = &request {
+            self.account_lookup_asked(from, id, name);
+            return true;
+        }
+        // Service members' `XQUERY`s relayed to P10 servers (`server/border/xquery.rs`).
+        if self.on_xquery_query(from, id, &request) {
+            return true;
+        }
         // SASL relayed to the P10 services (`server/sasl_relay.rs`, `server/border/sasl.rs`).
         if self.on_sasl_relay_query(from, id, &request) {
             return true;
@@ -281,7 +290,11 @@ impl Server {
             | RemoteRequest::SaslRelayReply { .. }
             | RemoteRequest::SaslRelayLost { .. }
             | RemoteRequest::SaslRelayDone { .. }
-            | RemoteRequest::SaslRelayInfo => return Vec::new(),
+            | RemoteRequest::SaslRelayInfo
+            | RemoteRequest::XQuery { .. }
+            | RemoteRequest::XReply { .. }
+            | RemoteRequest::XQueryDone { .. }
+            | RemoteRequest::AccountLookup { .. } => return Vec::new(),
         };
         let asker = Asker {
             nick,
@@ -326,7 +339,11 @@ impl Server {
             | RemoteRequest::SaslRelayReply { .. }
             | RemoteRequest::SaslRelayLost { .. }
             | RemoteRequest::SaslRelayDone { .. }
-            | RemoteRequest::SaslRelayInfo => Vec::new(),
+            | RemoteRequest::SaslRelayInfo
+            | RemoteRequest::XQuery { .. }
+            | RemoteRequest::XReply { .. }
+            | RemoteRequest::XQueryDone { .. }
+            | RemoteRequest::AccountLookup { .. } => Vec::new(),
         }
     }
 
@@ -400,6 +417,14 @@ impl Server {
             }
             Some(Pending::Stealth { conn, name, kind }) => {
                 self.stealth_reply(conn, &name, kind, Some(payload));
+                return true;
+            }
+            Some(Pending::XQueryAck { key }) => {
+                self.xquery_ack(key, Some(payload));
+                return true;
+            }
+            Some(Pending::AccountLookup { key }) => {
+                self.account_lookup_reply(key, Some(payload));
                 return true;
             }
             _ => return true,
@@ -483,6 +508,8 @@ impl Server {
             Some(Pending::Stealth { conn, name, kind }) => {
                 self.stealth_reply(conn, &name, kind, None)
             }
+            Some(Pending::XQueryAck { key }) => self.xquery_ack(key, None),
+            Some(Pending::AccountLookup { key }) => self.account_lookup_reply(key, None),
             _ => {}
         }
         true

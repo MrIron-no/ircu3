@@ -93,6 +93,8 @@ A channel a pseudo-user creates by joining it gives it ops, as a services server
 | `channel.join` | `JOIN` of an existing channel without its join checks | `ChannelJoin` | bans, `+i`, `+k`, `+l`, `+r` and `+Z` are skipped, as ircu2's `ms_join` never checks a services server's `JOIN`; the channel name and BADCHAN are still checked; decided at apply against the grant at the event's position |
 | `channel.burst` | a burst join of a pseudo-user, with op/voice and modes | `ServiceAct::BurstJoin` (pseudo-user only) | one member of an ircu2 `BURST` at the channel's TS (below); `+R` in its modes also `channel.register` |
 | `channel.burst.ts` | a burst join with a TS older than the channel's | `ServiceAct::BurstJoin` | with `channel.burst`; wipes the channel's modes, bans, topic and every member's op and voice first, as an older `BURST` |
+| `query.xquery` | send an `XQUERY` to a P10 server or another service member (§6) | directed query | checked by the asking member, the P10 border and the member asked; answering needs no scope |
+| `account.lookup` | look up an account's name and id in the network's policy backend (§6) | directed query | checked by the asking member and the member whose backend answers |
 
 **Acting as a pseudo-user or as the server.** An act may be authored by one of the service's pseudo-users (the
 event's `session`), whose nick is then the setter IRCu shows (a G-line's, a ban's, a topic's), or by the service's
@@ -310,6 +312,26 @@ members relay it and only that member hands it up; the reply is accepted only fr
   semantics: no spam filter, or one that cannot be asked, delivers at once; no verdict within `hold_timeout` blocks
   (`hold_timeout_block`, the default) or delivers. There is no P10 spam filter (an `SL` from P10 is ignored and
   counted) and no cap on held messages or S-lines.
+- **XQUERY/XREPLY** (ircu2's `m_xquery.c`/`m_xreply.c` between servers, scope `query.xquery` to send): a service's
+  `ServiceInput::XQuery { server, routing, query }` goes as `RemoteRequest::XQuery` to the service member `server`, or,
+  for a P10 server, to the P10 border (p10-border.md "Registration checks", `service:` routing), acknowledged with an
+  `IauthAck`. The member asked hands it to its service as `ServiceEvent::XQuery` (only from a member holding
+  `query.xquery`; answering needs no scope), which answers with `ServiceInput::XReply` lines; each goes back as
+  `RemoteRequest::XReply { server, routing, text }` and reaches the asker as `ServiceEvent::XReply` with its request.
+  Replies count only from the member the query went to (the border for a P10 server, which takes them only from the
+  P10 server asked). A server that is not linked is refused at once (`Server not online`); `Unreachable`, a refusal or
+  a timeout of the acknowledgement is `ServiceEvent::XQueryFailed`. Plain `XQUERY` has no final reply, so a query is
+  open until the service ends it (`XQueryDone`, which also frees the border's token) or no line came for 10 minutes.
+  The routing is the asker's word, unique among its open queries to that server. Nothing is replicated; open queries
+  survive a hot reload of the asker and of the border.
+- **Account lookups** (scope `account.lookup`): the policy backend (cservice-api) is a node's (`[policy]`), not a
+  service member's. `ServiceInput::AccountLookup { name }` goes as `RemoteRequest::AccountLookup` to the linked members
+  that are not service members, one at a time (the one whose backend answered last first, then by id); a member
+  without a backend answers `NoBackend` at once and the next is asked, as after a refusal or a timeout. A member with
+  one asks it (`GET <endpoint>/v1/account/{name}`, policy-api.md) and answers `Found { name, id }`, `NotFound` or
+  `Unavailable`, only for a member holding `account.lookup`. With no member left the service hears `Unavailable` (`no
+  policy backend reachable`), at once when none is linked. Members advertise nothing: a member of an older build does
+  not decode the request and is passed over after the query's 10 s timeout.
 - **Confidentiality.** Query frames are relayed hop by hop over mesh mTLS; every member on the way relays them and
   could read them. A PLAIN password sent to a service member therefore crosses the members between the asking server
   and the service (normally the asking leaf's hubs). The policy API sends it to its endpoint directly. Use the service
@@ -392,6 +414,13 @@ The library a Rust service links; integration guide and example in `crates/servi
   `KICK`, `TOPIC`, `INVITE`, channel `NOTICE`, `KILL`, G-line and jupe as clients see them; the spam filter setting
   an S-line and answering held messages (`YES`, `NO`, silent until the hold times out, gone); the server's user
   `OPMODE +o` of a user on another hub (`381`, `313`, a `KILL` it may then use) and `-o`.
+- Simulator, `XQUERY` and account lookups: a service member's `XQUERY` of another (several reply lines, `XQueryDone`,
+  the scope, a server that is no service member, the asked member gone) and of a scripted P10 services server
+  through the border (`XQ` from the member's P10 server, `XR` lines back, a spoofed one dropped, unknown and split
+  servers); an account lookup passed over a member without a backend to one with one (found, not found), none with a
+  backend, and the scope.
+- `crates/service/tests/xquery.rs`: two service members' `XQUERY`/`XREPLY` through `ServiceCore`, and the scope
+  refusals of `xquery` and `account_lookup`.
 - `crates/service/tests/echo.rs`: the README's echo service over an in-process mesh of two hubs, its final history,
   and a freeze and restore that keeps its pseudo-user.
 - `crates/service/tests/seed.rs`: a service bootstraps from a seed (the ircd's own mesh acceptor) with no cache, then

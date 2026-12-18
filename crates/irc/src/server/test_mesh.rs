@@ -398,6 +398,7 @@ impl Mesh {
                 | ServerOutput::Restart { .. }
                 | ServerOutput::Die { .. }
                 | ServerOutput::Service(_)
+                | ServerOutput::AccountLookup { .. }
                 | ServerOutput::P10(_)
                 | ServerOutput::Warning { .. }
                 | ServerOutput::Log { .. } => {}

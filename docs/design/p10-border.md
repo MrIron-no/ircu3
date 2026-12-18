@@ -201,7 +201,8 @@ Rules per op:
 | K, T, I, D, Q, SQ, EB/EA | as 4.1 |
 | CF `sasl.*` | kept in the border's link mirror (`Mirror::config`, not replicated); read by the SASL relay |
 | XQ/XR `sasl:` | the opt-in SASL relay, see "SASL: relay to the P10 services" |
-| XQ/XR (`iauth:`-style `LOGIN`/`ISUSER`) | mesh opers' `XQUERY` via border; replies by `QueryReply` (not built; `iauth:` registration checks are, see "Registration checks: the XQ/XR relay for `iauth:`") |
+| XQ/XR `service:` | a service member's `XQUERY` (scope `query.xquery`, e.g. `ISUSER` to mod.cservice), see "Service members' XQUERY" below |
+| XQ/XR from operators | not relayed: ircu3 does not port `mo_xquery` |
 | `nick@server` PRIVMSG | 4.4 |
 | WHOIS on X | answered by GNUWorld `msg_W`; numerics relayed |
 
@@ -353,7 +354,8 @@ a hub's client carries `317`.
 ## Registration checks: the XQ/XR relay for `iauth:`
 The border's part of the registration checks (`crates/irc/src/server/border/xquery.rs`,
 the pipeline in `crates/irc/src/server/regcheck.rs`, operating.md "Registration checks"). `iauth:` only: no `spam:`,
-no operator `XQUERY`; the opt-in SASL relay shares the tokens under `sasl:` (see "SASL: relay to the P10 services").
+no operator `XQUERY`; the opt-in SASL relay shares the tokens under `sasl:` (see "SASL: relay to the P10 services"),
+service members' `XQUERY`s under `service:` (see "Service members' XQUERY").
 
 - **Out.** A check of a mesh client aimed at a P10 server (ccontrol, dronescan, a verify service) leaves the border
   as `<our YY> XQ <server YY> iauth:<token> :<query>` (ircu2's `iauth_cmd_xquery` form; GNUWorld's `msg_XQ` wants
@@ -383,6 +385,28 @@ no operator `XQUERY`; the opt-in SASL relay shares the tokens under `sasl:` (see
   another server ignored, the relay for another member, `DISCONNECT`, a handover), `crates/sim/tests/p10.rs`
   (`p10_checks_refuse_and_accept`, `p10_checks_peer_gone`, with `SimP10Peer`'s ccontrol-like `CheckService`), and the
   opt-in `crates/scenarios/tests/ccontrol.rs` against real GNUWorld `mod.ccontrol`.
+
+## Service members' XQUERY: the `service:` relay
+
+A service member holding `query.xquery` asks a P10 server anything, as an ircu2 server's `XQUERY` (`m_xquery.c`),
+e.g. RustWorld's ccontrol asking GNUWorld's mod.cservice `ISUSER +<account>` for an offline account's id
+(`cservice.cc` `doXQIsCheck`, answered `ISUSER YES <id>:<user_name>:<flags> …`, `ISUSER NO <name> …`, then `ISUSER
+EOL`). Same file and tokens as the registration checks.
+
+- **Out.** The member sends `RemoteRequest::XQuery { key, server, routing, query }` to the border, which checks the
+  member's grant and sends `<member's YY> XQ <server YY> service:<token> :<query>`: the source is the asking member's
+  P10 server, as ircu2's `ms_xquery` forwards an `XQUERY` with its sender (`m_xquery.c` 137-139), or the mesh's own
+  numeric while the P10 side has not been shown that server. Acknowledged `IauthAck::Sent`; `Unreachable` for a
+  server that is not in the P10 state, no registered link, no scope or too many tokens (ircu2's `ms_xquery`: `Server
+  has disconnected`).
+- **In.** `<YY> XR <target> service:<token> :<reply>` is taken only from the server asked and naming the server the
+  `XQ` came from; it goes to the member as a `RemoteRequest::XReply { server, routing, text }` query with the
+  member's own routing. Plain `XQUERY` has no final reply: the token stays until the member sends
+  `RemoteRequest::XQueryDone { key }` (no `DISCONNECT` is sent) or is idle for 10 minutes; each reply restarts the
+  wait.
+- **Tests.** `crates/irc/src/server/border/tests/xquery.rs` (`XQ` out from the member's server, `XR` lines back, a
+  spoofed one dropped, unlinked server, no scope, idle expiry, a handover) and `crates/sim/tests/services.rs`
+  (`a_service_xquery_of_a_p10_server_through_the_border`).
 
 ## SASL: relay to the P10 services
 

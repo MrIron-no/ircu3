@@ -66,6 +66,12 @@ The policy service is the only SASL backend: a `node.toml` with `[[account]]` fa
 - **Hot reload**: a request in flight is recorded (`PendingAuth`) and reissued by the successor with the **same
   request id** (`{server}-{conn}-{attempt}`): connection ids and attempts survive the handover. The service may see a
   request twice and answers both alike; the client sees one answer.
+- **Account lookup** (built): `GET <endpoint>/v1/account/{name}` (cservice-api's `/irc/v1/account/{name}`; the name
+  percent-encoded, every byte but RFC 3986's unreserved ones), same transport, pins, token and timeout as the hook.
+  Answer `200 {v:1, account:{name, id}}` (unknown fields ignored; `name` canonical, a valid account name) or `404`
+  for no such account; anything else (another status, version or body, a transport error, a timeout) is
+  unavailable. It serves service members' `account.lookup` (service-members.md §6): a member with `[policy]`
+  answers their `RemoteRequest::AccountLookup` from it (`PolicyAuth::account_lookup`, `wire::account_answer`).
 - **Fake**: `crates/harness/src/bin/policyd.rs` (`ircu3_harness::policyd`) speaks the same wire with the same mTLS
   pin check; every Docker test network runs one and renders `[policy]` (docs/testing.md). ircd's whole-runtime tests
   use `crates/host/src/policy/fake.rs` (the same wire on a loopback `http://` sidecar endpoint) through `PolicyAuth`;

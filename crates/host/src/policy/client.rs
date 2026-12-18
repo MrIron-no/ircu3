@@ -77,16 +77,47 @@ impl PolicyClient {
 
     /// `POST`s `body` (JSON) to `path` under each endpoint in turn; the first 2xx answer's body, or why none came.
     pub async fn post(&self, path: &str, body: Vec<u8>, request_id: &str) -> Result<Bytes, String> {
-        let body = Bytes::from(body);
+        let (url, status, answer) = self
+            .request(
+                hyper::Method::POST,
+                path,
+                Some(Bytes::from(body)),
+                request_id,
+            )
+            .await?;
+        if status.is_success() {
+            Ok(answer)
+        } else {
+            Err(format!("{url}: HTTP {status}"))
+        }
+    }
+
+    /// `GET`s `path` under each endpoint in turn: the first final answer (any status but 5xx) and its body, or why
+    /// none came.
+    pub async fn get(&self, path: &str, request_id: &str) -> Result<(StatusCode, Bytes), String> {
+        let (_, status, answer) = self
+            .request(hyper::Method::GET, path, None, request_id)
+            .await?;
+        Ok((status, answer))
+    }
+
+    /// One request to each endpoint in turn until one gives a final answer: its URL, status and body.
+    async fn request(
+        &self,
+        method: hyper::Method,
+        path: &str,
+        body: Option<Bytes>,
+        request_id: &str,
+    ) -> Result<(String, StatusCode, Bytes), String> {
         let mut errors = Vec::new();
         for ep in &self.endpoints {
             match tokio::time::timeout(
                 self.timeout,
-                self.exchange(ep, path, body.clone(), request_id),
+                self.exchange(ep, method.clone(), path, body.clone(), request_id),
             )
             .await
             {
-                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Ok((status, answer))) => return Ok((ep.url.clone(), status, answer)),
                 Ok(Err(f)) => {
                     errors.push(format!("{}: {}", ep.url, f.why));
                     if !f.next {
@@ -103,35 +134,43 @@ impl PolicyClient {
         Err(errors.join("; "))
     }
 
+    /// One request to `ep`: a final answer (any status but 5xx), or why there is none.
     async fn exchange(
         &self,
         ep: &PolicyEndpoint,
+        method: hyper::Method,
         path: &str,
-        body: Bytes,
+        body: Option<Bytes>,
         request_id: &str,
-    ) -> Result<Bytes, Failed> {
+    ) -> Result<(StatusCode, Bytes), Failed> {
         let transport = |why: String| Failed { why, next: true };
         let tcp = TcpStream::connect((ep.host.as_str(), ep.port))
             .await
             .map_err(|e| transport(format!("connect: {e}")))?;
         let _ = tcp.set_nodelay(true);
-        let mut req = Request::post(format!("{}{path}", ep.path))
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", ep.path))
             .header(hyper::header::HOST, ep.authority())
-            .header(hyper::header::CONTENT_TYPE, "application/json")
             .header(hyper::header::ACCEPT, "application/json")
             .header(hyper::header::USER_AGENT, USER_AGENT)
             .header(hyper::header::CONNECTION, "close")
             .header("x-request-id", request_id);
+        if body.is_some() {
+            req = req.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
         if let Some(token) = &self.token {
             req = req.header(
                 hyper::header::AUTHORIZATION,
                 format!("Bearer {}", token.expose()),
             );
         }
-        let req = req.body(Full::new(body)).map_err(|e| Failed {
-            why: format!("request: {e}"),
-            next: false,
-        })?;
+        let req = req
+            .body(Full::new(body.unwrap_or_default()))
+            .map_err(|e| Failed {
+                why: format!("request: {e}"),
+                next: false,
+            })?;
         let (status, answer) = if ep.https {
             let Some(tls) = &self.tls else {
                 return Err(transport("no TLS client".into()));
@@ -145,13 +184,13 @@ impl PolicyClient {
         } else {
             send(tcp, req).await?
         };
-        if status.is_success() {
-            Ok(answer)
-        } else {
+        if status.is_server_error() {
             Err(Failed {
                 why: format!("HTTP {status}"),
-                next: status.is_server_error(),
+                next: true,
             })
+        } else {
+            Ok((status, answer))
         }
     }
 }

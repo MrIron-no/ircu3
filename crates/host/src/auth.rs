@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use ircu3_irc::lookup::{WebircRequest, WebircResult};
 use ircu3_irc::oper::{OperRequest, OperResult};
+use ircu3_irc::remote::AccountLookupResult;
 use ircu3_irc::sasl::{AuthRequest, AuthResult};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::warn;
@@ -59,6 +60,16 @@ pub struct AuthContext {
 /// detached from the connection that asked. Dropping the future cancels the request.
 pub trait AuthBackend: Send + Sync {
     fn authenticate(&self, req: AuthRequest, ctx: AuthContext) -> BoxFuture<'static, AuthResult>;
+
+    /// A service member's account lookup of `name` (`ServerOutput::AccountLookup`); `request_id` names it in logs.
+    /// Only the policy backend answers; any other is unavailable.
+    fn account_lookup(
+        &self,
+        _name: String,
+        _request_id: String,
+    ) -> BoxFuture<'static, AccountLookupResult> {
+        Box::pin(async { AccountLookupResult::Unavailable("no policy backend".into()) })
+    }
 }
 
 /// The bounds on queued verification work shared by the SASL backends: `concurrent` slots, at most `max_waiting`

@@ -13,7 +13,7 @@ use ircu3_core::ids::{Incarnation, OriginId, ServerId, SessionId, Time};
 use ircu3_core::service::{Scope, ServiceGrant};
 use ircu3_core::state::{State, UserModes};
 use ircu3_irc::config::ServerConfig;
-use ircu3_irc::remote::{SaslVerdict, SpamTarget};
+use ircu3_irc::remote::{AccountLookupResult, SaslVerdict, SpamTarget};
 use ircu3_irc::sasl::AuthRequest;
 use ircu3_irc::server::{
     Server, ServerInput, ServerOutput, ServerTimer, ServiceEvent, ServiceInput,
@@ -118,6 +118,36 @@ pub enum Event {
     },
     /// Server `from` no longer waits for the verdict on held message `key`.
     SpamDone { from: OriginId, key: u64 },
+    /// An `XQUERY` of the service member `from` (its name) to this one (ircu2's `m_xquery.c`): answer with any number
+    /// of [`ServiceCore::xreply`] lines to `from` with `routing`. Answering needs no scope.
+    XQuery {
+        from: String,
+        routing: String,
+        query: String,
+    },
+    /// An `XREPLY` line to this service's [`ServiceCore::xquery`] `request`, from the server `from` it asked, with the
+    /// routing it gave. A query has no final reply: it stays open until [`ServiceCore::xquery_done`] or until no line
+    /// came for 10 minutes.
+    XReply {
+        request: RequestId,
+        from: String,
+        routing: String,
+        text: String,
+    },
+    /// The answer to [`ServiceCore::account_lookup`] `request` of `name`.
+    AccountLookup {
+        request: RequestId,
+        name: String,
+        result: AccountLookupResult,
+    },
+    /// [`ServiceCore::xquery`] `request` to `server` failed after it was sent (`reason`: `Server not online`, as
+    /// ircu2 answers for a server it cannot reach); no reply comes.
+    XQueryFailed {
+        request: RequestId,
+        server: String,
+        routing: String,
+        reason: String,
+    },
     /// Submission `request` became an event (it applies on every node, where apply may still refuse it if an event
     /// ordered before changed what it relied on). Sent during the call that submitted it, so it comes before the call
     /// returns the `RequestId`: a service that waits for an outcome waits for [`Event::Confirmed`] or
@@ -832,6 +862,83 @@ impl ServiceCore {
         self.service_input(now, ServiceInput::DirectedReply { to, id, known })
     }
 
+    /// Sends an `XQUERY` (ircu2's `m_xquery.c`; needs `query.xquery`) to `target`: another service member (by name)
+    /// over the mesh, or a P10 server (e.g. GNUWorld's, `ISUSER +<account>` to mod.cservice) through the P10 border.
+    /// `routing` is one word of yours, unique among your open queries to `target`; `query` the text. The replies
+    /// arrive as [`Event::XReply`] with the returned id, as many lines as the server sends; a failure after sending
+    /// as [`Event::XQueryFailed`]. Refused at once for an unknown server or one that is not linked (`Server not
+    /// online`), a routing in use, or a malformed routing or query.
+    pub fn xquery(
+        &mut self,
+        now: Time,
+        target: &str,
+        routing: &str,
+        query: &str,
+    ) -> Result<RequestId, SubmitError> {
+        if !self.is_ready() {
+            return Err(SubmitError::NotReady);
+        }
+        self.need(Scope::QueryXquery)?;
+        let request = RequestId(self.next_request);
+        self.next_request += 1;
+        self.service_input(
+            now,
+            ServiceInput::XQuery {
+                request,
+                server: target.into(),
+                routing: routing.into(),
+                query: query.into(),
+            },
+        )?;
+        Ok(request)
+    }
+
+    /// Looks up the account `name` in the network's policy backend (cservice-api), through a linked member that has
+    /// one (needs `account.lookup`): the answer comes as [`Event::AccountLookup`] with the returned id, `Found` with
+    /// the account's canonical name and id, `NotFound`, or `Unavailable` (no member with a backend reachable, or the
+    /// backend failed). Refused at once for a malformed name (empty, longer than 64 bytes, a space or control
+    /// character).
+    pub fn account_lookup(&mut self, now: Time, name: &str) -> Result<RequestId, SubmitError> {
+        if !self.is_ready() {
+            return Err(SubmitError::NotReady);
+        }
+        self.need(Scope::AccountLookup)?;
+        let request = RequestId(self.next_request);
+        self.next_request += 1;
+        self.service_input(
+            now,
+            ServiceInput::AccountLookup {
+                request,
+                name: name.into(),
+            },
+        )?;
+        Ok(request)
+    }
+
+    /// Ends [`ServiceCore::xquery`] `request`: later reply lines are dropped (and the P10 border forgets it).
+    pub fn xquery_done(&mut self, now: Time, request: RequestId) -> Result<(), SubmitError> {
+        self.service_input(now, ServiceInput::XQueryDone { request })
+    }
+
+    /// Answers an [`Event::XQuery`] with one `XREPLY` line `text` to the service member `to`, with its `routing`.
+    /// Needs no scope.
+    pub fn xreply(
+        &mut self,
+        now: Time,
+        to: &str,
+        routing: &str,
+        text: &str,
+    ) -> Result<(), SubmitError> {
+        self.service_input(
+            now,
+            ServiceInput::XReply {
+                to: to.into(),
+                routing: routing.into(),
+                text: text.into(),
+            },
+        )
+    }
+
     fn need(&self, scope: Scope) -> Result<(), SubmitError> {
         match self.grant() {
             Some(g) if g.has(scope) => Ok(()),
@@ -937,6 +1044,46 @@ impl ServiceCore {
                             captures,
                         },
                         ServiceEvent::SpamDone { from, key } => Event::SpamDone { from, key },
+                        ServiceEvent::XQuery {
+                            from,
+                            routing,
+                            query,
+                        } => Event::XQuery {
+                            from,
+                            routing,
+                            query,
+                        },
+                        ServiceEvent::XReply {
+                            request,
+                            from,
+                            routing,
+                            text,
+                        } => Event::XReply {
+                            request,
+                            from,
+                            routing,
+                            text,
+                        },
+                        ServiceEvent::AccountLookup {
+                            request,
+                            name,
+                            result,
+                        } => Event::AccountLookup {
+                            request,
+                            name,
+                            result,
+                        },
+                        ServiceEvent::XQueryFailed {
+                            request,
+                            server,
+                            routing,
+                            reason,
+                        } => Event::XQueryFailed {
+                            request,
+                            server,
+                            routing,
+                            reason,
+                        },
                         // The caller of the refused input got it as its error.
                         ServiceEvent::Refused { .. } => continue,
                     };

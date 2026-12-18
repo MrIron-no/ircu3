@@ -932,7 +932,7 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
 - **Scopes**: `pseudo`, `channel.mode`, `channel.opmode`, `channel.clearmode`, `channel.kick`, `channel.topic`,
   `channel.invite`, `channel.register`, `account.set`, `user.mode`, `user.opmode`, `user.kill`, `gline`, `jupe`,
   `broadcast`, `wallops`, `server.notice`, `query.answer`, `sasl.answer`, `sline`, `channel.join`, `channel.burst`,
-  `channel.burst.ts` (what each allows: service-members.md §2).
+  `channel.burst.ts`, `query.xquery`, `account.lookup` (what each allows: service-members.md §2).
   Without a scope a pseudo-user is an ordinary user under IRCu's rules. A service may also act and speak as its
   server, with no pseudo-user: `MODE`/`OPMODE`/`CLEARMODE`, `KICK`, `TOPIC`, `INVITE` (its channel scopes), `KILL`
   (`user.kill`), G-lines of every mask form and their deactivation (`gline`), jupes (`jupe`), accounts
@@ -955,6 +955,12 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
   as an older `BURST` does. Clients see the `JOIN` and then a server `MODE`, as for a netjoin. Over P10 it is part of
   the service server's burst while that is on its way, else the pseudo-user's `J` and a `MODE` from the service's
   server (an older TS: a `BURST` from it).
+- **XQUERY** (`query.xquery`): the service sends ircu2's `XQUERY` to a P10 server (relayed by the P10 border as an
+  `XQ` from the service's P10 server, e.g. GNUWorld's `ISUSER` to mod.cservice) or to another service member, and
+  receives its `XREPLY` lines. Answering an `XQUERY` needs no scope.
+- **Account lookups** (`account.lookup`): the service asks the network's policy backend (cservice-api, `GET
+  /irc/v1/account/{name}`) for an account's name and id, through a linked member with a `[policy]` table. Without
+  such a member linked the answer is "unavailable".
 - **Pseudo-users shown as operators** (`o` in `umodes`): the service introduces them `+o`, one event per
   pseudo-user, and every server shows them as operators (`WHOIS` `313`, `WHO` `*`, `LUSERS`, `+o` over P10). That is
   all `+o` is for them: they have no operator class and no privilege; what they may do is the grant's scopes.
@@ -993,7 +999,8 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
 - **Compatibility**: builds before service members refuse a config with them; cservice-api's chain verifier needs the
   `services` field and the `service` role (netchain vectors `services*.json`) before it follows such a chain. The
   scope bits are append-only: `channel.invite` is bit 17, `sline` bit 18, `user.opmode` bit 19, `channel.join`
-  bit 20, `channel.burst` bit 21 and `channel.burst.ts` bit 22. The grant's
+  bit 20, `channel.burst` bit 21, `channel.burst.ts` bit 22, `query.xquery` bit 23 and `account.lookup` bit 24. The
+  grant's
   `oper_classes` is its last field, a list of class names (the netchain vectors `services-opmode*.json` cover it); a
   verifier without it refuses every config with service members.
 

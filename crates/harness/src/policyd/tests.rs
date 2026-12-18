@@ -246,6 +246,28 @@ async fn policyd_serves_pinned_members_over_mutual_tls() {
     assert_eq!(v["decision"], "allow");
     assert_eq!(v["set"]["account"], json!({"name": "alice", "id": 1}));
 
+    // Account lookups: as configured, any case, a suspended account too; else 404.
+    for (name, expected) in [
+        ("bob", json!({"name": "bob", "id": 2})),
+        ("CAROL", json!({"name": "carol", "id": 3})),
+        ("eve", json!({"name": "eve", "id": 5})),
+    ] {
+        let r = http
+            .get(format!("{base}/account/{name}"))
+            .send()
+            .await
+            .expect("lookup");
+        assert_eq!(r.status(), 200, "{name}");
+        let v: serde_json::Value = r.json().await.expect("json");
+        assert_eq!((v["v"].clone(), v["account"].clone()), (json!(1), expected));
+    }
+    let r = http
+        .get(format!("{base}/account/mallory"))
+        .send()
+        .await
+        .expect("lookup");
+    assert_eq!(r.status(), 404);
+
     let r = http
         .post(format!("{base}/sasl"))
         .body("nope")

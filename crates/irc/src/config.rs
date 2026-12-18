@@ -226,6 +226,10 @@ pub struct ServerConfig {
     /// not used. Off by default.
     #[serde(default)]
     pub sasl_p10: bool,
+    /// The host has a policy backend (node.toml `[policy]`) and answers service members' account lookups
+    /// ([`crate::server::ServerOutput::AccountLookup`]). Off by default: such a lookup is answered "no backend".
+    #[serde(default)]
+    pub account_lookup: bool,
     pub sweep_interval_ms: u64,
     pub settle_defer_ms: u64,
     pub ghost_close_ms: u64,
@@ -693,6 +697,7 @@ impl ServerConfig {
             sasl_external: false,
             sasl_service: None,
             sasl_p10: false,
+            account_lookup: false,
             sweep_interval_ms: DEFAULT_SWEEP_INTERVAL_MS,
             settle_defer_ms: DEFAULT_SETTLE_DEFER_MS,
             ghost_close_ms: DEFAULT_GHOST_CLOSE_MS,

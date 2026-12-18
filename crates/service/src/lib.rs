@@ -31,7 +31,7 @@ pub mod types {
     pub use ircu3_core::service::{Refusal, Scope, ServiceGrant};
     pub use ircu3_core::sline::SlineTypes;
     pub use ircu3_core::state::{Channel, State, User, UserModes};
-    pub use ircu3_irc::remote::{SaslVerdict, SpamTarget};
+    pub use ircu3_irc::remote::{AccountLookupResult, SaslVerdict, SpamTarget};
     pub use ircu3_irc::sasl::AuthRequest;
     pub use ircu3_node::io::{InjectOp, Message, MsgKind, MsgTarget, RequestId};
 }

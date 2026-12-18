@@ -19,6 +19,7 @@ use ircu3_irc::handover;
 use ircu3_irc::ipcheck::IpMask;
 use ircu3_irc::lookup::{LookupConfig, LookupRequest, LookupResult, WebircRequest, WebircResult};
 use ircu3_irc::oper::{OperBlock, OperResult};
+use ircu3_irc::remote::AccountLookupResult;
 use ircu3_irc::sasl::{AuthRequest, AuthResult};
 use ircu3_irc::server::{ConnId, PeerInfo, Server, ServerInput, ServerOutput, ServerTimer};
 use ircu3_node::config::{LinkSpec, Member, NetworkConfig, NodeConfig, Role};
@@ -171,6 +172,10 @@ pub struct WorldOptions {
     pub sasl_service: Option<String>,
     /// Every server relays SASL to the P10 services through the border (`ServerConfig::sasl_p10`); off by default.
     pub sasl_p10: bool,
+    /// Nodes with a policy backend for service members' account lookups (`ServerConfig::account_lookup`), by name:
+    /// the accounts it knows (name to id), answered at once, case-insensitively, with the name as listed. Other nodes
+    /// have none (the default).
+    pub account_backends: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// The fake resolver and identd of [`WorldOptions::lookup`]. An address without an entry never answers (the server
@@ -220,6 +225,7 @@ impl Default for WorldOptions {
             config_opercmds: false,
             sasl_service: None,
             sasl_p10: false,
+            account_backends: BTreeMap::new(),
         }
     }
 }
@@ -1112,6 +1118,7 @@ impl World {
             server_cfg.sasl_external = true;
         }
         server_cfg.sasl_p10 = self.options.sasl_p10;
+        server_cfg.account_lookup = self.options.account_backends.contains_key(name);
         let (server, outputs) = Server::new(config, server_cfg, incarnation, time);
         let sn = self.node_mut(name);
         sn.server_id = server_id;
@@ -1321,6 +1328,30 @@ impl World {
                             },
                         );
                     }
+                }
+                ServerOutput::AccountLookup { id, name: account } => {
+                    let result = self
+                        .options
+                        .account_backends
+                        .get(name)
+                        .and_then(|accounts| {
+                            accounts
+                                .iter()
+                                .find(|(a, _)| a.eq_ignore_ascii_case(&account))
+                        })
+                        .map_or(AccountLookupResult::NotFound, |(a, id)| {
+                            AccountLookupResult::Found {
+                                name: a.clone(),
+                                id: *id,
+                            }
+                        });
+                    self.schedule(
+                        self.now_ns,
+                        Scheduled::Client {
+                            node: name.to_string(),
+                            input: ServerInput::AccountLookupResult { id, result },
+                        },
+                    );
                 }
                 o @ (ServerOutput::Rehash { .. }
                 | ServerOutput::Restart { .. }
@@ -1746,6 +1777,9 @@ fn trace_bytes(input: &ServerInput) -> Vec<u8> {
         // The sim has no P10 links (adds a simulated P10 peer).
         ServerInput::P10(input) => encode(&("p10", format!("{input:?}"))),
         ServerInput::Service(input) => encode(&("service", format!("{input:?}"))),
+        ServerInput::AccountLookupResult { id, result } => {
+            encode(&("account_lookup_result", *id, result))
+        }
     }
 }
 

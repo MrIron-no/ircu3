@@ -1959,3 +1959,425 @@ fn a_pseudo_user_joins_past_the_channel_checks_with_channel_join() {
         }
     }
 }
+
+/// The `XQuery` events of service member `name`'s server: `(from, routing, query)`.
+fn xqueries(w: &World, name: &str) -> Vec<(String, String, String)> {
+    w.service_events(name)
+        .iter()
+        .filter_map(|e| match e {
+            ServiceEvent::XQuery {
+                from,
+                routing,
+                query,
+            } => Some((from.clone(), routing.clone(), query.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `XReply` events of service member `name`'s server: `(request, from, routing, text)`.
+fn xreplies(w: &World, name: &str) -> Vec<(RequestId, String, String, String)> {
+    w.service_events(name)
+        .iter()
+        .filter_map(|e| match e {
+            ServiceEvent::XReply {
+                request,
+                from,
+                routing,
+                text,
+            } => Some((*request, from.clone(), routing.clone(), text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The reasons of `name`'s refused `XQUERY`s, in order.
+fn xquery_refusals(w: &World, name: &str) -> Vec<String> {
+    w.service_events(name)
+        .iter()
+        .filter_map(|e| match e {
+            ServiceEvent::Refused { what, reason } if what == "xquery" => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ask_xquery(w: &mut World, from: &str, request: u64, server: &str, routing: &str) {
+    w.service_input(
+        from,
+        ServiceInput::XQuery {
+            request: RequestId(request),
+            server: server.into(),
+            routing: routing.into(),
+            query: "ISUSER +alice +nobody".into(),
+        },
+    )
+    .expect("known node");
+}
+
+/// A service member's `XQUERY` of another (ircu2's `m_xquery.c`/`m_xreply.c` between servers): x (with
+/// `query.xquery`) asks y, which gets it as an event and answers with several `XREPLY` lines that come back to x
+/// with its routing and request; nothing is replicated. y has no `query.xquery`: its own query is refused, and so is
+/// x's to a server that is not a service member. Once x ends the query, later lines are dropped. With y gone, x's
+/// query is refused at once (`Server not online`).
+#[test]
+fn a_service_xquery_of_another_service_member() {
+    for seed in seed_range_capped(3) {
+        let mut x = x_grant();
+        x.scopes = x.scopes.with(Scope::QueryXquery);
+        let grants = vec![
+            x,
+            ServiceGrant {
+                nicks: vec!["Y".into()],
+                ..ServiceGrant::new("y", &[Scope::Pseudo])
+            },
+        ];
+        let mut w = world_with(seed, WorldOptions::default(), Vec::new(), grants, None);
+        let created = w.created_events().len();
+        ask_xquery(&mut w, "x", 1, "y.simnet", "cc-1");
+        w.run_for_ms(500);
+        assert_eq!(
+            xqueries(&w, "y"),
+            [(
+                "x.simnet".to_string(),
+                "cc-1".to_string(),
+                "ISUSER +alice +nobody".to_string()
+            )],
+            "seed {seed}"
+        );
+        for text in ["ISUSER YES 1:alice:0", "ISUSER NO +nobody", "ISUSER EOL"] {
+            w.service_input(
+                "y",
+                ServiceInput::XReply {
+                    to: "x.simnet".into(),
+                    routing: "cc-1".into(),
+                    text: text.into(),
+                },
+            )
+            .expect("y");
+        }
+        w.run_for_ms(500);
+        let got: Vec<String> = xreplies(&w, "x")
+            .into_iter()
+            .map(|(request, from, routing, text)| {
+                assert_eq!(
+                    (request, from.as_str(), routing.as_str()),
+                    (RequestId(1), "y.simnet", "cc-1"),
+                    "seed {seed}"
+                );
+                text
+            })
+            .collect();
+        assert_eq!(
+            got,
+            ["ISUSER YES 1:alice:0", "ISUSER NO +nobody", "ISUSER EOL"],
+            "seed {seed}"
+        );
+        assert_eq!(
+            w.created_events().len(),
+            created,
+            "seed {seed}: not replicated"
+        );
+        // Ended: a later line is dropped.
+        w.service_input(
+            "x",
+            ServiceInput::XQueryDone {
+                request: RequestId(1),
+            },
+        )
+        .expect("x");
+        w.service_input(
+            "y",
+            ServiceInput::XReply {
+                to: "x".into(),
+                routing: "cc-1".into(),
+                text: "late".into(),
+            },
+        )
+        .expect("y");
+        w.run_for_ms(500);
+        assert_eq!(xreplies(&w, "x").len(), 3, "seed {seed}");
+        // Refusals: y lacks the scope; h1 is no service member; a malformed routing.
+        ask_xquery(&mut w, "y", 2, "x.simnet", "r");
+        ask_xquery(&mut w, "x", 3, "h1.simnet", "r");
+        ask_xquery(&mut w, "x", 4, "y.simnet", "two words");
+        w.run_for_ms(500);
+        assert_eq!(
+            xquery_refusals(&w, "y"),
+            ["missing scope query.xquery"],
+            "seed {seed}"
+        );
+        assert_eq!(
+            xquery_refusals(&w, "x"),
+            ["no such server", "malformed routing or query"],
+            "seed {seed}"
+        );
+        assert!(xqueries(&w, "x").is_empty(), "seed {seed}");
+        // y gone: not online.
+        w.kill("y");
+        w.run_for_ms(5_000);
+        ask_xquery(&mut w, "x", 5, "y.simnet", "cc-2");
+        w.run_for_ms(500);
+        assert_eq!(
+            xquery_refusals(&w, "x").last().map(String::as_str),
+            Some("Server not online"),
+            "seed {seed}"
+        );
+    }
+}
+
+/// A service member's `XQUERY` of a P10 server (GNUWorld's mod.cservice answering `ISUSER`, `cservice.cc`
+/// `doXQIsCheck`): signed config 2 makes h2 the P10 border, linked to a scripted tree with the services server
+/// `services.p10.test` (`AC`). x asks it `ISUSER +alice +nobody`: the tree gets `<x's server> XQ AC service:1 :…`
+/// (x's P10 server is the mesh's numeric 9 plus its id 9, `AS`), answers with ircu2's `XR` lines, and each reaches
+/// x as an `XReply` with x's routing, until `EOL` and beyond (no final reply). A server the tree does not have is
+/// refused at once, and so is the services server once it split.
+#[test]
+fn a_service_xquery_of_a_p10_server_through_the_border() {
+    use ircu3_core::p10::P10Config;
+    use ircu3_sim::p10peer::SimP10Peer;
+    const MESH_NUM: u16 = 9;
+    for seed in seed_range_capped(3) {
+        let mut x = x_grant();
+        x.scopes = x.scopes.with(Scope::QueryXquery);
+        let grants = vec![
+            x,
+            ServiceGrant {
+                nicks: vec!["Y".into()],
+                ..ServiceGrant::new("y", &[Scope::Pseudo])
+            },
+        ];
+        let mut w = world_with(seed, WorldOptions::default(), Vec::new(), grants, None);
+        let mut c = w
+            .node("h1")
+            .expect("alive")
+            .state()
+            .network
+            .clone()
+            .expect("config");
+        c.version = 2;
+        for m in &mut c.members {
+            if m.name == "h2" {
+                m.role = netconfig::NetRole::Gateway;
+                m.votes = 0;
+                m.address = None;
+            }
+        }
+        c.p10 = Some(Box::new(P10Config {
+            name: "mesh.p10.test".into(),
+            numeric: ircu3_core::p10::ServerNumeric(MESH_NUM),
+            description: "the mesh".into(),
+            gateway: "h2".into(),
+            oper_class: "oper".into(),
+            uworld: vec!["services.p10.test".into()],
+            servers: Vec::new(),
+            uplinks: vec!["hub.p10.test".into()],
+            network_features: false,
+            network_time: false,
+        }));
+        assert_eq!(c.check(), Ok(()));
+        let request = RequestId(1 << 40 | 2);
+        w.input(
+            "h1",
+            Input::ProposeNetworkConfig {
+                request,
+                signature: c.sign(&SECRET),
+                config: c,
+            },
+        )
+        .expect("known node");
+        w.run_for_ms(3_000);
+        w.attach_p10_peer(SimP10Peer::new(
+            "hub.p10.test",
+            1,
+            "mesh.p10.test",
+            MESH_NUM,
+            "linkpass",
+        ));
+        w.with_p10_peer(|p, now| {
+            p.add_server("services.p10.test", 2, None, true, now);
+        });
+        let mut linked = false;
+        for _ in 0..120 {
+            w.run_for_ms(500);
+            if w.p10_peer().is_some_and(|p| {
+                p.registered() && p.got_eob && p.mirror.ours.values().any(|s| s.name == "x.simnet")
+            }) && w.server("x").is_some_and(|s| {
+                s.state()
+                    .p10
+                    .servers
+                    .values()
+                    .any(|s| s.name == "services.p10.test")
+            }) {
+                linked = true;
+                break;
+            }
+        }
+        assert!(linked, "seed {seed}: the border linked and x sees the tree");
+        let mark = w.p10_peer().expect("peer").received.len();
+        ask_xquery(&mut w, "x", 1, "services.p10.test", "cc-1");
+        w.run_for_ms(500);
+        let xq: Vec<String> = w.p10_peer().expect("peer").received[mark..]
+            .iter()
+            .filter(|l| l.contains(" XQ "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            xq,
+            ["AS XQ AC service:1 :ISUSER +alice +nobody"],
+            "seed {seed}"
+        );
+        // ircu2's `XR`s from the server asked; one from another server is dropped.
+        w.with_p10_peer(|p, _| {
+            p.send_raw("AB XR AS service:1 :ISUSER YES 1:spoofed:0");
+            p.send_raw("AC XR AS service:1 :ISUSER YES 5:alice:0");
+            p.send_raw("AC XR AS service:1 :ISUSER NO +nobody");
+            p.send_raw("AC XR AS service:1 :ISUSER EOL");
+        });
+        w.run_for_ms(500);
+        assert_eq!(
+            xreplies(&w, "x"),
+            ["ISUSER YES 5:alice:0", "ISUSER NO +nobody", "ISUSER EOL"]
+                .map(|t| (
+                    RequestId(1),
+                    "services.p10.test".to_string(),
+                    "cc-1".to_string(),
+                    t.to_string()
+                ))
+                .to_vec(),
+            "seed {seed}"
+        );
+        assert!(
+            !w.service_events("x")
+                .iter()
+                .any(|e| matches!(e, ServiceEvent::XQueryFailed { .. })),
+            "seed {seed}"
+        );
+        // Not on the tree: refused at once; nothing goes out.
+        let mark = w.p10_peer().expect("peer").received.len();
+        ask_xquery(&mut w, "x", 2, "nowhere.p10.test", "cc-2");
+        w.with_p10_peer(|p, _| {
+            p.squit(
+                ircu3_p10::base64::ServerNumeric::new(2).expect("numeric"),
+                "gone",
+                0,
+            )
+        });
+        w.run_for_ms(1_000);
+        ask_xquery(&mut w, "x", 3, "services.p10.test", "cc-3");
+        w.run_for_ms(500);
+        assert_eq!(
+            xquery_refusals(&w, "x"),
+            ["no such server", "no such server"],
+            "seed {seed}"
+        );
+        assert!(
+            w.p10_peer().expect("peer").received[mark..]
+                .iter()
+                .all(|l| !l.contains(" XQ ")),
+            "seed {seed}"
+        );
+    }
+}
+
+/// The account lookups x's server answered: `(request, name, result)`.
+fn account_lookups(
+    w: &World,
+    name: &str,
+) -> Vec<(RequestId, String, ircu3_irc::remote::AccountLookupResult)> {
+    w.service_events(name)
+        .iter()
+        .filter_map(|e| match e {
+            ServiceEvent::AccountLookup {
+                request,
+                name,
+                result,
+            } => Some((*request, name.clone(), result.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A service member's account lookup through the policy backend of another member (`account.lookup`): h2 has a
+/// backend, h1 (asked first, by id) none and says so, so the lookup goes on to h2: a known account comes back as the
+/// backend spells it with its id, an unknown one as not found. Without any member with a backend the lookup is
+/// unavailable at once; y, without the scope, is refused; nothing is replicated.
+#[test]
+fn a_service_looks_up_an_account_through_a_member_with_a_policy_backend() {
+    use ircu3_irc::remote::AccountLookupResult;
+    for seed in seed_range_capped(3) {
+        for with_backend in [true, false] {
+            let mut x = x_grant();
+            x.scopes = x.scopes.with(Scope::AccountLookup);
+            let grants = vec![
+                x,
+                ServiceGrant {
+                    nicks: vec!["Y".into()],
+                    ..ServiceGrant::new("y", &[Scope::Pseudo])
+                },
+            ];
+            let mut options = WorldOptions::default();
+            if with_backend {
+                options.account_backends.insert(
+                    "h2".into(),
+                    BTreeMap::from([("Alice".to_string(), 1), ("bob".to_string(), 2)]),
+                );
+            }
+            let mut w = world_with(seed, options, Vec::new(), grants, None);
+            let created = w.created_events().len();
+            let lookup = |w: &mut World, from: &str, request: u64, name: &str| {
+                w.service_input(
+                    from,
+                    ServiceInput::AccountLookup {
+                        request: RequestId(request),
+                        name: name.into(),
+                    },
+                )
+                .expect("known node");
+            };
+            lookup(&mut w, "x", 1, "alice");
+            lookup(&mut w, "x", 2, "mallory");
+            lookup(&mut w, "y", 3, "alice");
+            w.run_for_ms(1_000);
+            let unavailable =
+                || AccountLookupResult::Unavailable("no policy backend reachable".into());
+            let expected = if with_backend {
+                vec![
+                    (
+                        RequestId(1),
+                        "alice".to_string(),
+                        AccountLookupResult::Found {
+                            name: "Alice".into(),
+                            id: 1,
+                        },
+                    ),
+                    (
+                        RequestId(2),
+                        "mallory".to_string(),
+                        AccountLookupResult::NotFound,
+                    ),
+                ]
+            } else {
+                vec![
+                    (RequestId(1), "alice".to_string(), unavailable()),
+                    (RequestId(2), "mallory".to_string(), unavailable()),
+                ]
+            };
+            assert_eq!(account_lookups(&w, "x"), expected, "seed {seed}");
+            assert!(account_lookups(&w, "y").is_empty(), "seed {seed}");
+            assert!(
+                w.service_events("y").iter().any(|e| matches!(
+                    e,
+                    ServiceEvent::Refused { what, reason }
+                        if what == "account lookup" && reason == "missing scope account.lookup"
+                )),
+                "seed {seed}"
+            );
+            assert_eq!(
+                w.created_events().len(),
+                created,
+                "seed {seed}: not replicated"
+            );
+        }
+    }
+}

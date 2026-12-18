@@ -2065,3 +2065,26 @@ fn burst_scopes_names_and_bits() {
     assert_eq!(bits(Scope::ChannelBurst), 1 << 21);
     assert_eq!(bits(Scope::ChannelBurstTs), 1 << 22);
 }
+
+/// `query.xquery` (a service's `XQUERY` to another server) is bit 23 (append-only).
+#[test]
+fn xquery_scope_name_and_bit() {
+    assert_eq!(Scope::from_name("query.xquery"), Some(Scope::QueryXquery));
+    let bytes = encoding::encode(&service::Scopes::of(&[Scope::QueryXquery]));
+    assert_eq!(encoding::decode::<u64>(&bytes).expect("u64"), 1 << 23);
+}
+
+/// `account.lookup` (an account's id from the policy backend) is bit 24 (append-only); bit 25 is unknown.
+#[test]
+fn account_lookup_scope_name_and_bit() {
+    assert_eq!(
+        Scope::from_name("account.lookup"),
+        Some(Scope::AccountLookup)
+    );
+    let bytes = encoding::encode(&service::Scopes::of(&[Scope::AccountLookup]));
+    assert_eq!(encoding::decode::<u64>(&bytes).expect("u64"), 1 << 24);
+    let all = encoding::encode(&((1u64 << 25) - 1));
+    assert!(encoding::decode::<service::Scopes>(&all).is_ok());
+    let unknown = encoding::encode(&(1u64 << 25));
+    assert!(encoding::decode::<service::Scopes>(&unknown).is_err());
+}

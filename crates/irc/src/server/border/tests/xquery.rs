@@ -612,3 +612,234 @@ fn a_forced_nick_taken_before_registration() {
         )]
     );
 }
+
+/// The border linked to GNUWorld with leaf1 a service member holding `scopes`.
+fn service_leaf(leaf: &mut Leaf, scopes: &[ircu3_core::service::Scope]) -> B {
+    let mut b = B::with_leaf(leaf);
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    let mut config = b.server.state().network.clone().expect("config");
+    config.version = 2;
+    for m in &mut config.members {
+        if m.name == "leaf1" {
+            m.role = ircu3_core::netconfig::NetRole::Service;
+            m.votes = 0;
+            m.address = None;
+        }
+    }
+    // A service member links only to hubs: the signed config names hub2 as leaf1's neighbour (its mesh link to the
+    // gateway stays up).
+    for l in &mut config.links {
+        if l.a == "hub1" && l.b == "leaf1" {
+            l.a = "hub2".into();
+        }
+    }
+    config.services = vec![ircu3_core::service::ServiceGrant::new("leaf1", scopes)];
+    b.propose(1 << 40 | 2, config);
+    assert_eq!(
+        b.server.state().network.as_ref().map(|n| n.version),
+        Some(2)
+    );
+    assert!(
+        b.server
+            .state()
+            .network
+            .as_ref()
+            .is_some_and(|n| n.is_service(ServerId(2)))
+    );
+    b.take_link();
+    b.mesh.clear();
+    b
+}
+
+fn ask_frame(id: u64, request: RemoteRequest) -> Frame {
+    Frame::Query(QueryFrame {
+        origin: Leaf::ORIGIN,
+        id: RequestId(id),
+        to: ServerId(1),
+        ttl: 4,
+        payload: request.encode(),
+    })
+}
+
+fn xquery(key: u64, server: &str, routing: &str, query: &str) -> RemoteRequest {
+    RemoteRequest::XQuery {
+        key,
+        server: server.into(),
+        routing: routing.into(),
+        query: query.into(),
+    }
+}
+
+/// The acknowledgements of query `id` the border sent leaf1.
+fn acks_of(frames: &[Frame], id: u64) -> Vec<IauthAck> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::QueryReply(r) if r.id == RequestId(id) => IauthAck::decode(&r.payload),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The requests the border sent leaf1 as queries.
+fn queries_to_leaf(frames: &[Frame]) -> Vec<RemoteRequest> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Query(q) if q.to == ServerId(2) => RemoteRequest::decode(&q.payload),
+            _ => None,
+        })
+        .collect()
+}
+
+fn xreply(routing: &str, text: &str) -> RemoteRequest {
+    RemoteRequest::XReply {
+        server: PEER.into(),
+        routing: routing.into(),
+        text: text.into(),
+    }
+}
+
+/// The P10 numeric the border's `XQ` came from (the first word of its line).
+fn xq_source(line: &str) -> String {
+    line.split(' ').next().expect("source").to_string()
+}
+
+/// A service member's `XQUERY` of a P10 server (GNUWorld's mod.cservice `ISUSER`, `cservice.cc` `doXQIsCheck`): the
+/// border relays it as `<member's server> XQ <target> service:<token> :<query>` (ircu2's `ms_xquery` forwards with
+/// the asker as the source, `m_xquery.c` 137-139), acknowledges `Sent`, and sends every `XR` of the server asked back
+/// to the asker with the asker's routing, as many lines as come (plain `XQUERY` has no final reply), until the asker
+/// says it is done. An `XR` from any other server, or naming another token or routing, is dropped.
+#[test]
+fn a_service_xquery_is_relayed_and_its_replies_come_back() {
+    use ircu3_core::service::Scope;
+    let mut leaf = Leaf::default();
+    let mut b = service_leaf(&mut leaf, &[Scope::QueryXquery]);
+    Leaf::frame(
+        &mut b,
+        &ask_frame(0x61, xquery(7, PEER, "ccontrol-1", "ISUSER +alice +nobody")),
+    );
+    let lines = b.take_link();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let src = xq_source(&lines[0]);
+    // leaf1's own P10 server (the mesh's numeric 1 plus its id 2).
+    assert_eq!(src, "AD");
+    assert_eq!(
+        lines[0],
+        format!("{src} XQ Az service:1 :ISUSER +alice +nobody")
+    );
+    assert_eq!(acks_of(&frames_to_leaf(&mut b), 0x61), [IauthAck::Sent]);
+    b.peer(&format!("BA XR {src} service:1 :ISUSER YES 1:spoofed:0"));
+    b.peer(&format!(
+        "Az XR {src} service:2 :ISUSER YES 1:no-such-token:0"
+    ));
+    b.peer(&format!(
+        "Az XR {src} iauth:1 :ISUSER YES 1:other-routing:0"
+    ));
+    assert!(queries_to_leaf(&frames_to_leaf(&mut b)).is_empty());
+    b.peer(&format!("Az XR {src} service:1 :ISUSER YES 5:alice:0"));
+    b.peer(&format!("Az XR {src} service:1 :ISUSER NO +nobody"));
+    b.peer(&format!("Az XR {src} service:1 :ISUSER EOL"));
+    assert_eq!(
+        queries_to_leaf(&frames_to_leaf(&mut b)),
+        [
+            xreply("ccontrol-1", "ISUSER YES 5:alice:0"),
+            xreply("ccontrol-1", "ISUSER NO +nobody"),
+            xreply("ccontrol-1", "ISUSER EOL"),
+        ]
+    );
+    assert_eq!(b.server.xq.tokens.len(), 1, "no final reply in XQUERY");
+    // The asker is done: the token is forgotten and later lines are dropped.
+    Leaf::frame(
+        &mut b,
+        &ask_frame(0x62, RemoteRequest::XQueryDone { key: 7 }),
+    );
+    assert!(b.server.xq.tokens.is_empty());
+    assert!(b.take_link().is_empty(), "no DISCONNECT for an XQUERY");
+    b.peer(&format!("Az XR {src} service:1 :ISUSER EOL"));
+    assert!(queries_to_leaf(&frames_to_leaf(&mut b)).is_empty());
+}
+
+/// A server that is not linked is unreachable at once (ircu2's `ms_xquery`: `Server has disconnected`); so is any
+/// query of a member without `query.xquery`, whose `XQ` never goes out.
+#[test]
+fn a_service_xquery_of_an_unlinked_server_or_without_the_scope_is_unreachable() {
+    use ircu3_core::service::Scope;
+    let mut leaf = Leaf::default();
+    let mut b = service_leaf(&mut leaf, &[Scope::QueryXquery]);
+    Leaf::frame(
+        &mut b,
+        &ask_frame(0x61, xquery(7, "nowhere.p10.example", "r", "ISUSER +alice")),
+    );
+    assert_eq!(
+        acks_of(&frames_to_leaf(&mut b), 0x61),
+        [IauthAck::Unreachable]
+    );
+    assert!(b.take_link().is_empty());
+    assert!(b.server.xq.tokens.is_empty());
+
+    let mut leaf = Leaf::default();
+    let mut b = service_leaf(&mut leaf, &[Scope::QueryAnswer]);
+    Leaf::frame(
+        &mut b,
+        &ask_frame(0x61, xquery(7, PEER, "r", "ISUSER +alice")),
+    );
+    assert_eq!(
+        acks_of(&frames_to_leaf(&mut b), 0x61),
+        [IauthAck::Unreachable]
+    );
+    assert!(b.take_link().is_empty());
+    assert!(b.server.xq.tokens.is_empty());
+}
+
+/// A relayed `XQUERY` without a reply for `TOKEN_IDLE_MS` is forgotten; each reply restarts the wait.
+#[test]
+fn a_service_xquery_token_expires_when_idle() {
+    use crate::server::border::xquery::TOKEN_IDLE_MS;
+    use ircu3_core::service::Scope;
+    let mut leaf = Leaf::default();
+    let mut b = service_leaf(&mut leaf, &[Scope::QueryXquery]);
+    Leaf::frame(
+        &mut b,
+        &ask_frame(0x61, xquery(7, PEER, "r", "ISUSER +alice")),
+    );
+    let src = xq_source(&b.take_link()[0]);
+    let start = b.now_ms;
+    leaf.live_until(&mut b, start + TOKEN_IDLE_MS / 2);
+    b.peer(&format!("Az XR {src} service:1 :ISUSER YES 5:alice:0"));
+    leaf.live_until(&mut b, start + TOKEN_IDLE_MS + 1_000);
+    assert_eq!(b.server.xq.tokens.len(), 1, "the reply restarted the wait");
+    leaf.live_until(&mut b, start + TOKEN_IDLE_MS * 3 / 2 + 2_000);
+    assert!(b.server.xq.tokens.is_empty());
+}
+
+/// A relayed `XQUERY`'s token is in the handover blob: a reply after a hot reload still reaches the asker.
+#[test]
+fn a_service_xquery_survives_a_handover() {
+    use ircu3_core::service::Scope;
+    let mut leaf = Leaf::default();
+    let mut b = service_leaf(&mut leaf, &[Scope::QueryXquery]);
+    Leaf::frame(
+        &mut b,
+        &ask_frame(0x61, xquery(7, PEER, "r", "ISUSER +alice")),
+    );
+    let src = xq_source(&b.take_link()[0]);
+    b.mesh.clear();
+    let state = b.server.p10_link_state(LINK).expect("link state");
+    let blob = crate::handover::encode(&b.server).expect("encodes");
+    let decoded: Server = crate::handover::decode(&blob).expect("decodes");
+    let cfg = b.server.config().clone();
+    let node_cfg = b.server.node().config().clone();
+    b.server = Server::restore(decoded, node_cfg, cfg).expect("restores");
+    b.input(ServerInput::P10(P10Input::Adopted {
+        link: LINK,
+        info: info(false),
+        state: Some(state),
+    }));
+    b.peer(&format!("Az XR {src} service:1 :ISUSER EOL"));
+    assert_eq!(
+        queries_to_leaf(&frames_to_leaf(&mut b)),
+        [xreply("r", "ISUSER EOL")]
+    );
+}

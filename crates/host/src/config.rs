@@ -274,6 +274,8 @@ impl IrcdConfig {
         s.sasl_external = tls_listener && external;
         s.sasl_service = self.sasl_service.as_ref().map(|svc| svc.member.clone());
         s.sasl_p10 = self.sasl_p10;
+        // Service members' account lookups go to the policy service.
+        s.account_lookup = self.policy.is_some();
         s.his = self.his.clone();
         s.flood = self.flood;
         s.msg_rate_limit = self.msg_rate.enabled;

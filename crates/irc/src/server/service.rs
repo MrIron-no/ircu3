@@ -76,6 +76,28 @@ pub enum ServiceInput {
     /// The spam filter's verdict on held message `key` of server `to` ([`ServiceEvent::Spam`]): `allow` delivers it
     /// (ircu2's `YES`), otherwise it is blocked (`NO`). Needs `sline`.
     SpamReply { to: OriginId, key: u64, allow: bool },
+    /// An `XQUERY` (`server/service_xquery.rs`, ircu2's `m_xquery.c`) to `server`, a service member or a P10 server,
+    /// with the asker's `routing` (one word): its reply lines come back as [`ServiceEvent::XReply`]s naming
+    /// `request`. Needs `query.xquery`. Refused for a server that is unknown or not linked, a routing already open to
+    /// it, or a malformed routing or query.
+    XQuery {
+        request: RequestId,
+        server: String,
+        routing: String,
+        query: String,
+    },
+    /// The service no longer waits for the replies to `XQUERY` `request`.
+    XQueryDone { request: RequestId },
+    /// Looks up the account `name` in the network's policy backend (`server/account_lookup.rs`); the answer comes as
+    /// [`ServiceEvent::AccountLookup`] naming `request`. Needs `account.lookup`.
+    AccountLookup { request: RequestId, name: String },
+    /// An `XREPLY` line to the service member `to` that asked ([`ServiceEvent::XQuery`]), with its `routing`. Needs no
+    /// scope.
+    XReply {
+        to: String,
+        routing: String,
+        text: String,
+    },
 }
 
 /// What a service member's server hands its host (inside [`ServerOutput::Service`]).
@@ -124,6 +146,34 @@ pub enum ServiceEvent {
     },
     /// Server `from` no longer waits for the verdict on held message `key` (its sender left, or it timed out).
     SpamDone { from: OriginId, key: u64 },
+    /// An `XQUERY` of the service member `from` (its name) to this one: answer with [`ServiceInput::XReply`] lines to
+    /// `from` with `routing`.
+    XQuery {
+        from: String,
+        routing: String,
+        query: String,
+    },
+    /// An `XREPLY` line to this service's `XQUERY` `request` from the server `from` it asked.
+    XReply {
+        request: RequestId,
+        from: String,
+        routing: String,
+        text: String,
+    },
+    /// The answer to account lookup `request` of `name` ([`ServiceInput::AccountLookup`]).
+    AccountLookup {
+        request: RequestId,
+        name: String,
+        result: crate::remote::AccountLookupResult,
+    },
+    /// `XQUERY` `request` to `server` failed after it was sent (the server went, or could not be asked): no reply
+    /// comes.
+    XQueryFailed {
+        request: RequestId,
+        server: String,
+        routing: String,
+        reason: String,
+    },
     /// A `PRIVMSG`/`NOTICE` to `<name>@<this service>` where `name` is no pseudo-user (ircu2's `nick@server` routing,
     /// GNUWorld's stealth modules): the sender (`sender`, its `nick!user@host`, `account` and `tls` as of sending),
     /// `name` as written, the kind, text and tags. Answer with [`ServiceInput::DirectedReply`] (whether `name`
@@ -295,6 +345,27 @@ impl Server {
                     to: to.server,
                     payload,
                 });
+            }
+            ServiceInput::XQuery {
+                request,
+                server,
+                routing,
+                query,
+            } => {
+                if let Err(reason) = self.xquery_start(request, &server, &routing, &query) {
+                    self.service_refused("xquery", &reason);
+                }
+            }
+            ServiceInput::XQueryDone { request } => self.xquery_done(request),
+            ServiceInput::AccountLookup { request, name } => {
+                if let Err(reason) = self.account_lookup_start(request, &name) {
+                    self.service_refused("account lookup", &reason);
+                }
+            }
+            ServiceInput::XReply { to, routing, text } => {
+                if let Err(reason) = self.xreply_send(&to, &routing, &text) {
+                    self.service_refused("xreply", &reason);
+                }
             }
             ServiceInput::DirectedReply { to, id, known } => {
                 let ack = if known {
@@ -478,6 +549,14 @@ impl Server {
     ) -> bool {
         if !self.is_service() {
             return false;
+        }
+        if let Some(reply) = self.xquery_incoming(from, request) {
+            self.node_input(Input::QueryReply {
+                to: from,
+                id,
+                payload: reply,
+            });
+            return true;
         }
         let reply = match request {
             RemoteRequest::Iauth { key, server, query } => {

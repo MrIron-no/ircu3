@@ -423,6 +423,9 @@ impl Actor {
                 };
                 self.feed(input, timers);
             }
+            Command::AccountLookupDone { id, result } => {
+                self.feed(ServerInput::AccountLookupResult { id, result }, timers);
+            }
             Command::OperDone {
                 conn,
                 attempt,
@@ -683,6 +686,7 @@ impl Actor {
                     attempt,
                     request,
                 } => self.spawn_oper(conn, attempt, request),
+                ServerOutput::AccountLookup { id, name } => self.spawn_account_lookup(id, name),
                 ServerOutput::Rehash { motd_only } => {
                     let _ = self.controls.send(OperControl::Rehash { motd_only });
                 }

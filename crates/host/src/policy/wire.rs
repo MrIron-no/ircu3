@@ -12,6 +12,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ircu3_irc::conn::{ACCOUNTLEN, valid_account};
+use ircu3_irc::remote::AccountLookupResult;
 use ircu3_irc::sasl::{AuthRequest, ServiceOper};
 use serde::{Deserialize, Serialize};
 
@@ -244,6 +245,66 @@ pub fn verdict(body: &[u8], external: bool) -> Result<Verdict, String> {
     })
 }
 
+/// The path of the account lookup under an endpoint (`GET <base>/v1/account/{name}`, cservice-api's
+/// `/irc/v1/account/{name}`), the name percent-encoded.
+pub const ACCOUNT_PATH: &str = "/v1/account/";
+
+/// `GET` path of the lookup of `name`: every byte but RFC 3986's unreserved ones percent-encoded.
+pub fn account_path(name: &str) -> String {
+    let mut path = String::from(ACCOUNT_PATH);
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            path.push(char::from(b));
+        } else {
+            path.push_str(&format!("%{b:02X}"));
+        }
+    }
+    path
+}
+
+/// The lookup answer as sent: `{v:1, account:{name, id}}`; unknown fields are ignored.
+#[derive(Debug, Deserialize)]
+struct AccountAnswer {
+    v: u32,
+    account: AccountFound,
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountFound {
+    name: String,
+    id: u64,
+}
+
+/// What the lookup's answer says: `200` with a valid body is the account, `404` none; any other status, or a body
+/// that is not a valid answer (another version, an account name ircu3 refuses), is unavailable.
+pub fn account_answer(status: u16, body: &[u8]) -> AccountLookupResult {
+    match status {
+        200 => {}
+        404 => return AccountLookupResult::NotFound,
+        other => return AccountLookupResult::Unavailable(format!("HTTP {other}")),
+    }
+    let answer: AccountAnswer = match serde_json::from_slice(body) {
+        Ok(a) => a,
+        Err(e) => return AccountLookupResult::Unavailable(format!("not a valid answer: {e}")),
+    };
+    if answer.v != VERSION {
+        return AccountLookupResult::Unavailable(format!(
+            "protocol version {} (expected {VERSION})",
+            answer.v
+        ));
+    }
+    if !valid_account(&answer.account.name) {
+        return AccountLookupResult::Unavailable(format!(
+            "invalid account name {:?}",
+            answer.account.name.escape_debug().to_string()
+        ));
+    }
+    AccountLookupResult::Found {
+        name: answer.account.name,
+        id: answer.account.id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +520,53 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// The lookup path percent-encodes everything but unreserved characters.
+    #[test]
+    fn the_account_path_is_percent_encoded() {
+        assert_eq!(account_path("Alice"), "/v1/account/Alice");
+        assert_eq!(account_path("a-b_c.d~e"), "/v1/account/a-b_c.d~e");
+        assert_eq!(account_path("[x]/y z%"), "/v1/account/%5Bx%5D%2Fy%20z%25");
+        assert_eq!(account_path("\u{e9}"), "/v1/account/%C3%A9");
+    }
+
+    /// `200` with `{v:1, account:{name, id}}` is the account (unknown fields ignored); `404` none; anything else,
+    /// or an invalid body, is unavailable.
+    #[test]
+    fn account_answers_are_read_as_specified() {
+        assert_eq!(
+            account_answer(
+                200,
+                br#"{"v":1,"account":{"name":"Alice","id":42},"extra":true}"#
+            ),
+            AccountLookupResult::Found {
+                name: "Alice".into(),
+                id: 42
+            }
+        );
+        assert_eq!(account_answer(404, b""), AccountLookupResult::NotFound);
+        for (status, body) in [
+            (500, &br#"{"v":1,"account":{"name":"Alice","id":42}}"#[..]),
+            (403, b""),
+            (200, b"not json"),
+            (200, br#"{"v":2,"account":{"name":"Alice","id":42}}"#),
+            (200, br#"{"v":1}"#),
+            (200, br#"{"v":1,"account":{"name":"Alice"}}"#),
+            (
+                200,
+                br#"{"v":1,"account":{"name":"much-too-long-name","id":1}}"#,
+            ),
+            (200, br#"{"v":1,"account":{"name":"","id":1}}"#),
+        ] {
+            assert!(
+                matches!(
+                    account_answer(status, body),
+                    AccountLookupResult::Unavailable(_)
+                ),
+                "{status} {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
     }
 }

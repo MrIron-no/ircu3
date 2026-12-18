@@ -1,6 +1,7 @@
 //! The policy service as the SASL backend (`[policy]` in `node.toml`; docs/design/policy-api.md, the `authenticate`
 //! hook): every SASL verification is one `POST <endpoint>/v1/sasl` ([`wire`]) over mutually authenticated TLS
-//! ([`client`]). The first backend is Undernet's cservice-api (`/irc/v1/sasl`); TOTP is the service's business (the
+//! ([`client`]). Service members' account lookups are one `GET <endpoint>/v1/account/{name}` each, on the same
+//! transport and queue. The first backend is Undernet's cservice-api (`/irc/v1/sasl`); TOTP is the service's business (the
 //! code rides at the end of the PLAIN password).
 //!
 //! **SASL always fails closed**: a transport error, a timeout, a non-2xx answer, an invalid answer (bad JSON, an
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ircu3_irc::remote::AccountLookupResult;
 use ircu3_irc::sasl::{AuthRequest, AuthResult};
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -364,6 +366,38 @@ impl PolicyAuth {
 }
 
 impl AuthBackend for PolicyAuth {
+    /// `GET <endpoint>/v1/account/{name}` ([`wire::account_answer`]); a transport error, a timeout or a full queue is
+    /// unavailable.
+    fn account_lookup(
+        &self,
+        name: String,
+        request_id: String,
+    ) -> BoxFuture<'static, AccountLookupResult> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let Some(_slot) = inner.admission.admit(None).await else {
+                return AccountLookupResult::Unavailable("policy service queue full".into());
+            };
+            match inner
+                .client
+                .get(&wire::account_path(&name), &request_id)
+                .await
+            {
+                Ok((status, body)) => {
+                    let result = wire::account_answer(status.as_u16(), &body);
+                    if let AccountLookupResult::Unavailable(why) = &result {
+                        warn!(%request_id, "policy service account lookup refused ({why})");
+                    }
+                    result
+                }
+                Err(why) => {
+                    warn!(%request_id, "policy service unavailable for an account lookup ({why})");
+                    AccountLookupResult::Unavailable(why)
+                }
+            }
+        })
+    }
+
     fn authenticate(&self, req: AuthRequest, ctx: AuthContext) -> BoxFuture<'static, AuthResult> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {

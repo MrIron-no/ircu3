@@ -606,6 +606,11 @@ that hub reports the move.
 GNUWorld (`NEW_IRCU_FEATURES` undefined) sends no `CF`, so the `sasl` capability is not offered; logins with
 `/msg X@<services> login` work as usual. Only GNUWorld `master` is supported; its P11 branch is not.
 
+**XQUERY from service members.** A service member with `query.xquery` (service-members.md) can ask a services
+server on the P10 side, e.g. mod.cservice's `ISUSER`: the gateway sends `XQ <server> service:<token> :<query>` from
+that member's P10 server and relays every `XR` back to it. GNUWorld answers to the server the `XQ` came from, which
+it knows from the burst; nothing needs configuring.
+
 For an **ircu2 server**, the same `[p10]` table (the ircu2 hub in `uplinks`) and an entry with `address` (dialled) or
 `accept_from`; on the ircu2
 side a `Connect` block for `<p10.name>` with the same password (and `hub = "*"`), and `UWorld { name = "<p10.name>"; }`

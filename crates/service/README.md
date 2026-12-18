@@ -46,6 +46,10 @@ What you get:
 | `Check { from, key, query }`, `CheckDone` | A registration check naming your server; the asking server stopped waiting. |
 | `Sasl { from, id, request }`, `SaslAbort` | A SASL exchange sent to you; the client aborted it. |
 | `Spam { from, key, sender, target, captures }`, `SpamDone` | As the spam filter (`sline`): a message an S-line matched is held on server `from`; answer with `reply_spam(allow)` within the `[sline]` hold timeout. The asking server stopped waiting. |
+| `XQuery { from, routing, query }` | Another service member (`from`, its name) sent you an `XQUERY`: answer with `xreply` lines. |
+| `XReply { request, from, routing, text }` | A reply line to your `xquery` `request` from the server `from` it asked, with your routing. As many as the server sends; none is final. |
+| `XQueryFailed { request, server, routing, reason }` | Your `xquery` could not be delivered after it was sent (`Server not online`): no reply comes. |
+| `AccountLookup { request, name, result }` | The answer to your `account_lookup`: `Found { name, id }` (the account's canonical name and id), `NotFound`, or `Unavailable(reason)`. |
 | `Accepted`, `Confirmed`, `Refused { request }` | What became of a submission (refusals after the call; refusals at once are the call's error). |
 | `Warning { text }` | Something to log. |
 
@@ -70,6 +74,10 @@ What you get:
 | `reply_sasl(now, to, id, SaslVerdict)` | `sasl.answer` | `Success { account, account_id }` or `Failure`, within 10 s. |
 | `reply_directed(now, to, id, known)` | – | Whether the `name` of a `Directed` event exists. |
 | `reply_spam(now, to, key, allow)` | `sline` | The verdict on a held message: `allow` delivers it, else it is blocked (`401`/`404` to the sender). |
+| `xquery(now, target, routing, query) -> RequestId` | `query.xquery` | ircu2's `XQUERY` (`m_xquery.c`): `query` to the server `target`, a P10 server (e.g. GNUWorld's `ISUSER +<account>` to mod.cservice; the P10 border relays it as `XQ` and the server's `XR` lines back) or another service member (over the mesh, not replicated). `routing` is one word of yours, unique among your open queries to `target`, given back with every `XReply`. Refused at once for a server that is unknown or not linked (`Server not online`), a routing in use, or a malformed routing (1-64 bytes, no space) or query (1-450 bytes). The query stays open until `xquery_done` or 10 minutes without a reply line. |
+| `xquery_done(now, request)` | – | Stop waiting for `request`'s replies; later lines are dropped. |
+| `xreply(now, to, routing, text)` | – | One reply line to an `XQuery` from the service member `to`, with its routing. Answering needs no scope, as in ircu2. |
+| `account_lookup(now, name) -> RequestId` | `account.lookup` | The account `name` in the network's policy backend (cservice-api's `GET /irc/v1/account/{name}`), e.g. an offline account's id. A service member has no backend of its own: the lookup goes to the linked members with `[policy]` (one at a time; one without answers at once and the next is asked). With none reachable the answer is `Unavailable` at once. |
 | `set_live_events(on)` | – | Opt in to `StateChanged`. |
 | `freeze(now)`, `ServiceCore::restore(frozen, node, now)`, `Frozen::resume_clock()` | – | Hot upgrade (below). |
 
@@ -279,6 +287,24 @@ A registration check reaches you when a `[[registration.check]]` of the signed c
 server's `node.toml` has `[sasl] backend = "service"` naming you; a directed message when a user writes to
 `name@<your server name>`. All are directed mesh queries: only your answer counts, and for checks and SASL only while
 your grant holds `query.answer` / `sasl.answer`.
+
+## XQUERY and account lookups
+
+```rust
+// ccontrol needs an offline account's id from GNUWorld's mod.cservice (cservice.cc doXQIsCheck):
+let request = core.xquery(now, "channels.undernet.org", "ccontrol-7", "ISUSER +alice")?;
+// … then, for that request, `ISUSER YES <id>:<user_name>:<flags> …`, `ISUSER NO +<name> …` and last `ISUSER EOL`:
+Event::XReply { request, text, .. } if text == "ISUSER EOL" => {
+    let _ = core.xquery_done(now, request);
+}
+// The same from the policy backend, without parsing a module's replies:
+let request = core.account_lookup(now, "alice")?;
+Event::AccountLookup { request, result: AccountLookupResult::Found { name, id }, .. } => { /* … */ }
+// Another service member asks you:
+Event::XQuery { from, routing, query } => {
+    let _ = core.xreply(now, &from, &routing, &answer(&query));
+}
+```
 
 ## Stability
 

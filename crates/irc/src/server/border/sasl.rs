@@ -216,6 +216,8 @@ impl Server {
                     server: target.core(),
                     expires,
                     session,
+                    routing: String::new(),
+                    source: None,
                 },
             );
         }

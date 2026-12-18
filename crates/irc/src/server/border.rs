@@ -104,7 +104,7 @@ use super::{ConnId, LocalUser, MAX_HINT_EVENTS, MS, Pending, Server, ServerOutpu
 
 mod sasl;
 mod xquery;
-pub(crate) use xquery::{XqAsker, XqKind, XqRelay};
+pub(crate) use xquery::{TOKEN_IDLE_MS, XqAsker, XqKind, XqRelay};
 
 /// The format of [`P10LinkState::data`] this build writes and reads. 2: the numnick table holds only the numnicks
 /// the peer knows (the numnicks themselves are replicated, `State::numnicks`); a link carried in format 1 is closed

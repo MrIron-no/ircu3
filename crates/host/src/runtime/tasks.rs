@@ -184,6 +184,24 @@ impl Actor {
         }))
     }
 
+    /// Runs a service member's account lookup `id` of `name` on the auth backend (the policy service); the answer
+    /// comes back as [`Command::AccountLookupDone`]. Not carried over a hot reload: a lookup in flight then is
+    /// answered by its asker's timeout (it asks another member).
+    pub(super) fn spawn_account_lookup(&mut self, id: u64, name: String) {
+        if self.frozen {
+            return;
+        }
+        let Some(cmd) = self.cmd.upgrade() else {
+            return;
+        };
+        let request_id = format!("{}-lookup-{id}", self.server.node().config().server_name);
+        let result = self.auth.account_lookup(name, request_id);
+        self.auth_tasks.spawn(async move {
+            let result = result.await;
+            let _ = cmd.send(Command::AccountLookupDone { id, result }).await;
+        });
+    }
+
     /// Runs `request` on the auth backend; the answer comes back as [`Command::AuthDone`].
     pub(super) fn spawn_auth(&mut self, conn: ConnId, attempt: u64, request: AuthRequest) {
         // The connection has one request at a time; a leftover would be stale.

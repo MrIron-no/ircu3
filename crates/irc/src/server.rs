@@ -90,6 +90,7 @@ use crate::p10link::{P10Input, P10Output};
 use crate::sasl::{AuthRequest, AuthResult};
 use crate::whowas::{UserNow, Whowas};
 
+mod account_lookup;
 mod bans;
 mod border;
 pub(crate) mod delivery;
@@ -109,6 +110,7 @@ mod remote;
 mod resume;
 mod sasl_relay;
 mod service;
+mod service_xquery;
 mod sline;
 mod visibility;
 
@@ -272,6 +274,11 @@ pub enum ServerInput {
     P10(P10Input),
     /// What the host of a service member does (`server/service.rs`).
     Service(ServiceInput),
+    /// The policy backend's answer to [`ServerOutput::AccountLookup`] `id` (`server/account_lookup.rs`).
+    AccountLookupResult {
+        id: u64,
+        result: crate::remote::AccountLookupResult,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,6 +380,13 @@ pub enum ServerOutput {
     P10(P10Output),
     /// For the host of a service member (`server/service.rs`).
     Service(ServiceEvent),
+    /// A service member asks this node's policy backend (`ServerConfig::account_lookup`) for the account `name`
+    /// (`server/account_lookup.rs`): answer with [`ServerInput::AccountLookupResult`] carrying `id` within the mesh
+    /// query expiry (10 s), or the asker tries another member. A host without a backend never gets one.
+    AccountLookup {
+        id: u64,
+        name: String,
+    },
 }
 
 /// One client as `GET /clients` reports it.
@@ -625,6 +639,16 @@ enum Pending {
     },
     /// The question to the P10 border whether SASL can be relayed (`RemoteRequest::SaslRelayInfo`).
     SaslRelayStatus,
+    /// `XQUERY` `key` of this service member sent to the member asked or the P10 border (`RemoteRequest::XQuery`,
+    /// `server/service_xquery.rs`): anything but `Sent`, a refusal or a timeout fails it.
+    XQueryAck {
+        key: u64,
+    },
+    /// Account lookup `key` of this service member sent to a member that may have a policy backend
+    /// (`RemoteRequest::AccountLookup`, `server/account_lookup.rs`): its answer, or the next member.
+    AccountLookup {
+        key: u64,
+    },
     /// A `PRIVMSG`/`NOTICE` of `conn` to `name` (`<name>@<service>`, no pseudo-user) sent to the service
     /// (`RemoteRequest::Directed`): `NoSuchName` answers `401`, a refusal or a timeout `402` (a PRIVMSG only).
     Stealth {
@@ -919,6 +943,13 @@ pub struct Server {
     /// The P10 border's relayed registration checks and spam verdicts (`server/border/xquery.rs`).
     #[serde(default)]
     xq: border::XqRelay,
+    /// A service member's open `XQUERY`s (`server/service_xquery.rs`).
+    #[serde(default)]
+    xquery_asked: service_xquery::XqAsked,
+    /// Account lookups: a service member's own, and those this node asks its policy backend for
+    /// (`server/account_lookup.rs`).
+    #[serde(default)]
+    account_lookups: account_lookup::AccountLookups,
     /// SASL relayed to the P10 services: this server's exchanges and what the border last said
     /// (`server/sasl_relay.rs`).
     #[serde(default)]
@@ -1009,6 +1040,8 @@ impl Server {
                 ..Default::default()
             },
             xq: Default::default(),
+            xquery_asked: Default::default(),
+            account_lookups: Default::default(),
             sasl_relay: Default::default(),
             border: border::Border::default(),
             out: Vec::new(),
@@ -1199,6 +1232,9 @@ impl Server {
             ServerInput::Service(input) => {
                 self.service_input(input);
                 self.flush_views();
+            }
+            ServerInput::AccountLookupResult { id, result } => {
+                self.account_lookup_answered(id, result);
             }
         }
         self.p10_after_input();

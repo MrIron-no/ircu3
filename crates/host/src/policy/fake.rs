@@ -7,6 +7,9 @@
 //! account's operator grant. EXTERNAL logs in to the account whose certificate SHA-256 the request carries (any hex
 //! case) when the authorization identity is empty or the account's name; never with a grant. Everything else is a
 //! deny.
+//!
+//! Account lookups (`GET /irc/v1/account/{name}`): the account named (case-insensitive) as listed, with its id, or
+//! `404`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +35,8 @@ pub struct FakeAccount {
     pub cert_sha256: Option<String>,
     /// The grant a PLAIN login carries.
     pub oper: Option<ServiceOper>,
+    /// The account id an account lookup answers (0 by default).
+    pub id: u64,
 }
 
 impl FakeAccount {
@@ -42,6 +47,7 @@ impl FakeAccount {
             password: password.to_string(),
             cert_sha256: None,
             oper: None,
+            id: 0,
         }
     }
 
@@ -69,8 +75,13 @@ pub async fn policy_auth(accounts: Vec<FakeAccount>) -> Arc<PolicyAuth> {
                     let accounts = Arc::clone(&accounts);
                     async move {
                         let path = req.uri().path().to_string();
+                        let get = req.method() == hyper::Method::GET;
                         let body = req.into_body().collect().await.expect("body").to_bytes();
-                        let (status, answer) = if path == format!("/irc{SASL_PATH}") {
+                        let lookup =
+                            path.strip_prefix(&format!("/irc{}", super::wire::ACCOUNT_PATH));
+                        let (status, answer) = if let Some(name) = lookup.filter(|_| get) {
+                            lookup_answer(&accounts, name)
+                        } else if path == format!("/irc{SASL_PATH}") {
                             match serde_json::from_slice::<Value>(&body) {
                                 Ok(request) => (200, decide(&accounts, &request)),
                                 Err(e) => (400, json!({"v": 1, "error": e.to_string()})),
@@ -108,6 +119,42 @@ pub async fn policy_auth(accounts: Vec<FakeAccount>) -> Arc<PolicyAuth> {
         sasl_external: true,
     };
     Arc::new(PolicyAuth::new(&cfg, "hub1").expect("backend"))
+}
+
+/// The answer to the account lookup of the percent-encoded `name`.
+fn lookup_answer(accounts: &[FakeAccount], name: &str) -> (u16, Value) {
+    let name = percent_decode(name);
+    match accounts.iter().find(|a| a.name.eq_ignore_ascii_case(&name)) {
+        Some(a) => (
+            200,
+            json!({"v": 1, "account": {"name": a.name, "id": a.id}}),
+        ),
+        None => (404, json!({"v": 1, "error": "no such account"})),
+    }
+}
+
+/// `%XX` escapes decoded (an invalid one is kept as written).
+pub(crate) fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The answer to the `authenticate` request `req`.
@@ -162,6 +209,7 @@ fn decide(accounts: &[FakeAccount], req: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use ircu3_irc::remote::AccountLookupResult;
     use ircu3_irc::sasl::{AuthRequest, AuthResult};
 
     use super::*;
@@ -243,5 +291,31 @@ mod tests {
             auth(external(&"00".repeat(32), "")).await,
             AuthResult::Failure
         );
+    }
+
+    /// Account lookups through [`PolicyAuth`]: found (as listed, with its id, any case, a name needing escapes), not
+    /// found.
+    #[tokio::test]
+    async fn the_fake_service_answers_account_lookups() {
+        let b = policy_auth(vec![
+            FakeAccount {
+                id: 7,
+                ..FakeAccount::new("Alice", "wonderland")
+            },
+            FakeAccount {
+                id: 9,
+                ..FakeAccount::new("a[b]", "x")
+            },
+        ])
+        .await;
+        let lookup = |name: &str| b.account_lookup(name.into(), "t-1".into());
+        let found = |name: &str, id| AccountLookupResult::Found {
+            name: name.into(),
+            id,
+        };
+        assert_eq!(lookup("alice").await, found("Alice", 7));
+        assert_eq!(lookup("A[B]").await, found("a[b]", 9));
+        assert_eq!(lookup("mallory").await, AccountLookupResult::NotFound);
+        assert_eq!(lookup("al ice").await, AccountLookupResult::NotFound);
     }
 }

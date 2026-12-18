@@ -1,5 +1,6 @@
 //! `policyd`: a fake policy service for test networks, speaking the `authenticate` hook of docs/design/policy-api.md
-//! exactly as Undernet's cservice-api serves it (`/irc/v1/sasl`, `/irc/v1/info`), so the harness exercises the
+//! exactly as Undernet's cservice-api serves it (`/irc/v1/sasl`, `/irc/v1/info`, `/irc/v1/account/{name}`), so the
+//! harness exercises the
 //! production code path of ircd (`[policy]`).
 //!
 //! - **Caller authentication**: mutual TLS 1.3; a client certificate is required and its SHA-256 must be one of
@@ -12,6 +13,9 @@
 //!   the account's. Operator grants (`oper_class`) ride on PLAIN only.
 //! - **Answers**: `200 {v:1, decision:"allow", set:{account:{name,id}, oper?}}`, `200 {v:1, decision:"deny",
 //!   reason}`, `400 {v:1, error}` for a malformed request.
+//! - **Account lookups** (`GET <base>/v1/account/{name}`, service members' `account.lookup`): `200 {v:1,
+//!   account:{name,id}}` for an account of the config (case-insensitive, its name as configured; a suspended one
+//!   too), else `404 {v:1, error}`.
 //! - **Test control** on a separate plain-HTTP listener (`control_listen`): `POST /_script` (`{delay_ms?, status?,
 //!   hang?, times?}`: delay, fail with a status or never answer the next `times` SASL requests, every one without
 //!   `times`; `{}` clears), `GET /_requests` (what was asked and decided).
@@ -474,6 +478,21 @@ async fn sasl(
     Json(decision.body).into_response()
 }
 
+async fn account(
+    State(ctx): State<Ctx>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let shared = ctx.lock().unwrap_or_else(|e| e.into_inner());
+    match shared
+        .accounts
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&name))
+    {
+        Some(a) => Json(json!({"v": 1, "account": {"name": a.name, "id": a.id}})).into_response(),
+        None => error(StatusCode::NOT_FOUND, "no such account"),
+    }
+}
+
 async fn set_script(State(ctx): State<Ctx>, Json(script): Json<Script>) -> StatusCode {
     let mut shared = ctx.lock().unwrap_or_else(|e| e.into_inner());
     shared.script = if script.is_empty() {
@@ -499,6 +518,7 @@ fn service_router(ctx: Ctx, base: &str) -> Router {
     Router::new()
         .route(&format!("{base}/v1/info"), get(info))
         .route(&format!("{base}/v1/sasl"), post(sasl))
+        .route(&format!("{base}/v1/account/{{name}}"), get(account))
         .with_state(ctx)
 }
 
