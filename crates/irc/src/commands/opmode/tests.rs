@@ -81,7 +81,7 @@ fn opmode_changes_modes_shown_from_the_hidden_server() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(
         h.take(u),
-        vec![":*.testnet MODE #c +om witness".to_string()]
+        vec![":*.testnet MODE #c +mo witness".to_string()]
     );
     assert!(h.server.state().channels["#c"].modes.moderated);
     // Without HIS_MODEWHO the operator is named.

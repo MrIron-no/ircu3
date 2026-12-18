@@ -761,7 +761,10 @@ pub(crate) struct LocalUser {
     pub(crate) tls: bool,
     /// Seconds since the last activity.
     pub(crate) idle: i64,
-    /// When the connection opened, in Unix seconds.
+    /// When the user connected, in Unix seconds: the replicated [`User::connected_ms`] truncated to whole seconds,
+    /// the same value on every server and in the P10 gateway's `N` line.
+    ///
+    /// [`User::connected_ms`]: ircu3_core::state::User::connected_ms
     pub(crate) signon: i64,
     /// The modes kept per connection (operator status, `+w`, `+g`).
     pub(crate) modes: LocalModes,
@@ -1465,19 +1468,29 @@ impl Server {
     /// time, signon).
     pub(crate) fn local_users(&self) -> BTreeMap<SessionId, LocalUser> {
         let (now, unix) = (self.now_secs(), self.now_unix());
+        let users = &self.node.state().users;
         self.conns
             .values()
             .filter(|c| c.conn.state == ConnState::Registered && !c.is_standby())
             .filter_map(|c| {
+                let session = c.conn.session?;
+                // Derived from the replicated connect time, not from this server's wall and monotonic clocks at the
+                // time of the query: their sub-second phases differ, so the difference would drift by a second.
+                let signon = users
+                    .get(&session)
+                    .map(|u| u.connected_ms / 1000)
+                    .filter(|s| *s != 0)
+                    .and_then(|s| i64::try_from(s).ok())
+                    .unwrap_or_else(|| unix.saturating_sub(now.saturating_sub(c.first_secs)));
                 let local = LocalUser {
                     ip: c.conn.peer.ip.clone(),
                     tls: c.conn.peer.tls,
                     idle: now.saturating_sub(c.last_secs),
-                    signon: unix.saturating_sub(now.saturating_sub(c.first_secs)),
+                    signon,
                     modes: c.modes.clone(),
                     webirc: c.lookup.webirc().cloned(),
                 };
-                Some((c.conn.session?, local))
+                Some((session, local))
             })
             .collect()
     }

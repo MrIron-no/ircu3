@@ -1141,7 +1141,8 @@ fn irc_clients_see_a_split_and_its_heal_as_on_irc_u() {
                 // #wipe: bob's older instance wins: alice's topic, op and limit go.
                 format!(":{his} TOPIC #wipe :"),
                 format!(":{bob_p} JOIN #wipe"),
-                format!(":{his} MODE #wipe -ol+o alice bob"),
+                // ircu2 keeps `-l` with the flags, written before the parameter modes (`channel.c` 2161-2164).
+                format!(":{his} MODE #wipe -lo+o alice bob"),
             ],
             "seed {seed}: alice"
         );

@@ -63,6 +63,9 @@ pub struct Hints {
     pub kicks: BTreeMap<(String, SessionId), (Option<SessionId>, String)>,
     /// The last mode changer of a channel.
     pub mode_actors: BTreeMap<String, SessionId>,
+    /// The member changes of a channel's mode events, in event order: the target and `o` or `v`. A `MODE` sends its
+    /// member changes in this order (ircu2 `mode_process_clients`, `channel.c` 3215-3330).
+    pub member_modes: BTreeMap<String, Vec<(SessionId, char)>>,
     /// The last topic setter of a channel.
     pub topic_actors: BTreeMap<String, SessionId>,
 }
@@ -683,7 +686,9 @@ fn diff_modes(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key:
     };
     let mut del = Vec::new();
     let mut add = Vec::new();
-    for f in ALL_CHANMODES.chars() {
+    // The flags in the order of ircu2's mode buffer (`channel.c` `modebuf_flush_int` 1640-1660), then the parameter
+    // modes in the order `mode_parse` queues them: limit and key, bans, members (`channel.c` 3594-3617).
+    for f in MODEBUF_FLAGS.chars() {
         match (tc.modes.flags.contains(&f), mc.modes.flags.contains(&f)) {
             (true, false) => add.push(ChanMode::Flag(f)),
             (false, true) => del.push(ChanMode::Flag(f)),
@@ -718,19 +723,30 @@ fn diff_modes(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key:
             add.push(ChanMode::Ban((*b).clone()));
         }
     }
+    let made = hints.member_modes.get(key).map_or(&[][..], Vec::as_slice);
+    let rank = |n: ClientNumeric, letter: char| {
+        made.iter()
+            .position(|(s, l)| *l == letter && target.sessions.get(s) == Some(&n))
+            .unwrap_or(usize::MAX)
+    };
+    let mut members = Vec::new();
     for (n, t) in &tc.members {
         let Some(m) = mc.members.get(n) else {
             continue;
         };
-        match (t.op.is_some(), m.op.is_some()) {
-            (true, false) => add.push(ChanMode::Op(*n, None)),
-            (false, true) => del.push(ChanMode::Op(*n, None)),
-            _ => {}
+        if t.op.is_some() != m.op.is_some() {
+            members.push((rank(*n, 'o'), t.op.is_some(), ChanMode::Op(*n, None)));
         }
-        match (t.voice, m.voice) {
-            (true, false) => add.push(ChanMode::Voice(*n)),
-            (false, true) => del.push(ChanMode::Voice(*n)),
-            _ => {}
+        if t.voice != m.voice {
+            members.push((rank(*n, 'v'), t.voice, ChanMode::Voice(*n)));
+        }
+    }
+    members.sort_by_key(|m| m.0);
+    for (_, on, mode) in members {
+        if on {
+            add.push(mode);
+        } else {
+            del.push(mode);
         }
     }
     let changes: Vec<ChanModeChange> = del
@@ -770,6 +786,9 @@ fn diff_modes(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key:
         ));
     }
 }
+
+/// The flags of ircu2's mode buffer in the order it writes them (`channel.c` `modebuf_flush_int` 1640-1660).
+const MODEBUF_FLAGS: &str = "psmtinrDRcCuMZ";
 
 /// Changes split into lines of at most [`MAX_MODE_PARAMS`] arguments that fit in 510 bytes with a 5-byte prefix
 /// and a timestamp.

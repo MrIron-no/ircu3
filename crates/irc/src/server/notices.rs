@@ -755,15 +755,19 @@ fn chan_flag(modes: &ircu3_core::state::ChannelModes, flag: ircu3_core::event::C
 
 /// The `HACK(4)` texts of `changes` of `chan`: ircu2's `%s%s%s%s%s%s` of removed and added letters, then removed and
 /// added arguments, a new notice every [`MAX_MODE_PARAMS`] arguments as the mode buffer flushes; the letters without
-/// an argument go in the first.
+/// an argument go in the first, in the mode buffer's order, before the others in the order `mode_parse` queues them
+/// (`channel.c` `modebuf_flush_int`).
 fn hack4_texts(
     source: &str,
     chan: &ircu3_core::state::Channel,
     changes: &[Hack4Change],
 ) -> Vec<String> {
+    use crate::render::{mode_parse_rank, modebuf_flag_rank};
     let ts = chan.created.wall_ms / 1000;
-    let (plain, with_args): (Vec<&Hack4Change>, Vec<&Hack4Change>) =
+    let (mut plain, mut with_args): (Vec<&Hack4Change>, Vec<&Hack4Change>) =
         changes.iter().partition(|c| c.2.is_none());
+    plain.sort_by_key(|c| modebuf_flag_rank(c.1));
+    with_args.sort_by_key(|c| mode_parse_rank(c.1));
     let mut chunks: Vec<Vec<&Hack4Change>> = with_args
         .chunks(MAX_MODE_PARAMS)
         .map(<[&Hack4Change]>::to_vec)

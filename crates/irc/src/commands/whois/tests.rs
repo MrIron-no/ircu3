@@ -255,6 +255,43 @@ fn whois_idle_and_signon_for_local_users() {
     );
 }
 
+/// The signon time is the replicated connect time (`User::connected_ms`, whole seconds, truncated), the value the P10
+/// gateway's `N` line carries: never recomputed from the server's own clocks, so every query, whichever server answers
+/// it, shows the same value.
+#[test]
+fn whois_signon_is_the_replicated_connect_time() {
+    use crate::server::{ConnId, PeerInfo, ServerInput};
+    let mut h = H::ready_with(ServerConfig::new(S, "testnet"));
+    h.advance(1_900);
+    let conn = ConnId(1);
+    h.input(ServerInput::ClientOpen {
+        conn,
+        peer: PeerInfo {
+            ip: "192.0.2.1".into(),
+            ..PeerInfo::default()
+        },
+    });
+    // The connection opens in one second, registers in the next.
+    h.advance(2_100);
+    h.send(conn, "NICK alice");
+    h.send(conn, "USER alice 0 * :Real alice");
+    let sid = h.server.session_of(conn).expect("registered");
+    let connected_ms = h.server.state().users[&sid].connected_ms;
+    assert_eq!(connected_ms, T0 + 2_100);
+    let signon = connected_ms / 1000;
+    for at in [2_600, 3_050, 7_999] {
+        h.advance(at);
+        let lines = h.ask(conn, "WHOIS alice");
+        assert!(
+            lines.iter().any(|l| l.contains(&format!(
+                " 317 alice alice {} {signon} :seconds idle, signon time",
+                at / 1000 - 2
+            ))),
+            "{lines:?}"
+        );
+    }
+}
+
 #[test]
 fn whois_secure_connection() {
     let mut h = H::ready();

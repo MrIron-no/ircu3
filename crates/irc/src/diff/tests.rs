@@ -421,12 +421,12 @@ fn voided_op_and_key_are_a_server_mode() {
             by: Prefix::Server,
             channel: "#d".into(),
             changes: vec![
-                ShownModeChange::Op {
-                    nick: "me".into(),
-                    on: false,
-                },
                 ShownModeChange::Key {
                     key: "sekrit".into(),
+                    on: false,
+                },
+                ShownModeChange::Op {
+                    nick: "me".into(),
                     on: false,
                 },
             ],
@@ -475,12 +475,12 @@ fn mode_hint_owns_only_the_changes_its_event_made() {
                 by: Prefix::Server,
                 channel: "#d".into(),
                 changes: vec![
-                    ShownModeChange::Op {
-                        nick: "me".into(),
-                        on: false,
-                    },
                     ShownModeChange::Key {
                         key: "sekrit".into(),
+                        on: false,
+                    },
+                    ShownModeChange::Op {
+                        nick: "me".into(),
                         on: false,
                     },
                     ShownModeChange::Op {
@@ -664,8 +664,130 @@ fn mode_actor_hint_used_only_if_in_target_users() {
     ));
 }
 
+/// The changes of `by`'s single mode event `made` on `#d` (members `ME`, `BOB`, `CAROL`), as the one line it is shown.
+fn actor_changes(
+    by: SessionId,
+    a: ShownChannel,
+    b: ShownChannel,
+    made: Vec<ModeChange>,
+) -> Vec<ShownModeChange> {
+    let users = [(ME, "me"), (BOB, "bob"), (CAROL, "carol")];
+    let hints = Hints::from_events(&[event(
+        9,
+        Payload::ChannelMode {
+            session: by,
+            channel: "#d".into(),
+            changes: made,
+        },
+    )]);
+    let lines = run(
+        &view(&users, vec![a]),
+        &view(&users, vec![b]),
+        &State::new(),
+        &hints,
+    );
+    let [ClientLine::Mode { changes, .. }] = &lines[..] else {
+        panic!("one mode line expected: {lines:?}");
+    };
+    changes.clone()
+}
+
+/// An actor's parameter changes come in the order ircu2's `mode_parse` queues them in its mode buffer (`channel.c`
+/// 3594-3617): the limit and key as the command gave them, then the bans, then the member changes as the command gave
+/// them, whatever the session ids of the members.
 #[test]
-fn mode_change_order_is_status_flags_key_limit_bans_excepts_server_removals_first() {
+fn actor_mode_params_are_in_the_commands_order() {
+    use ShownModeChange as C;
+    let a = chan("#d", &[(ME, OP), (BOB, PLAIN), (CAROL, PLAIN)]);
+    // `MODE #d +ov carol bob`: carol's session id is above bob's.
+    let mut b = a.clone();
+    b.members.insert(CAROL, OP);
+    b.members.insert(BOB, VOICE);
+    let made = vec![
+        ModeChange::Op {
+            target: CAROL,
+            on: true,
+        },
+        ModeChange::Voice {
+            target: BOB,
+            on: true,
+        },
+    ];
+    let op_carol = C::Op {
+        nick: "carol".into(),
+        on: true,
+    };
+    let voice_bob = C::Voice {
+        nick: "bob".into(),
+        on: true,
+    };
+    assert_eq!(
+        actor_changes(ME, a.clone(), b.clone(), made.clone()),
+        vec![op_carol.clone(), voice_bob.clone()]
+    );
+    // `MODE #d +vo bob carol`.
+    assert_eq!(
+        actor_changes(ME, a.clone(), b, made.into_iter().rev().collect()),
+        vec![voice_bob, op_carol.clone()]
+    );
+    // `MODE #d +lk 30 key` and `+kl key 30`.
+    let mut b = a.clone();
+    b.modes.limit = Some(30);
+    b.modes.key = Some("key".into());
+    let (limit, key) = (
+        ModeChange::Limit(Some(30)),
+        ModeChange::Key(Some("key".into())),
+    );
+    let (shown_limit, shown_key) = (
+        C::Limit(Some(30)),
+        C::Key {
+            key: "key".into(),
+            on: true,
+        },
+    );
+    assert_eq!(
+        actor_changes(ME, a.clone(), b.clone(), vec![limit.clone(), key.clone()]),
+        vec![shown_limit.clone(), shown_key.clone()]
+    );
+    assert_eq!(
+        actor_changes(ME, a.clone(), b, vec![key.clone(), limit]),
+        vec![shown_key.clone(), shown_limit]
+    );
+    // `MODE #d +obk carol *!*@x key`: the key is queued while parsing, the ban after it, the member last.
+    let mut b = a.clone();
+    b.members.insert(CAROL, OP);
+    b.modes.key = Some("key".into());
+    b.bans.insert("*!*@x".into());
+    assert_eq!(
+        actor_changes(
+            ME,
+            a,
+            b,
+            vec![
+                ModeChange::Op {
+                    target: CAROL,
+                    on: true
+                },
+                ModeChange::Ban {
+                    mask: "*!*@x".into(),
+                    on: true
+                },
+                key,
+            ]
+        ),
+        vec![
+            shown_key,
+            C::Ban {
+                mask: "*!*@x".into(),
+                on: true
+            },
+            op_carol,
+        ]
+    );
+}
+
+#[test]
+fn mode_change_order_is_ircu2_modebuf_order() {
     let mut a = chan("#d", &[(ME, OP), (BOB, VOICE), (CAROL, PLAIN)]);
     a.modes.key = Some("old".into());
     a.modes.secret = true;
@@ -699,20 +821,21 @@ fn mode_change_order_is_status_flags_key_limit_bans_excepts_server_removals_firs
         panic!("one mode line expected: {lines:?}");
     };
     use ShownModeChange as C;
-    // A server's change: every removal, then every addition, each in the order of the module docs.
+    // A server's change: every removal, then every addition, each in ircu2's burst order (`m_burst.c` 370-628): flags,
+    // the key and limit, the members, then the bans.
     assert_eq!(
         changes,
         &vec![
-            C::Voice {
-                nick: "bob".into(),
-                on: false
-            },
             C::Flag {
                 flag: ChanFlag::Secret,
                 on: false
             },
             C::Key {
                 key: "old".into(),
+                on: false
+            },
+            C::Voice {
+                nick: "bob".into(),
                 on: false
             },
             C::Ban {
@@ -723,14 +846,6 @@ fn mode_change_order_is_status_flags_key_limit_bans_excepts_server_removals_firs
                 mask: "*!*@e1".into(),
                 on: false
             },
-            C::Op {
-                nick: "bob".into(),
-                on: true
-            },
-            C::Voice {
-                nick: "carol".into(),
-                on: true
-            },
             C::Flag {
                 flag: ChanFlag::InviteOnly,
                 on: true
@@ -739,11 +854,19 @@ fn mode_change_order_is_status_flags_key_limit_bans_excepts_server_removals_firs
                 flag: ChanFlag::Private,
                 on: true
             },
+            C::Limit(Some(5)),
             C::Key {
                 key: "new".into(),
                 on: true
             },
-            C::Limit(Some(5)),
+            C::Op {
+                nick: "bob".into(),
+                on: true
+            },
+            C::Voice {
+                nick: "carol".into(),
+                on: true
+            },
             C::Ban {
                 mask: "*!*@b3".into(),
                 on: true
@@ -811,14 +934,62 @@ fn mode_change_order_is_status_flags_key_limit_bans_excepts_server_removals_firs
     let [ClientLine::Mode { changes, .. }] = &lines[..] else {
         panic!("one mode line expected: {lines:?}");
     };
+    // With an actor (whose event made every change) the parameters are in the order ircu2's `mode_parse` queues them:
+    // the key and limit as the command gave them, the bans, then the members as the command gave them.
     assert_eq!(
-        changes.first(),
-        Some(&C::Op {
-            nick: "bob".into(),
-            on: true
-        })
+        changes,
+        &vec![
+            C::Flag {
+                flag: ChanFlag::InviteOnly,
+                on: true
+            },
+            C::Flag {
+                flag: ChanFlag::Secret,
+                on: false
+            },
+            C::Flag {
+                flag: ChanFlag::Private,
+                on: true
+            },
+            C::Key {
+                key: "old".into(),
+                on: false
+            },
+            C::Key {
+                key: "new".into(),
+                on: true
+            },
+            C::Limit(Some(5)),
+            C::Ban {
+                mask: "*!*@b1".into(),
+                on: false
+            },
+            C::Ban {
+                mask: "*!*@b3".into(),
+                on: true
+            },
+            C::Except {
+                mask: "*!*@e1".into(),
+                on: false
+            },
+            C::Except {
+                mask: "*!*@e2".into(),
+                on: true
+            },
+            C::Voice {
+                nick: "bob".into(),
+                on: false
+            },
+            C::Op {
+                nick: "bob".into(),
+                on: true
+            },
+            C::Voice {
+                nick: "carol".into(),
+                on: true
+            },
+        ]
     );
-    assert_eq!(changes.len(), 13);
 }
 
 #[test]
@@ -1816,11 +1987,8 @@ fn the_losing_newer_instance_is_wiped_then_joined_and_opped_as_irc_u_bursts() {
             ClientLine::Mode {
                 by: Prefix::Server,
                 channel: "#c".into(),
+                // ircu2's burst order: modes, the key and limit, then the members, then the bans.
                 changes: vec![
-                    C::Op {
-                        nick: "me".into(),
-                        on: false
-                    },
                     C::Flag {
                         flag: ChanFlag::InviteOnly,
                         on: false
@@ -1830,13 +1998,13 @@ fn the_losing_newer_instance_is_wiped_then_joined_and_opped_as_irc_u_bursts() {
                         on: false
                     },
                     C::Limit(None),
+                    C::Op {
+                        nick: "me".into(),
+                        on: false
+                    },
                     C::Ban {
                         mask: "*!*@ours".into(),
                         on: false
-                    },
-                    C::Op {
-                        nick: "bob".into(),
-                        on: true
                     },
                     C::Flag {
                         flag: ChanFlag::NoExternal,
@@ -1844,6 +2012,10 @@ fn the_losing_newer_instance_is_wiped_then_joined_and_opped_as_irc_u_bursts() {
                     },
                     C::Flag {
                         flag: ChanFlag::TopicOps,
+                        on: true
+                    },
+                    C::Op {
+                        nick: "bob".into(),
                         on: true
                     },
                 ],
@@ -2036,12 +2208,12 @@ fn a_three_way_equal_ts_merge_shows_the_union_of_members_and_modes() {
                 by: Prefix::Server,
                 channel: "#c".into(),
                 changes: vec![
-                    C::Op {
-                        nick: "bob".into(),
-                        on: true
-                    },
                     C::Flag {
                         flag: ChanFlag::Moderated,
+                        on: true
+                    },
+                    C::Op {
+                        nick: "bob".into(),
                         on: true
                     },
                     C::Ban {

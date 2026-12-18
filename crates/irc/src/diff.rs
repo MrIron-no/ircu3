@@ -27,11 +27,13 @@
 //! 7. per common channel: if the client's instance lost to an older one at a merge (the target's `created` is older)
 //!    and had a topic, the server clears it first (ircu2 `m_burst.c` 353-359); `Join` for added members (`SessionId`
 //!    order; a delayed `+D` member is not shown until revealed, so its reveal is this `Join`, and the client's own
-//!    reveal is a `Join` of its own as IRCu's `RevealDelayedJoin` sends one to the whole channel), the `Mode`s (member
-//!    status, flags in [`FLAG_ORDER`] with the derived `+d`/`+z`, key, limit, bans, excepts): each change is the actor's
-//!    of the mode event among the hints that made it ([`ModeHint`]), the rest the server's (a merge's wipe and burst,
-//!    a voided change), sent first with all removals before all additions as IRCu's mode buffer sends them, then one
-//!    line per actor; `Topic` if the text changed.
+//!    reveal is a `Join` of its own as IRCu's `RevealDelayedJoin` sends one to the whole channel), the `Mode`s: each
+//!    change is the actor's of the mode event among the hints that made it ([`ModeHint`]), the rest the server's (a
+//!    merge's wipe and burst, a voided change), sent first, then one line per actor; `Topic` if the text changed. The
+//!    changes with a parameter are in the order ircu2's mode buffer queues them: an actor's as its event gave them,
+//!    the limit and key first, then the bans, then the member changes (`mode_parse`); the server's removals before
+//!    its additions, the limit and key, then the member changes, then the bans (`ms_burst`). The line's layout
+//!    (flags first, `-` before `+`) is `render`'s.
 //!
 //! Lines before step 5 name every user, the client included, by its old nick; lines after it by its new nick.
 //!
@@ -1286,7 +1288,7 @@ impl Differ<'_> {
     /// Step 7's `Mode` lines for `changes` of channel `key`. A change is the actor's of the last mode event among the
     /// hints that made it ([`ModeHint`]); the others (a merge's wipe and burst, a voided change) are the server's,
     /// sent first, all removals before all additions as IRCu's mode buffer. Then one line per actor in the order of
-    /// its last event, its changes in the module docs' order.
+    /// its last event, its changes in the order its events queued them (module docs).
     fn attributed_modes(&mut self, key: &str, channel: &str, changes: Vec<ShownModeChange>) {
         if changes.is_empty() {
             return;
@@ -1313,24 +1315,30 @@ impl Differ<'_> {
             }
         }
         let mut server = Vec::new();
-        // (actor, index of its last event that made one of its changes, changes)
-        let mut actors: Vec<(SessionId, usize, Vec<ShownModeChange>)> = Vec::new();
+        // (actor, index of its last event that made one of its changes, (change, where its event queued it))
+        type Queued = (ShownModeChange, (usize, u8, usize));
+        let mut actors: Vec<(SessionId, usize, Vec<Queued>)> = Vec::new();
         for (change, owner) in changes.into_iter().zip(owners) {
             let Some(i) = owner else {
                 server.push(change);
                 continue;
             };
             let by = hints[i].actor.by;
+            let at = (
+                i,
+                user_param_rank(&change),
+                self.position(&hints[i], &change),
+            );
             match actors.iter_mut().find(|a| a.0 == by) {
                 Some(a) => {
                     a.1 = a.1.max(i);
-                    a.2.push(change);
+                    a.2.push((change, at));
                 }
-                None => actors.push((by, i, vec![change])),
+                None => actors.push((by, i, vec![(change, at)])),
             }
         }
         if !server.is_empty() {
-            server.sort_by_key(ShownModeChange::is_addition);
+            server.sort_by_key(|c| (c.is_addition(), burst_param_rank(c)));
             self.out.push(ClientLine::Mode {
                 by: Prefix::Server,
                 channel: channel.to_string(),
@@ -1339,7 +1347,9 @@ impl Differ<'_> {
             });
         }
         actors.sort_by_key(|a| a.1);
-        for (_, last, changes) in actors {
+        for (_, last, mut changes) in actors {
+            changes.sort_by_key(|c| c.1);
+            let changes = changes.into_iter().map(|c| c.0).collect();
             let (by, at_ms) = self.actor(Some(&hints[last].actor));
             self.out.push(ClientLine::Mode {
                 by,
@@ -1353,13 +1363,29 @@ impl Differ<'_> {
     /// Whether `hint`'s event made the shown `change`: its own change, or what applying it implies (`+s` clears `+p`
     /// and back, `+k` replaces a key, `±D`/`±Z` change the derived `d`/`z`).
     fn made(&self, hint: &ModeHint, change: &ShownModeChange) -> bool {
-        let made = match &hint.made {
-            ModeMade::Removals => return !change.is_addition(),
-            ModeMade::Changes(made) => made,
-        };
+        match &hint.made {
+            ModeMade::Removals => !change.is_addition(),
+            ModeMade::Changes(made) => made.iter().any(|m| self.made_by(m, change)),
+        }
+    }
+
+    /// Where in `hint`'s event the change that made `change` is (its end if none of them, a `CLEARMODE`'s removals):
+    /// the order the event's command gave its changes in.
+    fn position(&self, hint: &ModeHint, change: &ShownModeChange) -> usize {
+        match &hint.made {
+            ModeMade::Removals => usize::MAX,
+            ModeMade::Changes(made) => made
+                .iter()
+                .position(|m| self.made_by(m, change))
+                .unwrap_or(usize::MAX),
+        }
+    }
+
+    /// Whether the event change `m` made the shown `change` ([`Differ::made`]).
+    fn made_by(&self, m: &ModeChange, change: &ShownModeChange) -> bool {
         let nick_is =
             |id: &SessionId, nick: &str| self.target.users.get(id).is_some_and(|u| u.nick == nick);
-        made.iter().any(|m| match (m, change) {
+        match (m, change) {
             (ModeChange::Flag { flag, on }, ShownModeChange::Flag { flag: f, on: o }) => {
                 (flag == f && on == o)
                     || (*on
@@ -1386,7 +1412,7 @@ impl Differ<'_> {
                 on == o && casefold_rfc1459(mask) == casefold_rfc1459(s)
             }
             _ => false,
-        })
+        }
     }
 
     /// Hinted actor if in `target.users` (or, for an operator's `OPMODE`/`CLEARMODE` from outside the channel, in the
@@ -1423,22 +1449,22 @@ impl Differ<'_> {
             }
         }
         flag_changes(old, new, &mut out);
-        if old.modes.key != new.modes.key {
-            if let Some(k) = &old.modes.key {
-                out.push(ShownModeChange::Key {
-                    key: k.clone(),
-                    on: false,
-                });
-            }
-            if let Some(k) = &new.modes.key {
-                out.push(ShownModeChange::Key {
-                    key: k.clone(),
-                    on: true,
-                });
-            }
+        // The old key, then the limit and the new key in a burst's order (`+lk`, ircu2 `channel_modes`).
+        let key_changed = old.modes.key != new.modes.key;
+        if key_changed && let Some(k) = &old.modes.key {
+            out.push(ShownModeChange::Key {
+                key: k.clone(),
+                on: false,
+            });
         }
         if old.modes.limit != new.modes.limit {
             out.push(ShownModeChange::Limit(new.modes.limit));
+        }
+        if key_changed && let Some(k) = &new.modes.key {
+            out.push(ShownModeChange::Key {
+                key: k.clone(),
+                on: true,
+            });
         }
         list_changes(&old.bans, &new.bans, &mut out, |mask, on| {
             ShownModeChange::Ban { mask, on }
@@ -1447,6 +1473,29 @@ impl Differ<'_> {
             ShownModeChange::Except { mask, on }
         });
         out
+    }
+}
+
+/// Where a user's `MODE` (or `OPMODE`, `CLEARMODE`) queues a change in ircu2's mode buffer, which sends the parameter
+/// changes in the order queued: the limit and key while the command is parsed, then the bans (`mode_process_bans`),
+/// then the member changes (`mode_process_clients`) (`channel.c` 3594-3617, `m_clearmode.c` 159-214). The boolean
+/// flags and `-l` take no parameter: their place is fixed by the mode line's layout (`render::mode_lines`).
+fn user_param_rank(change: &ShownModeChange) -> u8 {
+    match change {
+        ShownModeChange::Ban { .. } | ShownModeChange::Except { .. } => 1,
+        ShownModeChange::Op { .. } | ShownModeChange::Voice { .. } => 2,
+        _ => 0,
+    }
+}
+
+/// [`user_param_rank`] for a server's mode change (a merge's wipe and burst): ircu2's `ms_burst` queues the limit and
+/// key of the burst's mode string first, then the members' `+o`/`+v` (or the wiped `-o`/`-v`), then the bans
+/// (`m_burst.c` 370-628).
+fn burst_param_rank(change: &ShownModeChange) -> u8 {
+    match change {
+        ShownModeChange::Op { .. } | ShownModeChange::Voice { .. } => 1,
+        ShownModeChange::Ban { .. } | ShownModeChange::Except { .. } => 2,
+        _ => 0,
     }
 }
 
@@ -1479,8 +1528,8 @@ fn mode_unit(change: &ShownModeChange) -> Option<u8> {
     }
 }
 
-/// Boolean mode flags in `ChanFlag` declaration order: IRCu's `imntsp`, then the flags `rDRcCuMZ` (MODE
-/// and `324` list them in this order; IRCu's `channel_modes` order differs, the set is the same).
+/// Boolean mode flags in `ChanFlag` declaration order: IRCu's `imntsp`, then the flags `rDRcCuMZ`. Only an iteration
+/// order: MODE lines and `324` write them in IRCu's orders (`render::mode_lines`, `render::channel_modes`).
 pub const FLAG_ORDER: [ChanFlag; 14] = [
     ChanFlag::InviteOnly,
     ChanFlag::Moderated,

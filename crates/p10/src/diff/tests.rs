@@ -501,6 +501,52 @@ fn mode_diff_uses_actor_when_opped_else_server() {
     assert_eq!(run_diff(&mut m, &t3, &hints), vec!["AB M #c -m 2000"]);
 }
 
+/// Member changes go in the order the mesh's mode events made them (ircu2 sends a `MODE`'s member changes in the
+/// order `mode_parse` queued them, `channel.c` 3215-3330), not in numeric order.
+#[test]
+fn mode_diff_sends_member_changes_in_event_order() {
+    let mut m = mirror();
+    let users = [
+        ("ABAAA", muser("Alice", 1000)),
+        ("ABAAB", muser("Bob", 1000)),
+        ("ABAAC", muser("Carol", 1000)),
+    ];
+    let base = chan(
+        "#c",
+        2000,
+        &[
+            (cn("ABAAA"), op()),
+            (cn("ABAAB"), MMember::default()),
+            (cn("ABAAC"), MMember::default()),
+        ],
+    );
+    let t = target(&users, std::slice::from_ref(&base), &[]);
+    run_diff(&mut m, &t, &Hints::default());
+    let mut c = base.clone();
+    c.members.insert(cn("ABAAC"), op());
+    c.members.insert(
+        cn("ABAAB"),
+        MMember {
+            op: None,
+            voice: true,
+        },
+    );
+    let t2 = target(&users, &[c], &[]);
+    // `MODE #c +ov Carol Bob` (Carol's numeric is above Bob's).
+    let hints = Hints {
+        mode_actors: BTreeMap::from([("#c".to_string(), SessionId(1))]),
+        member_modes: BTreeMap::from([(
+            "#c".to_string(),
+            vec![(SessionId(3), 'o'), (SessionId(2), 'v')],
+        )]),
+        ..Hints::default()
+    };
+    assert_eq!(
+        run_diff(&mut m, &t2, &hints),
+        vec!["ABAAA M #c +ov ABAAC ABAAB 2000"]
+    );
+}
+
 #[test]
 fn mode_lines_carry_at_most_six_arguments() {
     let mut m = mirror();

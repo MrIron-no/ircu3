@@ -86,7 +86,8 @@ fn modes() -> impl Strategy<Value = (ChannelModes, bool, bool)> {
                 no_external: f[2],
                 topic_ops: f[3],
                 secret: f[4],
-                private: f[5],
+                // `+s` and `+p` exclude each other in the state (`merge.rs`, `apply_channel.rs`).
+                private: f[5] && !f[4],
                 reg_only: f[6],
                 del_joins: f[7],
                 registered: f[8],

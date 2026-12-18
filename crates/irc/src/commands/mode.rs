@@ -33,7 +33,7 @@ use crate::diff::FLAG_ORDER;
 use crate::line::{IrcLine, truncate_to_fit};
 use crate::numeric;
 use crate::oper::LocalModes;
-use crate::render::{MAX_MODE_PARAMS, flag_letter, is_token, mode_string, user_prefix};
+use crate::render::{MAX_MODE_PARAMS, flag_letter, is_token, user_prefix};
 use crate::server::{ConnId, Server};
 use crate::snomask::{SNO_DEFAULT, SNO_OPERDEFAULT, rpl_snomask};
 use crate::umode;
@@ -556,8 +556,8 @@ pub(crate) fn parse_modes_as(
     out
 }
 
-/// The `324` mode string ([`mode_string`]) with IRCu's derived letters for a local client (`channel_modes`,
-/// `channel.c` 931-950): `d` after `D`'s place while the channel is `-D` and a member is still delayed
+/// The `324` mode string ([`crate::render::mode_string`]) with IRCu's derived letters for a local client (`channel_modes`,
+/// `channel.c` 931-950): `d` in `D`'s place while the channel is `-D` and a member is still delayed
 /// ([`rules::was_del_joins`]), `z` instead of `Z` while a member is not on TLS ([`rules::tls_insecure`]).
 pub(crate) fn channel_mode_string(
     server: &Server,
@@ -565,23 +565,13 @@ pub(crate) fn channel_mode_string(
     members: &BTreeMap<SessionId, Membership>,
     show_key: bool,
 ) -> (String, Vec<String>) {
-    let (mut s, params) = mode_string(modes, show_key);
     let users = &server.state().users;
     let was_del_joins = !modes.del_joins && members.values().any(|m| m.delayed);
-    if was_del_joins {
-        let at = s
-            .find(['R', 'c', 'C', 'u', 'M', 'Z', 'k', 'l'])
-            .unwrap_or(s.len());
-        s.insert(at, 'd');
-    }
     let insecure = modes.tls_only
         && members
             .keys()
             .any(|id| users.get(id).is_some_and(|u| !u.umodes.tls));
-    if insecure {
-        s = s.replacen('Z', "z", 1);
-    }
-    (s, params)
+    crate::render::channel_modes(modes, was_del_joins, insecure, show_key)
 }
 
 /// C `strtoul` then the `(int) < 0` check: leading digits (none = 0), `None` if over `i32::MAX`.

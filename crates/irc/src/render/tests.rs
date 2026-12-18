@@ -364,9 +364,102 @@ fn mode_golden_and_grouping() {
         ],
         at_ms: 0,
     };
+    // ircu2 `modebuf_flush_int` (`channel.c` 1632-1960): `-` with the flags (`-l` among them) then the parameter
+    // modes, `+` likewise, then the removals' parameters and the additions'.
     assert_eq!(
         wire(&line, &ctx()),
-        [":hub1.test MODE #d -ok+vm-l+l a1 k b 7\r\n"]
+        [":hub1.test MODE #d -lok+mvl a1 k b 7\r\n"]
+    );
+}
+
+/// Lines as ircu2's `modebuf_flush_int` (`channel.c` 1632-1960) builds them: within each sign the flags in its
+/// table's order (`psmtinrDRcCuMZ`, then `l` for `-l`), then the parameter modes in the order given, then the local
+/// `d`/`z`; removals before additions; the removals' parameters before the additions'.
+#[test]
+fn mode_lines_follow_ircu2_modebuf_layout() {
+    use ShownModeChange as C;
+    let flag = |flag, on| C::Flag { flag, on };
+    let line = |changes| ClientLine::Mode {
+        by: user("op"),
+        channel: "#c".into(),
+        changes,
+        at_ms: 0,
+    };
+    // `MODE #c +imv x`.
+    assert_eq!(
+        wire(
+            &line(vec![
+                flag(ChanFlag::InviteOnly, true),
+                flag(ChanFlag::Moderated, true),
+                C::Voice {
+                    nick: "x".into(),
+                    on: true
+                },
+            ]),
+            &ctx()
+        ),
+        [":op!~op@h.test MODE #c +miv x\r\n"]
+    );
+    // `MODE #c +lk 30 key`.
+    assert_eq!(
+        wire(
+            &line(vec![
+                C::Limit(Some(30)),
+                C::Key {
+                    key: "key".into(),
+                    on: true
+                },
+            ]),
+            &ctx()
+        ),
+        [":op!~op@h.test MODE #c +lk 30 key\r\n"]
+    );
+    // `MODE #c +ov a b`.
+    assert_eq!(
+        wire(
+            &line(vec![
+                C::Op {
+                    nick: "a".into(),
+                    on: true
+                },
+                C::Voice {
+                    nick: "b".into(),
+                    on: true
+                },
+            ]),
+            &ctx()
+        ),
+        [":op!~op@h.test MODE #c +ov a b\r\n"]
+    );
+    // Every kind: `-` flags, `l`, parameter modes, local `d`; `+` flags, parameter modes, local `z`.
+    assert_eq!(
+        wire(
+            &line(vec![
+                C::Op {
+                    nick: "a".into(),
+                    on: false
+                },
+                flag(ChanFlag::TopicOps, true),
+                C::Derived {
+                    mode: DerivedMode::TlsInsecure,
+                    on: true
+                },
+                C::Limit(None),
+                C::Ban {
+                    mask: "*!*@x".into(),
+                    on: true
+                },
+                flag(ChanFlag::NoExternal, false),
+                flag(ChanFlag::Private, false),
+                C::Derived {
+                    mode: DerivedMode::WasDelJoins,
+                    on: false
+                },
+                flag(ChanFlag::Secret, true),
+            ]),
+            &ctx()
+        ),
+        [":op!~op@h.test MODE #c -pnlod+stbz a *!*@x\r\n"]
     );
 }
 
@@ -394,7 +487,7 @@ fn mode_packs_at_most_six_params_per_line() {
     assert_eq!(
         wire(&line, &ctx()),
         [
-            ":op!~op@h.test MODE #d +ooosooo n0 n1 n2 n3 n4 n5\r\n",
+            ":op!~op@h.test MODE #d +soooooo n0 n1 n2 n3 n4 n5\r\n",
             ":op!~op@h.test MODE #d +oo n6 n7\r\n",
         ]
     );
@@ -417,7 +510,10 @@ fn mode_lines_split_on_length() {
         },
         &ctx(),
     );
-    assert!(lines.len() >= 2);
+    // ircu2's budget of `BUFSIZE - 200` bytes of parameters (`channel.c` 1752, 1803-1823): two masks fit, a third is
+    // saved for the next line.
+    let per_line: Vec<usize> = lines.iter().map(|l| l.params.len() - 2).collect();
+    assert_eq!(per_line, [2, 2, 2]);
     let total: usize = lines.iter().map(|l| l.params.len() - 2).sum();
     assert_eq!(total, 6);
     for l in &lines {
@@ -666,7 +762,7 @@ fn mode_query_replies_golden() {
     let w = to_wire(&mode_query_replies(&chan, &ctx(), true));
     assert_eq!(
         String::from_utf8(w.bytes).expect("utf8"),
-        ":hub1.test 324 me #c +ntlk 5 kk\r\n\
+        ":hub1.test 324 me #c +tnlk 5 kk\r\n\
          :hub1.test 329 me #c 1700000000\r\n\
          :hub1.test 367 me #c *!*@b\r\n\
          :hub1.test 368 me #c :End of Channel Ban List\r\n\
@@ -675,7 +771,7 @@ fn mode_query_replies_golden() {
     );
     assert_eq!(
         mode_string(&chan.modes, false),
-        ("+ntlk".to_string(), vec!["5".to_string(), "*".to_string()])
+        ("+tnlk".to_string(), vec!["5".to_string(), "*".to_string()])
     );
 }
 
@@ -1102,7 +1198,7 @@ fn new_channel_modes_and_derived_ones_in_mode_and_324() {
     };
     assert_eq!(
         wire(&line, &ctx()),
-        [":bob!~bob@h.test MODE #c +rDRcCuMZ-d+z\r\n"]
+        [":bob!~bob@h.test MODE #c -d+rDRcCuMZz\r\n"]
     );
     let mut chan = ShownChannel {
         name: "#c".into(),
@@ -1125,9 +1221,9 @@ fn new_channel_modes_and_derived_ones_in_mode_and_324() {
         was_deljoins: true,
         tls_insecure: false,
     };
-    assert_eq!(channel_mode_string(&chan, true).0, "+nrRcCuMZd");
+    assert_eq!(channel_mode_string(&chan, true).0, "+nrdRcCuMZ");
     chan.tls_insecure = true;
-    assert_eq!(channel_mode_string(&chan, true).0, "+nrRcCuMdz");
+    assert_eq!(channel_mode_string(&chan, true).0, "+nrdRcCuMz");
     chan.modes.del_joins = true;
     chan.was_deljoins = false;
     assert_eq!(channel_mode_string(&chan, true).0, "+nrDRcCuMz");

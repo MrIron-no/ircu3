@@ -26,10 +26,7 @@ use ircu3_core::state::{ChannelModes, Membership};
 
 use crate::caps::{Cap, CapSet};
 use crate::conn::is_valid_nick;
-use crate::diff::{
-    ClientLine, DerivedMode, FLAG_ORDER, NamesEntry, Prefix, ShownModeChange, flag_value,
-    shown_derived, shown_flag,
-};
+use crate::diff::{ClientLine, DerivedMode, NamesEntry, Prefix, ShownModeChange};
 use crate::line::{FormatError, IrcLine};
 use crate::numeric;
 use crate::view::ShownChannel;
@@ -400,30 +397,61 @@ pub fn mode_query_replies(chan: &ShownChannel, ctx: &RenderCtx, show_key: bool) 
 /// `+<flags>[l][k]` and their parameters, as in 324. Without `show_key` the key parameter is `*` (as IRCu for anyone
 /// but a channel operator); a key that cannot be one parameter is left out entirely.
 pub fn mode_string(modes: &ChannelModes, show_key: bool) -> (String, Vec<String>) {
-    let mut s = String::from("+");
-    for flag in FLAG_ORDER {
-        if flag_value(modes, flag) {
-            s.push(flag_letter(flag));
-        }
-    }
-    key_limit(modes, show_key, s)
+    channel_modes(modes, false, false, show_key)
 }
 
 /// [`mode_string`] of a channel as a client is shown it: with the derived `+d`, and `+Z` shown as `+z` while some
 /// member is not on TLS (IRCu's `channel_modes` for a local client).
 pub fn channel_mode_string(chan: &ShownChannel, show_key: bool) -> (String, Vec<String>) {
+    channel_modes(&chan.modes, chan.was_deljoins, chan.tls_insecure, show_key)
+}
+
+/// IRCu's `channel_modes` (`channel.c` 909-966) for a local client: the letters in its order, `s` or else `p`, `m t i
+/// n r`, `D` or else the derived `d` (`was_deljoins`), `R c C u M`, the derived `z` (`+Z` while `tls_insecure`) or
+/// else `Z`; then `l` and `k` with their parameters.
+pub fn channel_modes(
+    modes: &ChannelModes,
+    was_deljoins: bool,
+    tls_insecure: bool,
+    show_key: bool,
+) -> (String, Vec<String>) {
     let mut s = String::from("+");
-    for flag in FLAG_ORDER {
-        if shown_flag(chan, flag) {
-            s.push(flag_letter(flag));
+    if modes.secret {
+        s.push('s');
+    } else if modes.private {
+        s.push('p');
+    }
+    for (on, letter) in [
+        (modes.moderated, 'm'),
+        (modes.topic_ops, 't'),
+        (modes.invite_only, 'i'),
+        (modes.no_external, 'n'),
+        (modes.reg_only, 'r'),
+    ] {
+        if on {
+            s.push(letter);
         }
     }
-    for mode in [DerivedMode::WasDelJoins, DerivedMode::TlsInsecure] {
-        if shown_derived(chan, mode) {
-            s.push(derived_letter(mode));
+    if modes.del_joins {
+        s.push('D');
+    } else if was_deljoins {
+        s.push('d');
+    }
+    for (on, letter) in [
+        (modes.registered, 'R'),
+        (modes.no_colour, 'c'),
+        (modes.no_ctcp, 'C'),
+        (modes.no_part_msgs, 'u'),
+        (modes.moderate_noreg, 'M'),
+    ] {
+        if on {
+            s.push(letter);
         }
     }
-    key_limit(&chan.modes, show_key, s)
+    if modes.tls_only {
+        s.push(if tls_insecure { 'z' } else { 'Z' });
+    }
+    key_limit(modes, show_key, s)
 }
 
 /// The letter of a derived mode.
@@ -639,7 +667,7 @@ fn names_lines(
 }
 
 /// (sign, letter, parameter) of one change; `None` if its parameter cannot be sent.
-fn change_parts(c: &ShownModeChange) -> Option<(bool, char, Option<String>)> {
+fn change_parts(c: &ShownModeChange) -> Option<Part> {
     let (on, letter, param) = match c {
         ShownModeChange::Flag { flag, on } => (*on, flag_letter(*flag), None),
         ShownModeChange::Key { key, on } => (*on, 'k', Some(key.clone())),
@@ -658,61 +686,144 @@ fn change_parts(c: &ShownModeChange) -> Option<(bool, char, Option<String>)> {
     }
 }
 
+/// One change as sent: (addition, letter, parameter).
+type Part = (bool, char, Option<String>);
+
+/// The flags of ircu2's mode buffer in the order it writes them (`channel.c` `modebuf_flush_int` 1640-1660), `l`
+/// standing for `-l` (a removed limit has no parameter, so ircu2 keeps it with the flags).
+const MODEBUF_FLAGS: &str = "psmtinrDRcCuMZl";
+/// ircu2's local-display flags, written after the parameter modes (`channel.c` 1662-1666).
+const MODEBUF_LOCAL_FLAGS: &str = "dz";
+/// Where ircu2's mode buffer writes the flag `letter` among the flags ([`MODEBUF_FLAGS`], then
+/// [`MODEBUF_LOCAL_FLAGS`]).
+pub(crate) fn modebuf_flag_rank(letter: char) -> usize {
+    MODEBUF_FLAGS
+        .chars()
+        .chain(MODEBUF_LOCAL_FLAGS.chars())
+        .position(|c| c == letter)
+        .unwrap_or(usize::MAX)
+}
+
+/// Where ircu2's `mode_parse` queues a change with a parameter, by letter (`channel.c` 3594-3617): the limit and key
+/// while parsing (0), then the bans (1), then the member changes (2).
+pub(crate) fn mode_parse_rank(letter: char) -> u8 {
+    match letter {
+        'b' | 'e' => 1,
+        'o' | 'v' => 2,
+        _ => 0,
+    }
+}
+
+/// The bytes of parameters ircu2 puts on one MODE line: `BUFSIZE - 200` (`channel.c` 1702).
+const MODEBUF_PARAM_BUDGET: usize = 512 - 200;
+
+/// One MODE line as ircu2's `modebuf_flush_int` writes it to a channel (`channel.c` 1856-1931): `-` and the removed
+/// flags in [`MODEBUF_FLAGS`] order, the removed parameter modes in the order queued and the removed local flags; `+`
+/// and the same for the additions; then the removals' parameters and the additions'. `flags` are the changes without
+/// a parameter, `params` the others.
 fn mode_line(
     ctx: &RenderCtx,
     by: &Prefix,
     channel: &str,
-    parts: &[(bool, char, Option<String>)],
+    flags: &[Part],
+    params: &[Part],
 ) -> IrcLine {
     let mut modes = String::new();
-    let mut sign = None;
-    let mut params = vec![channel.to_string()];
-    for (on, letter, param) in parts {
-        if sign != Some(*on) {
-            modes.push(if *on { '+' } else { '-' });
-            sign = Some(*on);
+    let mut args = vec![channel.to_string()];
+    for on in [false, true] {
+        let mut letters = String::new();
+        for table in [MODEBUF_FLAGS, MODEBUF_LOCAL_FLAGS] {
+            let set: Vec<char> = table
+                .chars()
+                .filter(|c| flags.iter().any(|f| f.0 == on && f.1 == *c))
+                .collect();
+            letters.extend(set);
+            if table == MODEBUF_FLAGS {
+                letters.extend(params.iter().filter(|p| p.0 == on).map(|p| p.1));
+            }
         }
-        modes.push(*letter);
-        params.extend(param.clone());
+        if !letters.is_empty() {
+            modes.push(if on { '+' } else { '-' });
+            modes.push_str(&letters);
+        }
     }
-    params.insert(1, modes);
-    actor_cmd(ctx, ctx.actor_server, by, "MODE", params)
+    for on in [false, true] {
+        args.extend(
+            params
+                .iter()
+                .filter(|p| p.0 == on)
+                .filter_map(|p| p.2.clone()),
+        );
+    }
+    args.insert(1, modes);
+    actor_cmd(ctx, ctx.actor_server, by, "MODE", args)
 }
 
-/// MODE lines with at most [`MAX_MODE_PARAMS`] parameters and 512 bytes each, changes in order.
+/// The MODE lines of `changes`, split as ircu2's mode buffer splits them (`channel.c` `modebuf_mode_*` 2155-2225 and
+/// `modebuf_flush_int`): the parameter changes are queued in order and the buffer is flushed whenever it holds
+/// [`MAX_MODE_PARAMS`]; a flush sends what fits in [`MODEBUF_PARAM_BUDGET`] (a nick counting at least 9 bytes) and
+/// keeps the rest, in order, at the head of the buffer. The flags go on the first line. A line must also fit in 512
+/// bytes here; a change too long for a line of its own is dropped.
 fn mode_lines(
     ctx: &RenderCtx,
     by: &Prefix,
     channel: &str,
     changes: &[ShownModeChange],
 ) -> Vec<IrcLine> {
+    let (mut flags, params): (Vec<Part>, Vec<Part>) = changes
+        .iter()
+        .filter_map(change_parts)
+        .partition(|p| p.2.is_none());
     let mut out = Vec::new();
-    let mut cur: Vec<(bool, char, Option<String>)> = Vec::new();
-    for part in changes.iter().filter_map(change_parts) {
-        let params = cur.iter().filter(|p| p.2.is_some()).count() + usize::from(part.2.is_some());
-        let mut candidate = cur.clone();
-        candidate.push(part.clone());
-        let too_long =
-            body_fits(&mode_line(ctx, by, channel, &candidate)) == Err(FormatError::TooLong);
-        if params <= MAX_MODE_PARAMS && !too_long {
-            cur = candidate;
-            continue;
+    let mut queued = Vec::new();
+    for part in params {
+        queued.push(part);
+        if queued.len() >= MAX_MODE_PARAMS {
+            flush_modes(ctx, by, channel, &mut flags, &mut queued, &mut out);
         }
-        if !cur.is_empty() {
-            out.push(mode_line(ctx, by, channel, &cur));
-        }
-        // A change too long for a line of its own is dropped.
-        let alone = vec![part];
-        cur = if body_fits(&mode_line(ctx, by, channel, &alone)) == Err(FormatError::TooLong) {
-            Vec::new()
-        } else {
-            alone
-        };
     }
-    if !cur.is_empty() {
-        out.push(mode_line(ctx, by, channel, &cur));
+    while !flags.is_empty() || !queued.is_empty() {
+        flush_modes(ctx, by, channel, &mut flags, &mut queued, &mut out);
     }
     out
+}
+
+/// One flush of [`mode_lines`]: a line with `flags` and what of `queued` fits; `queued` keeps the rest.
+fn flush_modes(
+    ctx: &RenderCtx,
+    by: &Prefix,
+    channel: &str,
+    flags: &mut Vec<Part>,
+    queued: &mut Vec<Part>,
+    out: &mut Vec<IrcLine>,
+) {
+    let mut budget = MODEBUF_PARAM_BUDGET;
+    let mut sent: Vec<Part> = Vec::new();
+    let mut saved = Vec::new();
+    for part in queued.drain(..) {
+        let len = part.2.as_ref().map_or(0, String::len);
+        let cost = if matches!(part.1, 'o' | 'v') {
+            len.max(9)
+        } else {
+            len
+        };
+        sent.push(part);
+        let fits = budget > cost
+            && body_fits(&mode_line(ctx, by, channel, flags, &sent)) != Err(FormatError::TooLong);
+        if fits {
+            budget -= cost + 1;
+        } else {
+            saved.extend(sent.pop());
+        }
+    }
+    if flags.is_empty() && sent.is_empty() {
+        // Not even the first change fits on a line of its own.
+        saved.remove(0);
+    } else {
+        out.push(mode_line(ctx, by, channel, flags, &sent));
+    }
+    flags.clear();
+    *queued = saved;
 }
 
 #[cfg(test)]

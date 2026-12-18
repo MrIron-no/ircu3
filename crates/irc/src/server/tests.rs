@@ -2798,6 +2798,35 @@ fn clearmode_and_opmode_hack4_notices() {
             format!("HACK(4): {his} MODE #c +b m6!*@* [{ts}]"),
         ]
     );
+    // ircu2's mode buffer order (`channel.c` `modebuf_flush_int`): the flags in its table's order, then the key and
+    // limit, bans and members as `mode_parse` queues them.
+    let changes = [
+        ModeChange::Voice {
+            target: h.server.session_of(b).expect("bob"),
+            on: true,
+        },
+        ModeChange::Flag {
+            flag: ChanFlag::InviteOnly,
+            on: false,
+        },
+        ModeChange::Key(None),
+        ModeChange::Flag {
+            flag: ChanFlag::Secret,
+            on: true,
+        },
+        ModeChange::Flag {
+            flag: ChanFlag::Private,
+            on: false,
+        },
+        ModeChange::Limit(Some(5)),
+    ];
+    h.server.notice_forced_modes("op", S, "#c", &changes);
+    let out = h.server.take_out();
+    h.absorb(out);
+    assert_eq!(
+        notices(&h.take(o)),
+        [format!("HACK(4): {his} MODE #c -ik+slv key 5 bob [{ts}]")]
+    );
 }
 
 /// IRCu `register_user`: `{<class>}` is the connection class the client was admitted to.
