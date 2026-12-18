@@ -487,7 +487,13 @@ impl P10Ctx {
         if !send(&self.cmd, up).await {
             return None;
         }
-        let link = link.await.ok()?;
+        // The reply is awaited alongside shutdown: a command queued as the actor stops can stay in the queue with
+        // its reply handle for good, and a task waiting on it would keep a hot reload's export waiting too.
+        let mut stop = self.shutdown.clone();
+        let link = tokio::select! {
+            r = link => r.ok()?,
+            () = super::wait_shutdown(&mut stop) => return None,
+        };
         let since = Instant::now();
         let (alive, ended) = oneshot::channel::<()>();
         let state = task.pump(stream, Vec::new(), Vec::new(), Some(Box::new(alive)));

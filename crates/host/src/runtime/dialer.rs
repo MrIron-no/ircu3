@@ -101,13 +101,30 @@ impl DialInputs {
     }
 }
 
-/// Whether the actor has a link to `peer` up; `false` if it is gone.
-async fn linked(cmd: &mpsc::Sender<Command>, peer: ServerId) -> bool {
+/// Whether the actor has a link to `peer` up; `None` on shutdown. Once the actor no longer answers (it stopped, or a
+/// hot reload is exporting the runtime) this waits for the shutdown rather than letting the loop dial for a runtime
+/// that is going away.
+///
+/// The answer is awaited alongside `shutdown` because it may never come: when a hot reload exports the runtime, the
+/// adopted link's end wakes this loop while the frozen actor's queue is being dropped. A query that wins its send
+/// against the queue's close but lands after the queue was drained stays in the channel, its reply neither sent nor
+/// dropped, and the export, which ends this task by shutdown, would wait for it for ever.
+async fn linked(
+    cmd: &mpsc::Sender<Command>,
+    peer: ServerId,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<bool> {
     let (reply, rx) = oneshot::channel();
-    if cmd.send(Command::Linked { peer, reply }).await.is_err() {
-        return false;
+    if cmd.send(Command::Linked { peer, reply }).await.is_ok() {
+        tokio::select! {
+            r = rx => if let Ok(up) = r {
+                return Some(up);
+            },
+            () = wait_shutdown(shutdown) => return None,
+        }
     }
-    rx.await.unwrap_or(false)
+    wait_shutdown(shutdown).await;
+    None
 }
 
 /// Dials `target` and authenticates the connection, within [`CONNECT_TIMEOUT`] in total, tracing
@@ -290,7 +307,10 @@ async fn dial_loop(
             debug!(peer = %target.member.name, "no longer a dial target");
             return;
         }
-        if linked(&cmd, peer).await {
+        let Some(is_linked) = linked(&cmd, peer, &mut shutdown).await else {
+            return;
+        };
+        if is_linked {
             let wait = wait_or_stop(LINKED_RECHECK, me, &target, &mut inputs, &mut shutdown);
             tokio::pin!(wait);
             loop {
@@ -399,4 +419,128 @@ pub(super) async fn dial_supervisor(
         }
     }
     while loops.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use ircu3_node::config::{LinkSpec, Member, Role, lower_id_peers};
+
+    use super::*;
+
+    fn member(name: &str, id: u32) -> Member {
+        Member {
+            name: name.into(),
+            id: ServerId(id),
+            role: Role::Hub,
+            address: Some("127.0.0.1:9".into()),
+            cert_sha256: vec!["ab".repeat(32)],
+            key_sha256: Vec::new(),
+            votes: None,
+            client_address: None,
+        }
+    }
+
+    #[cfg(feature = "test-control")]
+    fn conn_trace() -> ConnTrace {
+        ConnTrace::new("hub1", Arc::new(crate::trace::TraceSwitch::default()))
+    }
+
+    #[cfg(not(feature = "test-control"))]
+    fn conn_trace() -> ConnTrace {
+        ConnTrace
+    }
+
+    /// A running dial loop of `hub1` for `hub2` whose adopted link has ended, with what it follows.
+    struct AdoptedLoop {
+        task: tokio::task::JoinHandle<()>,
+        stop: watch::Sender<bool>,
+        _inputs: (watch::Sender<NetworkConfig>, watch::Sender<Vec<Peer>>),
+        _probes: broadcast::Sender<ServerId>,
+    }
+
+    /// Starts an [`AdoptedLoop`] on the actor queue `cmd`.
+    fn adopted_dial_loop(cmd: mpsc::Sender<Command>) -> AdoptedLoop {
+        let me = ServerId(1);
+        let net = NetworkConfig {
+            name: "testnet".into(),
+            casemapping: "rfc1459".into(),
+            members: vec![member("hub1", 1), member("hub2", 2)],
+            links: vec![LinkSpec {
+                a: "hub1".into(),
+                b: "hub2".into(),
+            }],
+        };
+        let peers = lower_id_peers(me, &net);
+        let target = dial_targets_in(me, &net, &peers).remove(0);
+        let transport: Arc<dyn Transport> =
+            Arc::new(super::super::transport::PlainTcp::new(me, net.clone()));
+        let (net_tx, net_rx) = watch::channel(net);
+        let (peers_tx, peers_rx) = watch::channel(peers);
+        let (stop, shutdown) = watch::channel(false);
+        // The adopted link has already ended.
+        let (_, ended) = oneshot::channel();
+        let (probes, _) = broadcast::channel(1);
+        let task = tokio::spawn(dial_loop(
+            transport,
+            me,
+            target,
+            DialInputs {
+                net: net_rx,
+                peers: peers_rx,
+            },
+            cmd,
+            LinkLimits::default(),
+            conn_trace(),
+            shutdown,
+            Some(ended),
+            probes.subscribe(),
+        ));
+        AdoptedLoop {
+            task,
+            stop,
+            _inputs: (net_tx, peers_tx),
+            _probes: probes,
+        }
+    }
+
+    /// A hot reload's export ends the dial loops by shutdown, after the adopted link's end has woken them while the
+    /// actor's queue goes away. A loop whose query is stuck in that queue, never answered nor dropped, still ends.
+    #[tokio::test]
+    async fn a_dial_loop_whose_query_is_never_answered_ends_on_shutdown() {
+        let (cmd, mut queue) = mpsc::channel(8);
+        let dial = adopted_dial_loop(cmd);
+        // Taken off the queue and kept: never answered, never dropped.
+        let query = tokio::time::timeout(Duration::from_secs(5), queue.recv())
+            .await
+            .expect("the loop asks whether the peer is linked")
+            .expect("query");
+        assert!(matches!(query, Command::Linked { .. }));
+        dial.stop.send_replace(true);
+        let ended = tokio::time::timeout(Duration::from_secs(5), dial.task).await;
+        assert!(ended.is_ok(), "the dial loop did not end on shutdown");
+        drop(query);
+    }
+
+    /// A dial loop whose query the actor drops unanswered (the export drops what it finds in the frozen actor's
+    /// queue) neither dials nor asks again: its runtime is going away. It ends on shutdown.
+    #[tokio::test]
+    async fn a_dial_loop_whose_query_is_dropped_waits_for_shutdown_without_dialling() {
+        let (cmd, mut queue) = mpsc::channel(8);
+        let dial = adopted_dial_loop(cmd);
+        let query = tokio::time::timeout(Duration::from_secs(5), queue.recv())
+            .await
+            .expect("the loop asks whether the peer is linked")
+            .expect("query");
+        drop(query);
+        // A failed dial would be followed by the next query after the first backoff delay.
+        tokio::time::sleep(BACKOFF_INITIAL * 3).await;
+        assert!(
+            queue.try_recv().is_err(),
+            "the loop dialled and asked again"
+        );
+        assert!(!dial.task.is_finished());
+        dial.stop.send_replace(true);
+        let ended = tokio::time::timeout(Duration::from_secs(5), dial.task).await;
+        assert!(ended.is_ok(), "the dial loop did not end on shutdown");
+    }
 }

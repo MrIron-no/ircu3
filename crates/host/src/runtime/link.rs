@@ -72,7 +72,12 @@ pub(super) async fn run_link(
     if cmd.send(up).await.is_err() {
         return;
     }
-    let Ok(link) = link.await else {
+    // The answer may never come: see `dialer::linked`.
+    let link = tokio::select! {
+        r = link => r,
+        () = wait_shutdown(&mut shutdown) => return,
+    };
+    let Ok(link) = link else {
         return;
     };
     // Dropped when the connection ends, wherever its task runs by then.
