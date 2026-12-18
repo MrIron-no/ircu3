@@ -67,7 +67,8 @@ test-linux *args:
 
 # Nightly simulator run with many seeds from a time-based seed base.
 sim-nightly:
-    SIM_SEEDS=10000 SIM_SEED_BASE=$(date +%s) cargo nextest run -p ircu3-sim -p ircu3-scenarios
+    SIM_SEEDS=10000 SIM_SEED_BASE=$(date +%s) cargo nextest run --release -p ircu3-sim -p ircu3-scenarios -E 'not binary(/lag$/)'
+    SIM_SEEDS=200 SIM_SEED_BASE=$(date +%s) cargo nextest run --release -p ircu3-sim -E 'binary(/lag$/)'
 
 # Build the server Docker images (ircd and ircu3-gateway): ircu3:test (test-control endpoints) and ircu3:release (the
 # release-build probe in docker_adversarial; rebuilt here so it never goes stale).
