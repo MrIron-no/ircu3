@@ -1,0 +1,20 @@
+[package]
+name = "ircu3-p10"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "ircu3_p10"
+
+[dependencies]
+ircu3-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

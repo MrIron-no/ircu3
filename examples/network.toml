@@ -1,0 +1,342 @@
+# network.toml: the network config of an ircu3 network.
+#
+# One file for the whole network. The network admin signs it with `ircd network sign` and posts the signed result
+# to any server; every server then runs the same config. A server's node.toml may also point at this file with
+# `network_config` to start from it before the first signed config arrives. Only [network], [[member]] and [[link]]
+# are read from that copy; every other table takes effect only through a signed config.
+#
+# Quoted values in angle brackets are placeholders: replace them before signing.
+#
+# This example network:
+#
+#   hub1.example.net  ---  hub2.example.net       the two hubs (1 vote each)
+#        |   \            /     |
+#        |    leaf1.example.net |                  a leaf linked to both hubs (given 1 vote)
+#        |                 leaf2.example.net       a leaf linked to hub2
+#        |                      |
+#   gw1.example.net (gateway, linked to both hubs) hosts the P10 link to services.example.net (GNUWorld)
+#   x.example.net   (service, linked to both hubs) runs on ircu3-service
+#
+# IRCu has no counterpart of this file: in ircu2 each server's ircd.conf lists its own Connect blocks and features.
+# Here membership, links and the settings that must agree on every server are network-wide and signed.
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The network
+# ---------------------------------------------------------------------------------------------------------------------
+
+[network]
+# The network's name: NETWORK= in 005, the 001 text, the suffix of short member names (`<member>.<name>`) and the
+# default head-in-sand server name (`*.<name>`). A signed config is bound to it: a config naming another network is
+# refused, so a network cannot be renamed by signing a new config. Required.
+name = "ExampleNet"
+# Nick and channel name case mapping. Only "rfc1459" (IRCu's) is supported. Required.
+casemapping = "rfc1459"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Members (one [[member]] per server; IRCu: one server and its Connect blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# name            The server's full DNS name: the name every client sees (001-005, WHOIS 312, LINKS, MAP, notices) and
+#                 the DNS name (SAN) its mesh certificate must carry. 1 to 63 bytes (IRCu HOSTLEN) of dot-separated
+#                 labels of letters, digits and '-'; no IP literal. A short name without a dot (e.g. "hub1") is
+#                 shown to clients as <name>.<network name>. Required, unique.
+# id              The server's id, unique in the network; its node.toml `server_id` must match. With a [p10] table it
+#                 also gives the server's P10 numeric ([p10] numeric + id, at most 4095); ids 0 and 1023 are then
+#                 taken by the mesh's P10 server and the Hydra server (except for a gateway member). Required.
+# role            "hub" or "leaf" (run by `ircd`), "gateway" (runs `ircu3-gateway`, hosts the P10 link) or "service"
+#                 (runs on `ircu3-service`). Required.
+# cert_sha256     Certificate pin: the SHA-256 of the server's mesh certificate (DER), 64 hex digits, as ircu2's
+#                 `tls fingerprint`: `openssl x509 -in hub1.crt -outform der | sha256sum`. Every renewal changes it.
+# key_sha256      Key pin: the SHA-256 of the certificate's public key (SubjectPublicKeyInfo, DER), 64 hex digits:
+#                 `openssl x509 -in hub1.crt -pubkey -noout | openssl pkey -pubin -outform der | sha256sum`. A renewal
+#                 that keeps the key keeps it, so automatically renewed certificates need no config change.
+#                 `ircd pin hub1.crt` prints both. Each is one string or a list of up to 4 (a rotation lists the old and
+#                 the new one). Every other member accepts the server's certificate when it matches any pin of either
+#                 kind and its SAN names the server. At least one pin is required; docs/operating.md shows how to
+#                 rotate each kind.
+# address         Optional mesh address "host:port" other servers dial. Signed, so every server sees it. Leave it out
+#                 to keep addresses private: each dialling server then names it in its node.toml [[peer]]. Gateway and
+#                 service members never have one (they dial their hubs).
+# votes           Optional majority vote weight. Default: 1 for a hub, 0 for a leaf; always 0 for a gateway or service
+#                 member. A side of a split with more than half of the votes keeps accepting network config changes.
+# client_address  Optional public client address "host:port" (a client TLS port, at most 255 bytes, no comma).
+#                 Hydra suggests it to clients in HYDRA SERVERS; a member without one is never suggested. Never on a
+#                 gateway or service member.
+
+[[member]]
+name = "hub1.example.net"
+id = 1
+role = "hub"
+cert_sha256 = "<SHA-256 of hub1's mesh certificate: 64 hex digits>"
+# address = "hub1.example.net:7000"
+# votes = 1
+# client_address = "hub1.example.net:6697"
+
+[[member]]
+name = "hub2.example.net"
+id = 2
+role = "hub"
+# Pinned by its public key: renewals that keep the key need no new config.
+key_sha256 = "<SHA-256 of hub2's mesh certificate's public key: 64 hex digits>"
+
+[[member]]
+name = "leaf1.example.net"
+id = 101
+role = "leaf"
+# During a rotation from a certificate pin to a key pin, both are listed; either is accepted.
+cert_sha256 = "<SHA-256 of leaf1's mesh certificate: 64 hex digits>"
+key_sha256 = ["<SHA-256 of leaf1's new mesh certificate's public key: 64 hex digits>"]
+# Two hubs alone tie in a split; one vote on a leaf makes the total odd.
+votes = 1
+client_address = "leaf1.example.net:6697"
+
+[[member]]
+name = "leaf2.example.net"
+id = 102
+role = "leaf"
+cert_sha256 = "<SHA-256 of leaf2's mesh certificate: 64 hex digits>"
+client_address = "leaf2.example.net:6697"
+
+# The gateway member: hosts the P10 link named in [p10]. Zero votes, no address, no client_address, linked to hubs
+# only, no [[service]] grant; allowed only with a [p10] table. Several may exist as standbys; [p10] gateway names the
+# one that carries the link.
+[[member]]
+name = "gw1.example.net"
+id = 400
+role = "gateway"
+cert_sha256 = "<SHA-256 of gw1's mesh certificate: 64 hex digits>"
+
+# A service member: a full replica with zero votes, no address, no client_address, linked to hubs only, with exactly
+# one [[service]] grant below.
+[[member]]
+name = "x.example.net"
+id = 900
+role = "service"
+cert_sha256 = "<SHA-256 of x's mesh certificate: 64 hex digits>"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Links (the allowed-link policy)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# A server accepts a mesh connection only from a member that is its link neighbour here. Which end dials is each
+# server's own [[peer]] list. MAP, LINKS and STATS c draw these links. `a` and `b` are member names.
+
+[[link]]
+a = "hub1.example.net"
+b = "hub2.example.net"
+
+[[link]]
+a = "leaf1.example.net"
+b = "hub1.example.net"
+
+[[link]]
+a = "leaf1.example.net"
+b = "hub2.example.net"
+
+[[link]]
+a = "leaf2.example.net"
+b = "hub2.example.net"
+
+[[link]]
+a = "gw1.example.net"
+b = "hub1.example.net"
+
+[[link]]
+a = "gw1.example.net"
+b = "hub2.example.net"
+
+[[link]]
+a = "x.example.net"
+b = "hub1.example.net"
+
+[[link]]
+a = "x.example.net"
+b = "hub2.example.net"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Features beyond IRCu, switched for the whole network (all off by default)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# A config with a feature on can be read only by builds that know it: switch a feature on once every server runs
+# such a build. Signing a config without a feature switches it off again.
+
+# [features]
+# ban_exceptions = false     # channel ban exceptions (+e, EXCEPTS=e). Refused together with a [p10] table (+e is not P10).
+# setname = false            # IRCv3 setname: the capability, SETNAME and NAMELEN in 005
+# bot_mode = false           # IRCv3 bot mode: user mode +B, BOT=B in 005, 335 in WHOIS
+# monitor = false            # IRCv3 MONITOR: the command, MONITOR= in 005 and numerics 730-734
+# standard_replies = false   # IRCv3 standard-replies capability
+# sts = false                # IRCv3 sts capability, offered by servers whose node.toml has an [sts] policy
+# opmode = false             # the operator command OPMODE (IRCu has it); off, OPMODE answers 421
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Limits and settings that must agree on every server (IRCu features)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [limits]
+# nicklen = 12               # IRCu NICKLEN: the longest nick, in bytes; 1 to 15 (MAXNICKLEN). Longer nicks are cut.
+
+[settings]
+# host_hiding = true         # IRCu HOST_HIDING: users may set +x
+hidden_host = "users.example.net"   # IRCu HIDDEN_HOST (default "users.undernet.org"): +x hosts are
+                                    # <account>.<hidden_host>; a host name of at most 63 bytes
+# hidden_ip = "127.0.0.1"    # IRCu HIDDEN_IP: the IP shown for a user whose host is hidden
+
+# Nick jupes, IRCu's Jupe { nick = "..."; } blocks for the whole network: NICK to one of them answers 433, also for
+# operators. A comma-separated string or a list of them; at most 64 nicks of at most 15 bytes, matched exactly and
+# without case. None by default.
+[jupe]
+nick = ["Services", "Operator"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Operator classes (IRCu: the privileges of Operator and Class blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# A node.toml [[oper]] names one of these classes; [p10] oper_class and a service grant's oper_classes do too. Without
+# any [oper_class.*] table the defaults below are signed (helper, oper and admin). With one, only the tables written
+# here exist. At most 32 classes; a name is 1 to 32 of a-z, 0-9, _ and -.
+#
+# privs   IRCu privilege names, any case. Grantable: chan_limit, show_invis, show_all_invis, unlimit_query, kill,
+#         rehash, restart, die, gline, jupe, opmode, set, whox, badchan, see_chan, display, see_opers, wide_gline,
+#         list_chan, force_opmode, apass_opmode, and ircu3's squit, connect and close. The retired LOCAL_* privileges,
+#         walk_lchan, mode_lchan, deop_lchan, force_local_opmode and propagate are refused (every operator is
+#         network-wide). display is always given. Default: none.
+# scope   Where the class's commands take effect: "network", or a list of member names (only effects on those
+#         servers; G-lines, jupes and global channels need "network"). Required.
+#
+# A class's privileges and scope are resolved live: a new signed config changes what its operators may do at once.
+
+[oper_class.helper]
+privs = ["chan_limit", "show_invis", "show_all_invis", "whox", "display"]
+scope = "network"
+
+# IRCu's global operator privileges, plus squit, connect and close.
+[oper_class.oper]
+privs = [
+  "chan_limit", "show_invis", "show_all_invis", "unlimit_query", "kill", "rehash", "restart", "die", "gline", "jupe",
+  "opmode", "whox", "see_chan", "display", "see_opers", "wide_gline", "list_chan", "force_opmode", "squit", "connect",
+  "close",
+]
+scope = "network"
+
+# Every grantable privilege.
+[oper_class.admin]
+privs = [
+  "chan_limit", "show_invis", "show_all_invis", "unlimit_query", "kill", "rehash", "restart", "die", "gline", "jupe",
+  "opmode", "set", "whox", "badchan", "see_chan", "display", "see_opers", "wide_gline", "list_chan", "force_opmode",
+  "apass_opmode", "squit", "connect", "close",
+]
+scope = "network"
+
+# A class narrowed to some servers: its KILLs reach only users of these servers.
+[oper_class.leafop]
+privs = ["kill", "rehash", "whox"]
+scope = ["leaf1.example.net", "leaf2.example.net"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The P10 border (link to an ircu2 network or to GNUWorld)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# Without this table there is no border, and no gateway member is allowed. The ircu2 side sees the mesh as one P10
+# server (`name`, `numeric`) with one server per member below it (numeric + member id). The link itself, its address
+# and password, is the gateway's gateway.toml [[p10_link]].
+
+[p10]
+# The mesh's P10 server name: 1 to 63 of letters, digits, '-', '_' and '.', with a dot; not a member's name, and
+# "hydra.<name>" (the Hydra server) neither. Required.
+name = "mesh.example.net"
+# The mesh's P10 server numeric, 0 to 3072 (numeric + 1023, the Hydra server's, must fit 4095). Every member's server
+# takes numeric + its id; keep the whole range clear of the ircu2 network's own numerics. Required.
+numeric = 2048
+# The description of the mesh's SERVER line; at most 50 bytes (IRCu REALLEN). Required.
+description = "ExampleNet mesh"
+# The gateway member that carries the link. Moving the link is a new signed config. Required.
+gateway = "gw1.example.net"
+# The operator class P10 operators (and services' OPMODE +o over P10) act with on the mesh; a class of this config.
+oper_class = "oper"
+# P10 servers trusted as IRCu's UWorld (U:lines): their ACCOUNT applies and their KILLs reach mesh users. Server
+# names, any case; at most 32. Default: none.
+uworld = ["services.example.net"]
+# Masks (* and ?) of the P10 server names allowed behind the link; empty (the default): any. At most 32.
+servers = ["*.example.net"]
+# The P10 servers the gateway may be directly linked to (one at a time): 1 to 32 server names, each matching
+# `servers` and none a member's or `name`. A peer of another name is refused at its SERVER line. Required.
+uplinks = ["services.example.net"]
+# ircu2's FEATURE NETWORK_FEATURES for what the gateway sends: the P10 extensions older ircu2 releases cannot parse
+# (the TLS certificate fingerprint after +z in a NICK, an ACCOUNT update for a user already logged in). Default false,
+# unlike ircu2's TRUE, so the gateway links to any P10 release; turn it on only when every P10 server directly linked
+# to the gateway runs an ircu2 with NETWORK_FEATURES. What the gateway receives is accepted either way. In the signed
+# config so that every gateway the link is handed to behaves the same; a new config changes what is sent from then on.
+network_features = false
+# ircu2's FEATURE NETWORK_TIME: @time= on the P10 link. Only with network_features (signing refuses it alone). The
+# gateway sends no message tags yet, so it changes nothing today. Default false.
+network_time = false
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Registration checks (iauthd-c's iauth_xquery, built into every server)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# Before a client registers, its server asks a services server and waits for the answer. None by default; at most 16.
+# A node may switch a check off for its own clients (node.toml [registration] disable_checks), never add one.
+
+[[registration.check]]
+# For logs, STATS b and disable_checks: 1 to 32 of a-z, 0-9, _ and -, unique. Required.
+name = "limits"
+# The server asked: a P10 server behind the border or a service member (by name). Required.
+server = "services.example.net"
+# "dronecheck" (CHECK <nick> <user> <ip> <host> [<certfp>] <account|*> :<realname>, ccontrol and dronescan),
+# "verify" (VERIFY with the same fields) or "custom" (the `query` template). Required.
+kind = "dronecheck"
+# "soft" (default): the timeout releases the client; "hard": only a reply does.
+hold = "soft"
+# How long a soft hold waits for the reply, in milliseconds; 1 to 60000. Default 5000.
+timeout_ms = 5000
+# Send the query only after CAP END, so a SASL account is known (iauthd-c's behaviour). Default true.
+wait_for_sasl = true
+# A server that cannot be asked: "accept" (default, as ircu2 with an unlinked service) or "reject".
+on_unreachable = "accept"
+# The query of a "custom" check only (refused on the other kinds): at most 200 bytes, starting with a command;
+# placeholders {nick} {user} {ip} {host} {account|*} {certfp}, and {realname} after the first " :" only.
+# query = "FOO {nick} {user} {ip} {host} {account|*} :{realname}"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# S-lines (ircu2's spam filter)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# S-lines are off without this table (ircu2: no netconf sline.server). The spam filter is the service member whose
+# [[service]] grant holds the "sline" scope (at most one).
+
+[sline]
+hold_timeout = 60            # ircu2 sline.hold_timeout: seconds a held message waits for the verdict; 1 to 3600
+hold_timeout_block = true    # ircu2 sline.hold_timeout_block: no verdict in time blocks the message (false: delivers)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Service member grants (exactly one per member of role "service"; at most 64)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# What the service member may author; every server checks its events against the grant in force at that point.
+
+[[service]]
+# The service member's name. Required.
+member = "x.example.net"
+# Its authorities. Default: none. Scopes: pseudo (its own pseudo-users), channel.mode, channel.opmode,
+# channel.clearmode, channel.kick, channel.topic, channel.invite, channel.register (+R), account.set, user.mode,
+# user.opmode (OPMODE <nick> +o/-o/+x, needs oper_classes), user.kill, gline, jupe, broadcast, wallops, server.notice,
+# query.answer (registration checks), sasl.answer (node.toml [sasl] backend = "service"), sline (the spam filter),
+# channel.join (its pseudo-users join past bans, +i, +k, +l, +r and +Z).
+scopes = [
+  "pseudo", "channel.mode", "channel.register", "channel.kick", "channel.topic", "channel.invite", "account.set",
+  "user.opmode", "query.answer", "sasl.answer", "sline",
+]
+# The nicks its pseudo-users may take: * and ? globs, matched without case; at most 64. Default: none.
+nicks = ["X"]
+# The most pseudo-users it may have at once; 1 to 4096. Default 4.
+max_pseudo_users = 4
+# The user modes its pseudo-users may carry, of "oiwdkgRxIc" (k: channel service; o: shown as an operator, with no
+# privilege). Default: none.
+umodes = "ik"
+# The longest G-line it may set, in milliseconds; 0 (the default) is IRCu's GLINE_MAX_EXPIRE, 7 days.
+gline_max_ms = 0
+# The operator classes its user OPMODE +o may grant, the first the default; classes of this config, each once, at most
+# 32. Required (not empty) with the user.opmode scope. Default: none.
+oper_classes = ["oper", "admin"]

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 158850783c6d4914a621524bf708d14977dcc678a90da8461e210908611cabd8 # shrinks to sides = [State { rules_version: 4, users: {}, nicks: {}, probes: {}, excluded: {}, restarted: {}, channels: {}, network: None, network_chain: [], admin_root: None, side: Some({ServerId(1), ServerId(2), ServerId(3), ServerId(4)}), absent_since: {}, fork_base: [ForkBase { before: None, channels: {} }] }], rot = 0

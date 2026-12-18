@@ -1,0 +1,404 @@
+# node.toml of a production hub (hub1.example.net of examples/network.toml), run by `ircd --config node.toml`.
+#
+# One file per server, never signed or shared: this server's identity, listeners, certificates, client policy and the
+# servers it dials. It is ircu2's ircd.conf minus what must agree on every server, which is in the signed network
+# config (network.toml). Every key is shown: set where a production hub needs it, commented out at its default
+# otherwise. A leaf's node.toml is the same file with the differences shown in node-leaf.toml.
+#
+# Quoted values in angle brackets are placeholders: replace them before starting the server.
+#
+# ircd refuses to start when this file is writable by group or others, or when a private key file (`key`,
+# `client_key`) is accessible by them: chmod 600 both, owned by the user ircd runs as. A relative path is read from
+# the directory of this file. REHASH (or SIGHUP) reloads the IRC settings (the MOTD, [his], [[oper]], [[client]],
+# [caps] and the like) and [[peer]]; identity, listeners, certificates and mesh tuning take a restart or a hot reload
+# (`ircd upgrade`).
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Identity and network (IRCu: General block)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# This server's member name in the network config; also the name clients see. Required.
+server_name = "hub1.example.net"
+# Its member id in the network config. Required.
+server_id = 1
+# The network config to start from (examples/network.toml). Once a signed config applies, the signed one is used.
+# Without it the server bootstraps from a seed instead: see node-leaf.toml.
+network_config = "network.toml"
+# The admin's ed25519 public key (`ircd network keygen`): the first signed network config must be signed by it. Every
+# server of a network pins the same key. Without it no signed config ever applies and this server refuses to propose
+# one.
+network_admin_key = "<admin public key from ircd network keygen: 64 hex digits>"
+# The mesh certificate and key (TLS 1.3, mutual): the certificate must match one of this member's pins in the network
+# config (cert_sha256 or key_sha256, as `ircd pin <cert.pem>` prints them) and its SAN must be server_name. The key
+# must be mode 0600 or stricter. Required.
+cert = "/etc/ircu3/certs/hub1.example.net.crt"
+key = "/etc/ircu3/certs/hub1.example.net.key"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Listeners (IRCu: Port blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# Every listener needs its own ip:port.
+
+# Mesh links from other members (IRCu: a Port block with server = yes). Required.
+mesh_listen = "0.0.0.0:7000"
+# The admin HTTP API (/state, /summary, /network-config, /network-chain, /upgrade). Omit to disable it. A listener
+# that is not loopback needs admin_token.
+admin_listen = "127.0.0.1:8080"
+# Bearer token every admin request must carry: 16 to 256 printable ASCII characters without spaces. Default: none.
+# admin_token = "<random token: 16 to 256 printable characters, no spaces>"
+# A second token that reaches GET /network-chain only (for chain followers such as cservice-api); needs admin_token
+# and must differ from it. Default: none.
+# network_chain_token = "<another random token>"
+# TLS client listener (IRCu: Port with ssl = yes). Default: none.
+client_listen = "0.0.0.0:6697"
+# Plaintext client listener. Default: none (off).
+# client_listen_plain = "0.0.0.0:6667"
+# Certificate and key of the client listeners. Default: the mesh cert/key. Give clients their own (for example from a
+# public CA for the name clients connect to) so the mesh key stays off client-facing TLS tooling. Both or neither.
+client_cert = "/etc/ircu3/certs/irc.example.net.crt"
+client_key = "/etc/ircu3/certs/irc.example.net.key"
+# ircu2 FEAT_WEBSOCKET_ALLOWED_ORIGINS: when not empty, a WebSocket upgrade must carry one of these Origins (exact,
+# case-insensitive; 1 to 255 printable characters each). Default: [] (not checked).
+# websocket_allowed_origins = ["https://webchat.example.net"]
+# Accepted only when equal (in any case) to the name clients see, which comes from the member name; it cannot set a
+# different name. Default: unset.
+# client_server_name = "hub1.example.net"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Connection limits
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# Counted when a connection is accepted, before its TLS handshake. IPv4-mapped IPv6 addresses count as IPv4. On a
+# proxy listener the client's address (from the proxy) counts once known.
+
+# max_clients = 4096             # client connections at once over all listeners, TLS handshakes included; >= 1
+# max_clients_per_ip = 65535     # per IPv4 address or IPv6 /64; >= 1. 65535: off, as IRCu (clone limits are services')
+# max_clients_per_48 = 65535     # per IPv6 /48; >= 1. 65535: off
+# max_handshakes = 128           # client TLS and WebSocket handshakes in progress at once; >= 1
+# max_handshakes_per_ip = 3      # of those per IPv4 address or IPv6 /64; >= 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Server behaviour (IRCu features)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The message of the day, one line per line of the file (IRCu: MPATH). Default: none (MOTD answers 422).
+motd = "/etc/ircu3/motd.txt"
+# IRCu DEFAULT_LIST_PARAM: the filters of a bare LIST; at most 160 printable ASCII characters. Default: none.
+# default_list_param = ">1"
+# IRCu CONNEXIT_NOTICES: client connect and exit server notices to operators. Default false.
+# connexit_notices = false
+# A server's hot reload is a server notice to this server's operators (ircu3). Default true.
+# reload_notices = true
+# IRCu CONFIG_OPERCMDS: OPMODE and CLEARMODE are enabled for operators (else 517). Default false.
+# config_opercmds = false
+# Hydra: a standby session must connect from the address the session was enabled from. Default true.
+# hydra_ip_check = true
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Mesh tuning
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# The defaults suit production; keep the timing keys the same on every server. A value of 0 is refused. The load also
+# refuses a Hydra lease that could outlast a split (hydra_lease_ms + 1000 > reachability_timeout_ms +
+# partition_settle_ms) or lapse between two beacons (heartbeat_interval_ms >= hydra_lease_ms).
+
+# heartbeat_interval_ms = 500        # beacon interval while the mesh is active, in ms
+# reachability_timeout_ms = 2000     # a server not heard from for this long is unreachable, in ms
+# partition_settle_ms = 2000         # a smaller set of visible servers must hold this long before a split, in ms
+# hydra_lease_ms = 3000              # hub lease of Hydra primaries on leaves (and of the P10 gateway), in ms
+# ping_freq_secs = 90                # IRCu server Class pingfreq: a link silent for twice this closes (Ping timeout),
+#                                    # and a server unheard for twice this is shown to clients as split; >= 10 seconds
+# ack_timeout_ms = 2000              # an own event no peer has acknowledged after this long is reported, in ms
+# gap_retry_ms = 1000                # a missing run of events is asked for again after this long, in ms
+# snapshot_timeout_ms = 2000         # a snapshot request unanswered this long is retried, in ms
+# join_grace_ms = 2000               # at start, how long to wait for a ready peer before starting on its own, in ms
+# replay_buffer_max_events = 100000  # events the log keeps uncompacted before it stops waiting for lagging origins
+# max_snapshot_bytes = 268435456     # largest snapshot taken from a peer, in bytes (256 MiB)
+# msg_hold_max_bytes = 268435456     # client messages held per server cut off by a split until it heals, in bytes
+# max_rules_version = 1              # the highest rules version this server advertises; 1 to the build's highest
+
+# ---------------------------------------------------------------------------------------------------------------------
+# More client listeners (IRCu: Port blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# Client listeners besides client_listen and client_listen_plain, with the options of ircu2's WebSocket and PROXY
+# protocol support. Any number; none by default. Keys:
+#   address    ip:port to listen on. Required.
+#   tls        connections start with a TLS handshake (client_cert/client_key). Default false.
+#   websocket  clients speak WebSocket (RFC 6455, subprotocols binary.ircv3.net and text.ircv3.net). Default false.
+#   proxy      "no" (default), "yes" (a HAProxy PROXY v1/v2 header first; also true/false) or "cloudflare" (the
+#              WebSocket upgrade's CF-Connecting-IP is the client's address; needs websocket = true).
+#   mask       an address or addr/bits, or a list: TCP peers outside it are closed before a byte is read (on a
+#              proxy listener: the proxy's ranges). Default: none (any peer).
+# [[port]]
+# address = "0.0.0.0:6443"
+# tls = true
+# websocket = true
+# proxy = "no"
+# mask = ["192.0.2.0/24", "2001:db8::/32"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Peers this server dials (IRCu: Connect blocks with autoconnect)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# A server dials exactly the [[peer]] entries that are its link neighbours in the current network config; a peer that
+# is not (yet) a member or a neighbour is skipped until a signed config lists it. If both ends list each other, the
+# link the lower server_id dialled stays. Leaves usually dial their hubs, so a hub lists only the other hubs.
+#   name     a member name. Required.
+#   address  host:port, resolved at every dial. Required unless the network config gives the member an address (the
+#            signed address then wins).
+
+[[peer]]
+name = "hub2.example.net"
+address = "hub2.example.net:7000"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# SASL
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# One backend per server, never a fallback: the policy service ([policy]), a service member ([sasl] backend =
+# "service") or the P10 services ([sasl] backend = "p10"). Without any, the sasl capability is not offered (as ircu2
+# without a linked SASL server). Every login fails closed.
+
+# The policy service (an account service such as cservice-api): every login is one HTTPS request with mutual TLS.
+[policy]
+# Base URLs, replicas in order of preference. https://, or http:// to a loopback address only. Required.
+endpoints = ["https://api1.example.net:8443/irc", "https://api2.example.net:8443/irc"]
+# Pins of the service's certificate: its SHA-256 (server_cert_sha256) and/or its public key's (server_key_sha256,
+# SubjectPublicKeyInfo DER; unchanged by a renewal that keeps the key), 64 hex digits each, as `ircd pin <cert.pem>`
+# prints them; each one string or a list of up to 4 (a rotation lists the old and the new one). Any pin of either kind
+# admits the service. https:// needs a pin or ca_file. Default: none.
+server_cert_sha256 = "<SHA-256 of the policy service's certificate: 64 hex digits>"
+# server_key_sha256 = "<SHA-256 of the policy service's public key: 64 hex digits>"
+# PEM roots the service's certificate must chain to, for the endpoint's host name. Default: none.
+# ca_file = "/etc/ircu3/policy-ca.pem"
+# The certificate and key this server authenticates with. Default: the mesh cert/key. Both or neither.
+# client_cert = "/etc/ircu3/certs/hub1.example.net.crt"
+# client_key = "/etc/ircu3/certs/hub1.example.net.key"
+# Bearer token file (owner-only), only for a TLS-terminating proxy in front of the service. Default: none.
+# token_file = "/etc/ircu3/policy.token"
+# timeout_ms = 5000                        # each endpoint attempt, in ms; 1 to 60000
+# max_inflight = 64                        # requests at the service at once; 1 to 4096
+# sasl_mechanisms = ["PLAIN", "EXTERNAL"]  # what the sasl capability lists (EXTERNAL also needs a TLS listener)
+
+# The other backends (not together with [policy]):
+# [sasl]
+# backend = "policy"                       # "policy" (default with [policy]), "service" or "p10"
+# service = "x.example.net"                # with "service": a member of role service holding sasl.answer
+# mechanisms = ["PLAIN", "EXTERNAL"]       # with "service": what the sasl capability lists. Default both
+#                                          # (with "p10" the P10 network config's sasl.mechanisms apply)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Operators (IRCu: Operator blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# `OPER <name> <password>` from a client matching one of `hosts` makes it an operator of `class`, network-wide.
+# There are no local operators: privileges come from the class, an [oper_class.<name>] of the signed network config.
+#   name           the OPER name; printable ASCII without spaces. Required.
+#   password_hash  an argon2id PHC string as `ircd hash-password` prints it. Required.
+#   hosts          user@host masks; a host part that parses as addr or addr/bits is matched against the IP. Required.
+#   class          the operator class granted. Required.
+#   scope          optional: "network" (the class's scope) or member names narrowing it.
+#   cert_sha256    optional: SHA-256 fingerprints (64 hex digits, ':' allowed); the client must present one of these
+#                  certificates as a second factor.
+
+[[oper]]
+name = "alice"
+password_hash = "<argon2id PHC string from ircd hash-password>"
+hosts = ["*@192.0.2.0/24", "*@2001:db8::/32"]
+class = "oper"
+# scope = ["hub1.example.net", "hub2.example.net"]
+# cert_sha256 = ["<SHA-256 of alice's client certificate: 64 hex digits>"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Who may connect (IRCu: Class and Client blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# Without [[client]] blocks every client may connect, in the built-in "default" class (sendq 512 KiB, maxflood =
+# [flood] client_flood, pingfreq 90, no maxlinks); a [[class]] named "default" replaces it. Bans are network-wide
+# (GLINE): IRCu's Kill blocks do not exist here, and a node.toml with [[kill]] is refused. A throttled client's memory
+# is bounded by its kernel receive buffer + one TLS record + one 16 KiB read + maxflood + 32 KiB.
+
+# [[class]]
+# name = "bots"                  # a name, at most 160 printable characters; unique. Required.
+# sendq = 524288                 # IRCu sendq: bytes queued to a client before "Max sendQ exceeded"; >= 1
+# maxflood = 1024                # IRCu maxflood: receive-queue limit in bytes; default [flood] client_flood.
+#                                # Above client_flood the class has no input lag.
+# recvq = 1024                   # another name for maxflood (give one of the two)
+# pingfreq = 90                  # IRCu pingfreq: seconds of silence before PING; twice it closes (Ping timeout)
+# maxlinks = 0                   # IRCu maxlinks: clients in the class on this server at once; 0: no limit
+
+# [[client]]
+# ip = "192.0.2.0/24"            # IP mask; "user@" before it sets the username mask
+# host = "*.example.net"         # host name mask (the name must resolve); "user@" allowed as for ip
+# username = "~*"                # ident mask (an empty mask matches clients without an ident answer)
+# password_hash = "<argon2id PHC string from ircd hash-password>"   # PASS required. Default: none
+# class = "bots"                 # a [[class]] name. Default: "default"
+# maxlinks = 65535               # connections per IP address; 1 to 65535
+# port = 0                       # only clients of this local listener port; 0: any
+
+# ---------------------------------------------------------------------------------------------------------------------
+# WebIRC gateways (IRCu: WebIRC blocks)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# A gateway connecting from one of `hosts` with the password may send WEBIRC before USER to pass on its user's
+# address. None by default.
+# [[webirc]]
+# hosts = ["192.0.2.10", "2001:db8::/48"]                            # IP addresses or addr/bits. Required.
+# password_hash = "<argon2id PHC string from ircd hash-password>"    # Required.
+# description = "Example webchat"                                    # shown in WHOIS (350); at most 160 bytes
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Client flood protection (IRCu features; [flood])
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [flood]
+# client_flood = 1024            # IRCu CLIENT_FLOOD: the default class's receive-queue limit in bytes; >= 1
+# client_tag_flood = 8192        # IRCu CLIENT_TAG_FLOOD: unprocessed message-tag bytes; 0: no limit
+# client_throttle = true         # IRCu's input lag: a burst of 5 lines, then about one per 2 seconds; false: lines
+#                                # are processed at once (the receive-queue limits still apply)
+# oper_lag_exempt = false        # operators skip the input lag (IRCu charges them)
+# overflow = "throttle"          # over maxflood: "throttle" (stop reading until half drained) or "kill" (IRCu's
+#                                # immediate Excess Flood)
+# throttle_max_secs = 300        # a throttle this long without a break is Excess Flood, in seconds; >= 1
+# max_throttled_per_ip = 2       # throttled connections per IP address (IPv6 /64); one more is Excess Flood
+# max_throttled_percent = 5      # throttled connections in percent of max_clients (at least one); 0 to 100
+# tcp_user_timeout_secs = 180    # TCP_USER_TIMEOUT of client sockets in seconds (Linux only); 0: the kernel's
+# sendq_handoff_window_secs = 600  # Hydra: a primary promoted this recently quits on a SendQ overflow, in seconds
+# msg_rate_limit = false         # ircu3's own per-connection message rate limit (not IRCu)
+# msg_burst = 20                 # with it: messages (PRIVMSG, NOTICE, TAGMSG per target) in a burst; >= 1
+# msg_refill_ms = 500            # with it: one message regained this often, in ms; >= 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Reconnect throttling (IRCu: IPCHECK_* features and the IPcheck block)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [ipcheck]
+# clone_limit = 4                # IRCu IPCHECK_CLONE_LIMIT: connections from one address per period; >= 1
+# clone_period = 40              # IRCu IPCHECK_CLONE_PERIOD, in seconds
+# clone_48_limit = 50            # IRCu IPCHECK_48_CLONE_LIMIT: the same for one IPv6 /48; >= 1
+# clone_48_period = 10           # IRCu IPCHECK_48_CLONE_PERIOD, in seconds
+# clone_delay = 600              # IRCu IPCHECK_CLONE_DELAY: nothing is throttled this long after start, in seconds
+# except = []                    # addresses or addr/bits never throttled (IRCu IPcheck { except })
+
+# ---------------------------------------------------------------------------------------------------------------------
+# DNS and ident lookups of connecting clients
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [lookup]
+# dns = true                     # reverse DNS, forward-confirmed (IRCu: NODNS off)
+# ident = true                   # RFC 1413 ident; an answer replaces the "~" user name
+# timeout_ms = 9000              # IRCu AUTH_TIMEOUT, in ms; >= 1
+# max_inflight = 256             # connections looked up at once; more skip their lookups; >= 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What ADMIN shows (IRCu: Admin block)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[admin]
+location1 = "ExampleNet hub 1"           # 257 RPL_ADMINLOC1; at most 160 bytes. Default: empty
+location2 = "Example City"               # 258 RPL_ADMINLOC2; at most 160 bytes. Default: empty
+contact = "admin@example.net"            # 259 RPL_ADMINEMAIL; at most 160 bytes. Default: empty
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Head-in-sand (IRCu: HIS_* features)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# What clients are told about the servers. Every flag defaults to true (hidden), as in IRCu; operators on this server
+# see through it.
+
+[his]
+# whois_servername = true    # HIS_WHOIS_SERVERNAME: WHOIS 312 shows servername/serverinfo (except about yourself)
+# who_servername = true      # HIS_WHO_SERVERNAME: WHO shows servername; the `s` selector is ignored
+# who_hopcount = true        # HIS_WHO_HOPCOUNT: WHO hop count 0 for yourself, 3 for others
+# map = true                 # HIS_MAP: MAP is disabled
+# links = true               # HIS_LINKS: LINKS is disabled
+# whois_idletime = true      # HIS_WHOIS_IDLETIME: WHOIS 317 only about yourself or for WHOIS <nick> <nick>
+# remote = true              # HIS_REMOTE: <server> forms of TIME, VERSION, MOTD, LUSERS, STATS are operator-only
+# netsplit = true            # HIS_NETSPLIT: split QUITs say "*.net *.split"
+# modewho = true             # HIS_MODEWHO: a server's MODE (and merge KICKs) come from servername
+# snotices = true            # HIS_SNOTICES: server notices are removed from users
+# snotices_oper_only = true  # HIS_SNOTICES_OPER_ONLY: only operators may set +s
+# debug_oper_only = true     # HIS_DEBUG_OPER_ONLY: only operators may set +g
+# wallops = true             # HIS_WALLOPS: WALLOPS reach operators only
+# trace = true               # HIS_TRACE: TRACE is removed from users
+# webirc = true              # HIS_WEBIRC: WHOIS shows WebIRC status only about yourself
+# banwho = true              # HIS_BANWHO: which server set a ban or topic is not shown
+# killwho = true             # HIS_KILLWHO: which server or operator killed is not shown
+# rewrite = true             # HIS_REWRITE: remote numerics come from this server
+servername = "*.example.net"            # HIS_SERVERNAME; default "*.<network name>"; one word, at most 63 characters
+serverinfo = "The ExampleNet Underworld"   # HIS_SERVERINFO; default "The <network name> Underworld"; at most 160 bytes
+# urlservers = "https://www.example.net/servers"   # HIS_URLSERVERS: named by the MAP/LINKS notice; at most 160 bytes
+
+# HIS_STATS_<letter> and HIS_STATS_IAUTH: which STATS queries are operator-only. Every letter of
+# "acCdefgijJklLmMopqrRsStTuUvwWxyz" is hidden by default but u and w; iauth is hidden.
+# [his.stats]
+# u = false
+# w = false
+# iauth = true
+
+# ---------------------------------------------------------------------------------------------------------------------
+# IRCv3 capabilities (IRCu: FEAT_CAP_* features; all on by default)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [caps]
+# account-notify = true      # FEAT_CAP_ACCOUNTNOTIFY
+# away-notify = true         # FEAT_CAP_AWAYNOTIFY
+# chghost = true             # FEAT_CAP_CHGHOST
+# echo-message = true        # FEAT_CAP_ECHOMESSAGE
+# extended-join = true       # FEAT_CAP_EXTJOIN
+# invite-notify = true       # FEAT_CAP_INVITENOTIFY
+# userhost-in-names = true   # FEAT_CAP_UHNAMES
+# message-tags = true        # FEAT_CAP_MESSAGE_TAGS
+# server-time = true         # FEAT_CAP_SERVER_TIME
+# account-tag = true         # FEAT_CAP_ACCOUNT_TAG
+# sasl = true                # FEAT_CAP_SASL
+# multi-prefix = true
+# batch = true
+# labeled-response = true
+
+# The IRCv3 STS policy (offered only while the network config has [features] sts = true). None by default.
+# [sts]
+# port = 6697                    # the TLS port plaintext clients are told to use; 1 to 65535. Required.
+# duration_secs = 2592000        # how long clients keep the policy, in seconds (30 days); 0 tells them to drop it
+# preload = false                # advertise preload
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Session resumption (undernet.org/resume; ircu2 RESUME, off by default)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [resume]
+# enabled = false                # offer undernet.org/resume
+# tls_only = true                # only on TLS connections, and only for sessions that were on TLS
+# sasl_first = false             # a session with an account resumes only after SASL as that account
+# hold_secs = 60                 # ircu2 RESUME_TIMEOUT: a lost session is held this long; 1 to 3600 seconds
+# brb_secs = 60                  # BRB holds a session this long; 1 to 3600 seconds
+# hold_on_disconnect = true      # hold a session whose connection went without QUIT
+# hold_on_ping_timeout = true    # ircu2 RESUME_DETACH_PINGOUT: a ping timeout holds too
+# max_attempts = 3               # ircu2 RESUME_MAX_ATTEMPTS: RESUME attempts per connection; >= 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Registration checks ([[registration.check]] of the network config)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [registration]
+# disable_checks = []            # names of signed checks this server does not run for its own clients; an unknown
+#                                # name is a warning, not an error
+# forced_nick = false            # honour a check's NICK <nick> reply (ircu2 iauth forced nick)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Hot reload (`ircd upgrade`)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [upgrade]
+# enabled = true                 # hand connections over without dropping them: TLS runs on kTLS (Linux >= 6.14).
+#                                # Default: true on Linux, false elsewhere
+# allow_old_kernel = false       # run with enabled on a kernel below 6.14 anyway (a peer's TLS KeyUpdate then
+#                                # closes that connection)
+# binary = "/usr/local/bin/ircd" # what an upgrade starts; an absolute path, owned by root or the ircd user and not
+#                                # writable by group or others. Default: the running binary
+# allow_rules_downgrade = false  # let the new process advertise a lower max_rules_version (never below the active one)
+# drain_ms = 1000                # wait for client TLS handshakes in progress before freezing, in ms; 1 to 60000
+# max_freeze_ms = 500            # longest freeze, in ms; 1 to 60000 and at most half of reachability_timeout_ms;
+#                                # longer rolls the upgrade back

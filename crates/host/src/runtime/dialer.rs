@@ -1,0 +1,402 @@
+//! The dialer: which members this server dials ([`dial_targets_in`]), the redial [`Backoff`], and the dial loops and
+//! their supervisor, which follow the network and the `[[peer]]` list as they change. A dial loop also carries out
+//! the node's probe dials (`Output::ProbeDial`): a second connection to a peer whose link fell silent, at most one
+//! at a time, which supersedes the silent link once its Hello arrives.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ircu3_core::ids::ServerId;
+use ircu3_node::config::{DialPlan, DialTarget, NetworkConfig, Peer};
+use tokio::net::TcpStream;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tracing::{debug, warn};
+
+use super::{
+    Authenticated, BACKOFF_INITIAL, BACKOFF_MAX, CONNECT_TIMEOUT, Command, ConnEnds, ConnSide,
+    ConnTrace, LinkLimits, STABLE_LINK, Transport, run_link, wait_shutdown,
+};
+
+/// How often a dial loop whose peer is already linked (it dialled us) checks again.
+const LINKED_RECHECK: Duration = BACKOFF_MAX;
+
+/// What `me` dials in `net` with the `[[peer]]` list `peers`: `NetworkConfig::dial_plan`'s targets, in `peers`
+/// order; none if `me` is not a member.
+pub fn dial_targets_in(me: ServerId, net: &NetworkConfig, peers: &[Peer]) -> Vec<DialTarget> {
+    if net.member_by_id(me).is_none() {
+        return Vec::new();
+    }
+    net.dial_plan(me, peers).targets
+}
+
+/// Redial delays: 200 ms, doubling, capped at 2,000 ms; reset once a link proved stable.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    next: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff {
+            next: BACKOFF_INITIAL,
+        }
+    }
+}
+
+impl Backoff {
+    pub fn next_delay(&mut self) -> Duration {
+        let d = self.next;
+        self.next = (d * 2).min(BACKOFF_MAX);
+        d
+    }
+
+    pub fn reset(&mut self) {
+        self.next = BACKOFF_INITIAL;
+    }
+
+    /// A link that was up for `up_for` ended. Only a link that stayed up longer than
+    /// [`STABLE_LINK`] resets the backoff, so a peer that accepts and immediately drops us is
+    /// redialled with growing delays.
+    pub fn link_ended(&mut self, up_for: Duration) {
+        if up_for > STABLE_LINK {
+            self.reset();
+        }
+    }
+}
+
+/// The network and `[[peer]]` list the dial loops follow.
+struct DialInputs {
+    net: watch::Receiver<NetworkConfig>,
+    peers: watch::Receiver<Vec<Peer>>,
+}
+
+impl DialInputs {
+    /// The current dial plan of `me` (targets and warnings; none if `me` is not a member), marking both inputs
+    /// seen.
+    fn plan(&mut self, me: ServerId) -> DialPlan {
+        let net = self.net.borrow_and_update().clone();
+        if net.member_by_id(me).is_none() {
+            return DialPlan::default();
+        }
+        net.dial_plan(me, &self.peers.borrow_and_update())
+    }
+
+    /// Whether `me` still dials `target` (same member entry, same address).
+    fn still_dialled(&mut self, me: ServerId, target: &DialTarget) -> bool {
+        let net = self.net.borrow_and_update().clone();
+        dial_targets_in(me, &net, &self.peers.borrow_and_update())
+            .iter()
+            .any(|t| t == target)
+    }
+
+    /// Resolves once either input changed; `false` once a sender is gone.
+    async fn changed(&mut self) -> bool {
+        tokio::select! {
+            r = self.net.changed() => r.is_ok(),
+            r = self.peers.changed() => r.is_ok(),
+        }
+    }
+}
+
+/// Whether the actor has a link to `peer` up; `false` if it is gone.
+async fn linked(cmd: &mpsc::Sender<Command>, peer: ServerId) -> bool {
+    let (reply, rx) = oneshot::channel();
+    if cmd.send(Command::Linked { peer, reply }).await.is_err() {
+        return false;
+    }
+    rx.await.unwrap_or(false)
+}
+
+/// Dials `target` and authenticates the connection, within [`CONNECT_TIMEOUT`] in total, tracing
+/// each step. `None` if any step failed (logged). The address is resolved here, at every dial.
+async fn dial(
+    transport: &dyn Transport,
+    target: &DialTarget,
+    trace: &ConnTrace,
+) -> Option<(Authenticated, ConnEnds)> {
+    let peer = &target.member;
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut ends = ConnEnds {
+        side: ConnSide::Dial,
+        local: None,
+        remote: target.address.clone(),
+    };
+    let name = Some(peer.name.as_str());
+    let since = Instant::now();
+    let connected =
+        tokio::time::timeout_at(deadline, TcpStream::connect(target.address.as_str())).await;
+    let tcp = match connected {
+        Ok(Ok(tcp)) => tcp,
+        Ok(Err(e)) => {
+            debug!(peer = %peer.name, error = %e, "dial failed");
+            let error = e.to_string();
+            trace.handshake_failed(name, &ends, "connect", &error, since.elapsed());
+            return None;
+        }
+        Err(_) => {
+            debug!(peer = %peer.name, "dial timed out");
+            trace.handshake_failed(name, &ends, "connect", "timed out", since.elapsed());
+            return None;
+        }
+    };
+    ends.local = tcp.local_addr().ok();
+    if let Ok(remote) = tcp.peer_addr() {
+        ends.remote = remote.to_string();
+    }
+    trace.connect(name, &ends, Some(&target.address));
+    let since = Instant::now();
+    let conn = match tokio::time::timeout_at(deadline, transport.connect(peer, tcp)).await {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(e)) => {
+            debug!(peer = %peer.name, error = %e, "dial failed");
+            let error = e.to_string();
+            trace.handshake_failed(name, &ends, "handshake", &error, since.elapsed());
+            return None;
+        }
+        Err(_) => {
+            debug!(peer = %peer.name, "dial timed out");
+            trace.handshake_failed(name, &ends, "handshake", "timed out", since.elapsed());
+            return None;
+        }
+    };
+    trace.handshake(&conn.peer, &ends, conn.tls.as_ref(), since.elapsed());
+    if conn.peer != peer.name {
+        warn!(expected = %peer.name, got = %conn.peer, "dialled peer identified as another member");
+        let error = format!("dialled {} but the peer is {}", peer.name, conn.peer);
+        trace.handshake_failed(name, &ends, "identify", &error, since.elapsed());
+        return None;
+    }
+    Some((conn, ends))
+}
+
+/// The next probe dial request for `peer`; never once the actor is gone.
+async fn next_probe(probes: &mut broadcast::Receiver<ServerId>, peer: ServerId) {
+    loop {
+        match probes.recv().await {
+            Ok(p) if p == peer => return,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => std::future::pending::<()>().await,
+        }
+    }
+}
+
+/// What a dial loop needs to run a probe dial of its peer.
+struct Prober {
+    transport: Arc<dyn Transport>,
+    target: DialTarget,
+    cmd: mpsc::Sender<Command>,
+    limits: LinkLimits,
+    trace: ConnTrace,
+    shutdown: watch::Receiver<bool>,
+    /// The probe in flight (dialling, or running the link it made).
+    running: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Prober {
+    /// Dials the peer once more, alongside the link that is up, unless a probe is still in flight: if it links, the
+    /// node closes the silent link. The probe's link runs in its own task until it ends.
+    fn probe(&mut self) {
+        if self.running.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let (transport, target, cmd, limits, trace, shutdown) = (
+            self.transport.clone(),
+            self.target.clone(),
+            self.cmd.clone(),
+            self.limits,
+            self.trace.clone(),
+            self.shutdown.clone(),
+        );
+        debug!(peer = %target.member.name, "probe dial");
+        self.running = Some(tokio::spawn(async move {
+            if let Some((conn, ends)) = dial(&*transport, &target, &trace).await {
+                run_link(cmd, conn, target.member.id, ends, limits, shutdown).await;
+            }
+        }));
+    }
+}
+
+/// Waits `delay`; `false` on shutdown or once `target` is no longer a dial target (re-checked at every change of
+/// the network or the peers, so a removed peer is not waited for).
+async fn wait_or_stop(
+    delay: Duration,
+    me: ServerId,
+    target: &DialTarget,
+    inputs: &mut DialInputs,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            () = &mut sleep => return true,
+            () = wait_shutdown(shutdown) => return false,
+            alive = inputs.changed() => {
+                if !alive || !inputs.still_dialled(me, target) {
+                    debug!(peer = %target.member.name, "no longer a dial target");
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// Keeps one link to `target` up, redialling with backoff, while it stays one of `me`'s dial
+/// targets. Returns on shutdown, or before a (re)dial once `target` is no longer a target; a link
+/// that is up is left alone (it stays until it drops; the node closes links to removed members).
+/// A peer that is already linked (it dialled us) is not dialled again: the loop checks every
+/// [`LINKED_RECHECK`]. `adopted` signals the end of a link to the peer this runtime adopted (hot
+/// reload): the loop dials only once it ended. While a link to the peer is up, a probe dial request
+/// for it (`probes`) opens a second connection ([`Prober::probe`]).
+#[allow(clippy::too_many_arguments)]
+async fn dial_loop(
+    transport: Arc<dyn Transport>,
+    me: ServerId,
+    target: DialTarget,
+    mut inputs: DialInputs,
+    cmd: mpsc::Sender<Command>,
+    limits: LinkLimits,
+    trace: ConnTrace,
+    mut shutdown: watch::Receiver<bool>,
+    mut adopted: Option<oneshot::Receiver<()>>,
+    mut probes: broadcast::Receiver<ServerId>,
+) {
+    let mut backoff = Backoff::default();
+    let peer = target.member.id;
+    let mut prober = Prober {
+        transport: transport.clone(),
+        target: target.clone(),
+        cmd: cmd.clone(),
+        limits,
+        trace: trace.clone(),
+        shutdown: shutdown.clone(),
+        running: None,
+    };
+    loop {
+        if let Some(mut ended) = adopted.take() {
+            loop {
+                tokio::select! {
+                    _ = &mut ended => break,
+                    () = wait_shutdown(&mut shutdown) => return,
+                    () = next_probe(&mut probes, peer) => prober.probe(),
+                }
+            }
+            backoff.reset();
+        }
+        if !inputs.still_dialled(me, &target) {
+            debug!(peer = %target.member.name, "no longer a dial target");
+            return;
+        }
+        if linked(&cmd, peer).await {
+            let wait = wait_or_stop(LINKED_RECHECK, me, &target, &mut inputs, &mut shutdown);
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    go_on = &mut wait => {
+                        if !go_on {
+                            return;
+                        }
+                        break;
+                    }
+                    () = next_probe(&mut probes, peer) => prober.probe(),
+                }
+            }
+            continue;
+        }
+        let attempt = tokio::select! {
+            r = dial(&*transport, &target, &trace) => r,
+            () = wait_shutdown(&mut shutdown) => return,
+        };
+        if let Some((conn, ends)) = attempt {
+            let up = Instant::now();
+            let run = run_link(cmd.clone(), conn, peer, ends, limits, shutdown.clone());
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    () = &mut run => break,
+                    () = next_probe(&mut probes, peer) => prober.probe(),
+                }
+            }
+            backoff.link_ended(up.elapsed());
+        }
+        let delay = backoff.next_delay();
+        if !wait_or_stop(delay, me, &target, &mut inputs, &mut shutdown).await {
+            return;
+        }
+    }
+}
+
+/// Runs one [`dial_loop`] per dial target of `me` in the current network and `[[peer]]` list, starting loops for
+/// targets that appear when either changes, and logging each new set of reasons a peer is not dialled. A loop ends
+/// by itself when its peer stops being a target; a target whose loop ended (e.g. its address changed) gets a new
+/// loop. `adopted`: the end signals of adopted links, per peer (see [`dial_loop`]).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn dial_supervisor(
+    transport: Arc<dyn Transport>,
+    me: ServerId,
+    net: watch::Receiver<NetworkConfig>,
+    peers: watch::Receiver<Vec<Peer>>,
+    cmd: mpsc::Sender<Command>,
+    limits: LinkLimits,
+    trace: ConnTrace,
+    mut shutdown: watch::Receiver<bool>,
+    mut adopted: BTreeMap<ServerId, oneshot::Receiver<()>>,
+    probes: broadcast::Sender<ServerId>,
+) {
+    let mut inputs = DialInputs { net, peers };
+    // Name of the member each running loop dials.
+    let mut running: BTreeMap<tokio::task::Id, String> = BTreeMap::new();
+    let mut loops = JoinSet::new();
+    let mut warned: Vec<String> = Vec::new();
+    loop {
+        let plan = inputs.plan(me);
+        if plan.warnings != warned {
+            for w in &plan.warnings {
+                warn!("[[peer]]: {w}");
+            }
+            warned = plan.warnings;
+        }
+        for target in plan.targets {
+            if running.values().any(|name| *name == target.member.name) {
+                continue;
+            }
+            let name = target.member.name.clone();
+            let peer_id = target.member.id;
+            let handle = loops.spawn(dial_loop(
+                transport.clone(),
+                me,
+                target,
+                DialInputs {
+                    net: inputs.net.clone(),
+                    peers: inputs.peers.clone(),
+                },
+                cmd.clone(),
+                limits,
+                trace.clone(),
+                shutdown.clone(),
+                adopted.remove(&peer_id),
+                probes.subscribe(),
+            ));
+            running.insert(handle.id(), name);
+        }
+        tokio::select! {
+            () = wait_shutdown(&mut shutdown) => break,
+            alive = inputs.changed() => {
+                if !alive {
+                    break;
+                }
+            }
+            Some(done) = loops.join_next_with_id(), if !loops.is_empty() => {
+                let id = match &done {
+                    Ok((id, ())) => *id,
+                    Err(e) => e.id(),
+                };
+                running.remove(&id);
+            }
+        }
+    }
+    while loops.join_next().await.is_some() {}
+}

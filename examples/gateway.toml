@@ -1,0 +1,154 @@
+# gateway.toml of the P10 gateway (gw1.example.net of examples/network.toml), run by
+# `ircu3-gateway --config gateway.toml`.
+#
+# The gateway member hosts the P10 border: the link that shows the mesh to an ircu2 network or to GNUWorld as one
+# P10 server ([p10] of the network config). It is a full mesh member that takes no IRC clients. The file has the
+# format of node.toml and is read by the same parser, which refuses every client-facing key (client listeners, client
+# limits, SASL, operators, [flood], [lookup], ...) with an error naming it. See node-hub.toml for the shared keys.
+#
+# Quoted values in angle brackets are placeholders: replace them before starting the gateway.
+#
+# SIGHUP reloads the MOTD, [admin], [his], [[peer]] and [[p10_link]]; other changes take a restart or an upgrade
+# (`ircu3-gateway upgrade --config gateway.toml`).
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Identity and network
+# ---------------------------------------------------------------------------------------------------------------------
+
+server_name = "gw1.example.net"        # a member of role "gateway" in the network config. Required.
+server_id = 400                        # its member id. Required.
+network_config = "network.toml"        # or network_cache and [[seed]], as in node-leaf.toml
+# network_cache = "/var/lib/ircu3/network-cache.json"
+network_admin_key = "<admin public key from ircd network keygen: 64 hex digits>"
+cert = "/etc/ircu3/certs/gw1.example.net.crt"   # mesh certificate; also presented on TLS P10 links
+key = "/etc/ircu3/certs/gw1.example.net.key"    # mode 0600 or stricter
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Listeners
+# ---------------------------------------------------------------------------------------------------------------------
+
+mesh_listen = "0.0.0.0:7000"           # Required. The gateway dials its hubs; nobody dials it.
+admin_listen = "127.0.0.1:8080"        # the admin API, as in node-hub.toml. Default: none
+# admin_token = "<random token: 16 to 256 printable characters, no spaces>"
+# network_chain_token = "<another random token>"
+# Where P10 servers connect to (for [[p10_link]] accept_from); its own ip:port. Default: none (links are only dialled).
+p10_listen = "0.0.0.0:4400"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What P10 users see of the gateway
+# ---------------------------------------------------------------------------------------------------------------------
+
+motd = "/etc/ircu3/motd.txt"           # answered to P10 users' MOTD. Default: none
+# client_server_name = "gw1.example.net"   # only the member's own client-visible name is accepted
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Mesh tuning and the hub lease
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# The gateway holds its P10 link only while a hub confirms it (the hub lease, hydra_lease_ms). Cut off from every hub
+# it closes the link (No hub reachable) before the rest of the mesh drops the P10 side. Keep the timing keys equal to
+# the other servers'; see node-hub.toml for each.
+
+# p10_lease_stable_secs = 15         # after a lapse, the lease must hold this long before the link opens again (also
+#                                    # at start), in seconds; 0: at once
+# heartbeat_interval_ms = 500
+# reachability_timeout_ms = 2000
+# partition_settle_ms = 2000
+# hydra_lease_ms = 3000
+# ping_freq_secs = 90                # mesh links: IRCu server Class pingfreq; >= 10 seconds
+# ack_timeout_ms = 2000
+# gap_retry_ms = 1000
+# snapshot_timeout_ms = 2000
+# join_grace_ms = 2000
+# replay_buffer_max_events = 100000
+# max_snapshot_bytes = 268435456
+# msg_hold_max_bytes = 268435456
+# max_rules_version = 1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Hubs it dials (a gateway links to hubs only)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[peer]]
+name = "hub1.example.net"
+address = "hub1.example.net:7000"
+
+[[peer]]
+name = "hub2.example.net"
+address = "hub2.example.net:7000"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# P10 links (IRCu: Connect blocks for the P10 side)
+# ---------------------------------------------------------------------------------------------------------------------
+#
+# At most one P10 link is up at a time: the gateway dials the autoconnect entries in file order while none is up, and
+# drops further connections while one is. The peer's SERVER line must name the entry, carry its password, and be one
+# of the network config's [p10] uplinks. Only the gateway named by [p10] gateway uses these; a standby gateway loads
+# them and waits.
+#
+#   name               the peer's server name, as its SERVER line gives it; not a member's name. Required.
+#   address            host:port to dial, resolved at every dial. Omit to only accept the link.
+#   accept_from        addresses or addr/bits an inbound connection for this link may come from (needs p10_listen).
+#                      Default: [] (never accepted). An entry needs address, accept_from or both.
+#   password_file      the link password (PASS both ways): the first line of this owner-only file (chmod 600), 1 to 20
+#                      bytes (ircu2 PASSWDLEN). A relative path is read from this file's directory. Required.
+#   tls                TLS with the peer's certificate pinned both ways. Default true.
+#   cert_sha256        with tls: SHA-256 of the peer's certificate (DER), 64 hex digits, as ircu2's tls fingerprint.
+#   key_sha256         with tls: SHA-256 of the peer's public key (SubjectPublicKeyInfo, DER), 64 hex digits; a
+#                      renewal that keeps the key keeps it. `ircd pin <cert.pem>` prints both. Each is one string or a
+#                      list of up to 4; the peer is accepted when it matches any of either kind. At least one is
+#                      required with tls.
+#   allow_plaintext    must be true to run with tls = false (the password and all traffic in the clear). Default false.
+#   ping_freq_secs     ircu2 Class pingfreq: idle this long, the gateway pings; twice it silent closes the link (Ping
+#                      timeout). Seconds, >= 1. Default 90.
+#   autoconnect        dial address whenever no P10 link is up (ircu2 autoconnect). Default: true with an address.
+#   connect_freq_secs  ircu2 Class connectfreq: the longest wait between dials (the backoff doubles from 1 s up to it).
+#                      Seconds, >= 1. Default 300.
+#   sendq              ircu2 Class sendq: bytes queued for the peer before "Max SendQ exceeded" closes the link; >= 1.
+#                      Default 20971520 (20 MiB).
+
+# GNUWorld (services.example.net) connects to the gateway.
+[[p10_link]]
+name = "services.example.net"
+accept_from = ["192.0.2.51", "2001:db8::51"]
+password_file = "p10-services.pass"
+cert_sha256 = "<SHA-256 of the services server's certificate: 64 hex digits>"
+autoconnect = false
+# tls = true
+# allow_plaintext = false
+# ping_freq_secs = 90
+# connect_freq_secs = 300
+# sendq = 20971520
+
+# Linking into an ircu2 network instead: the gateway dials the ircu2 hub (list it in [p10] uplinks).
+# [[p10_link]]
+# name = "hub.ircu2.example.net"
+# address = "hub.ircu2.example.net:4400"
+# password_file = "p10-hub.pass"
+# key_sha256 = "<SHA-256 of the ircu2 hub's public key: 64 hex digits>"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What ADMIN shows to P10 users, and head-in-sand (as in node-hub.toml)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[admin]
+location1 = "ExampleNet P10 gateway"
+# location2 = ""
+contact = "admin@example.net"
+
+[his]
+servername = "*.example.net"
+serverinfo = "The ExampleNet Underworld"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Hot reload: the P10 link crosses an upgrade without a SQUIT (a TLS link only on kTLS)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [upgrade]
+# enabled = true                     # default: true on Linux, false elsewhere; off, an upgrade with a TLS P10 link
+#                                    # rolls back
+# allow_old_kernel = false
+# binary = "/usr/local/bin/ircu3-gateway"
+# allow_rules_downgrade = false
+# drain_ms = 1000
+# max_freeze_ms = 500

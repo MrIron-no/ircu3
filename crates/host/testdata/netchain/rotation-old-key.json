@@ -1,0 +1,452 @@
+{
+  "chain": [
+    {
+      "Signed": {
+        "parent": null,
+        "quorum": null,
+        "signed": {
+          "config": {
+            "admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+            "features": {
+              "ban_exceptions": false,
+              "bot_mode": false,
+              "monitor": false,
+              "opmode": false,
+              "setname": false,
+              "standard_replies": false,
+              "sts": false
+            },
+            "limits": {
+              "nicklen": 12
+            },
+            "links": [
+              {
+                "a": "hub1",
+                "b": "hub2"
+              }
+            ],
+            "members": [
+              {
+                "address": "hub1:7000",
+                "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                "client_address": null,
+                "id": 1,
+                "name": "hub1",
+                "role": "hub",
+                "votes": 1
+              },
+              {
+                "address": "hub2:7000",
+                "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "client_address": null,
+                "id": 2,
+                "name": "hub2",
+                "role": "hub",
+                "votes": 1
+              }
+            ],
+            "name": "testnet",
+            "nick_jupes": [],
+            "oper_classes": [
+              {
+                "name": "admin",
+                "privs": 16632340209,
+                "scope": "network"
+              },
+              {
+                "name": "helper",
+                "privs": 17301553,
+                "scope": "network"
+              },
+              {
+                "name": "oper",
+                "privs": 15557287665,
+                "scope": "network"
+              }
+            ],
+            "quorum": {
+              "floor_votes": 1,
+              "suspend_ms": 3600000
+            },
+            "settings": {
+              "hidden_host": "users.undernet.org",
+              "hidden_ip": "127.0.0.1",
+              "host_hiding": true
+            },
+            "version": 1
+          },
+          "signature": [
+            55,
+            115,
+            180,
+            152,
+            82,
+            36,
+            168,
+            32,
+            214,
+            52,
+            165,
+            208,
+            123,
+            56,
+            83,
+            129,
+            103,
+            129,
+            166,
+            177,
+            45,
+            150,
+            218,
+            94,
+            187,
+            184,
+            59,
+            145,
+            204,
+            66,
+            186,
+            156,
+            250,
+            255,
+            119,
+            86,
+            36,
+            9,
+            241,
+            130,
+            213,
+            204,
+            97,
+            139,
+            88,
+            213,
+            247,
+            13,
+            106,
+            11,
+            168,
+            16,
+            78,
+            62,
+            31,
+            56,
+            78,
+            164,
+            90,
+            142,
+            225,
+            103,
+            227,
+            5
+          ],
+          "votes": 2
+        }
+      }
+    },
+    {
+      "Signed": {
+        "parent": "98e71a9e198c3259c7cc168047b7a80dca6b6e4121db85e8e57b147408ad5471",
+        "quorum": null,
+        "signed": {
+          "config": {
+            "admin_key": "66be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+            "features": {
+              "ban_exceptions": false,
+              "bot_mode": false,
+              "monitor": false,
+              "opmode": false,
+              "setname": false,
+              "standard_replies": false,
+              "sts": false
+            },
+            "limits": {
+              "nicklen": 12
+            },
+            "links": [
+              {
+                "a": "hub1",
+                "b": "hub2"
+              }
+            ],
+            "members": [
+              {
+                "address": "hub1:7000",
+                "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                "client_address": null,
+                "id": 1,
+                "name": "hub1",
+                "role": "hub",
+                "votes": 1
+              },
+              {
+                "address": "hub2:7000",
+                "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "client_address": null,
+                "id": 2,
+                "name": "hub2",
+                "role": "hub",
+                "votes": 1
+              }
+            ],
+            "name": "testnet",
+            "nick_jupes": [],
+            "oper_classes": [
+              {
+                "name": "admin",
+                "privs": 16632340209,
+                "scope": "network"
+              },
+              {
+                "name": "helper",
+                "privs": 17301553,
+                "scope": "network"
+              },
+              {
+                "name": "oper",
+                "privs": 15557287665,
+                "scope": "network"
+              }
+            ],
+            "quorum": {
+              "floor_votes": 1,
+              "suspend_ms": 3600000
+            },
+            "settings": {
+              "hidden_host": "users.undernet.org",
+              "hidden_ip": "127.0.0.1",
+              "host_hiding": true
+            },
+            "version": 2
+          },
+          "signature": [
+            50,
+            244,
+            245,
+            101,
+            14,
+            93,
+            110,
+            181,
+            72,
+            169,
+            187,
+            90,
+            35,
+            12,
+            0,
+            141,
+            3,
+            243,
+            191,
+            229,
+            92,
+            138,
+            20,
+            178,
+            209,
+            106,
+            220,
+            90,
+            3,
+            94,
+            254,
+            50,
+            250,
+            18,
+            124,
+            103,
+            165,
+            3,
+            47,
+            152,
+            110,
+            75,
+            148,
+            184,
+            34,
+            124,
+            103,
+            26,
+            137,
+            44,
+            206,
+            251,
+            42,
+            62,
+            10,
+            95,
+            100,
+            226,
+            167,
+            29,
+            38,
+            231,
+            70,
+            8
+          ],
+          "votes": 2
+        }
+      }
+    },
+    {
+      "Signed": {
+        "parent": "649ae1d208114d71e738a6adcd07f62d90bbe4e0976261720aa5906a2c29a738",
+        "quorum": null,
+        "signed": {
+          "config": {
+            "admin_key": "66be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+            "features": {
+              "ban_exceptions": false,
+              "bot_mode": false,
+              "monitor": false,
+              "opmode": false,
+              "setname": false,
+              "standard_replies": false,
+              "sts": false
+            },
+            "limits": {
+              "nicklen": 12
+            },
+            "links": [
+              {
+                "a": "hub1",
+                "b": "hub2"
+              },
+              {
+                "a": "hub1",
+                "b": "leaf1"
+              }
+            ],
+            "members": [
+              {
+                "address": "hub1:7000",
+                "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                "client_address": null,
+                "id": 1,
+                "name": "hub1",
+                "role": "hub",
+                "votes": 1
+              },
+              {
+                "address": "hub2:7000",
+                "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "client_address": null,
+                "id": 2,
+                "name": "hub2",
+                "role": "hub",
+                "votes": 1
+              },
+              {
+                "address": "leaf1:7000",
+                "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "client_address": null,
+                "id": 101,
+                "name": "leaf1",
+                "role": "leaf",
+                "votes": 0
+              }
+            ],
+            "name": "testnet",
+            "nick_jupes": [],
+            "oper_classes": [
+              {
+                "name": "admin",
+                "privs": 16632340209,
+                "scope": "network"
+              },
+              {
+                "name": "helper",
+                "privs": 17301553,
+                "scope": "network"
+              },
+              {
+                "name": "oper",
+                "privs": 15557287665,
+                "scope": "network"
+              }
+            ],
+            "quorum": {
+              "floor_votes": 1,
+              "suspend_ms": 3600000
+            },
+            "settings": {
+              "hidden_host": "users.undernet.org",
+              "hidden_ip": "127.0.0.1",
+              "host_hiding": true
+            },
+            "version": 3
+          },
+          "signature": [
+            188,
+            217,
+            212,
+            188,
+            183,
+            3,
+            38,
+            174,
+            199,
+            183,
+            167,
+            91,
+            196,
+            69,
+            92,
+            181,
+            82,
+            244,
+            140,
+            124,
+            157,
+            169,
+            181,
+            162,
+            130,
+            123,
+            36,
+            58,
+            163,
+            201,
+            42,
+            148,
+            182,
+            139,
+            78,
+            160,
+            25,
+            157,
+            90,
+            126,
+            1,
+            18,
+            143,
+            231,
+            230,
+            64,
+            177,
+            84,
+            66,
+            33,
+            236,
+            32,
+            97,
+            84,
+            82,
+            178,
+            28,
+            30,
+            223,
+            6,
+            55,
+            237,
+            167,
+            9
+          ],
+          "votes": 2
+        }
+      }
+    }
+  ]
+}

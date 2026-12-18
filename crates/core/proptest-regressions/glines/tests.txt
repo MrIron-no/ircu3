@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d2d7dcdcef4edf28feb1034318c0e2aee60d2fda56bb7def585b78408153167b # shrinks to ops = [Set { mask: "*@a.example", expire: 8553600000, lifetime: 0, lastmod: 8640000000, active: false }, Set { mask: "#a\\\\b", expire: 8726400000, lifetime: 0, lastmod: 8640000000, active: true }], users = [User { nick: "n", ident: "u1", host: "a.example", owner: OriginId { server: ServerId(1), incarnation: Incarnation(1) }, generation: Generation(0), realname: "Real Name", account: None, away: None, channels: {}, invisible: false, nick_ts: Stamp { wall_ms: 0, counter: 0, server: ServerId(0), incarnation: Incarnation(0) }, hydra: None, ip: "10.0.0.0", umodes: UserModes { wallops: false, deaf: false, chserv: false, debug: false, block_unauth: false, hidden_host: false, tls: false, hide_idle: false, common_chans: false }, oper: None, silence: [], resume: None, bot: false, account_meta: AccountMeta { id: 0, flags: 0 } }], nows = [0]

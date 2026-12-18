@@ -1,0 +1,964 @@
+//! The P10 lines that take the peer from what it believes ([`Mirror`]) to the mesh projection ([`Target`])
+//! (p10-border.md §4.2).
+//!
+//! [`burst`] is the net burst sent once the link registers (`ircd/s_serv.c:205-279` `server_estab`): G-lines and
+//! jupes, the mesh's servers behind ours (`S`), our users (`N` from their servers, then `A` if away), channels (`B`
+//! lines, then `T`), `EB`. [`diff`] is the steady state: it
+//! compares the two views and sends the difference, naming the actor from [`Hints`] where it has one (a mesh
+//! user's KICK, MODE, TOPIC) and our server otherwise. Every line produced is applied to the mirror before the
+//! next is chosen, so later decisions see the peer's predicted state (for instance that a `CREATE` made someone op,
+//! or that a user-sourced `MODE` would be bounced and must come from the server instead).
+//!
+//! Precondition: call [`diff`] only when no inbound P10 batch is pending in the mesh (the border flushes its
+//! `P10Ops` and the mesh applies them first). Otherwise a P10 user the mesh has not applied yet looks removed by
+//! the mesh and is killed.
+//!
+//! The mesh's servers form a flat tree behind ours (p10-border.md "Presentation to P10"). One that leaves the target
+//! (a member split off for good) goes with one `SQUIT`, which takes its users along on the peer; one that comes
+//! back is introduced as a netjoin: `S` as bursting, its users and channels, then its `EB`.
+//!
+//! Mesh heals stay on the mesh side: a channel whose mesh timestamp is older than the peer's is sent as a `BURST`
+//! with the older timestamp outside the net burst (accepted, `ircd/m_burst.c:203-206`), then modes are corrected
+//! from the server.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ircu3_core::ids::SessionId;
+use ircu3_core::p10::P10State;
+use ircu3_core::rules::casefold_rfc1459;
+
+use crate::NetworkFeatures;
+use crate::base64::{self, ClientNumeric, ServerNumeric};
+use crate::mirror::{MChannel, MGline, MJupe, MMember, MServer, MTopic, MUser, Mirror};
+use crate::numnick::NumnickTable;
+use crate::parse::{
+    Body, BurstMember, BurstModes, ChanMode, ChanModeChange, Gline, GlineAction, Jupe, MAX_OPLEVEL,
+    Message, NickIntro, ServerIntro, Source,
+};
+use crate::project::{ALL_CHANMODES, Target};
+use crate::render::{pack_burst, to_wire};
+use crate::wire::{MAX_BODY_BYTES, WireError, sanitize_text, truncate_bytes};
+
+/// `MAXMODEPARAMS` (`include/channel.h:44`).
+pub const MAX_MODE_PARAMS: usize = 6;
+/// The reason of the `SQUIT` of a mesh server split off from the gateway's side.
+pub const SPLIT_REASON: &str = "Split from the mesh";
+
+/// Actors and reasons for the changes since the last diff, by mesh session (from the mesh events, as
+/// `crates/irc` `diff::Hints::from_events`). Channel keys are casefolded names. Without a hint a change is
+/// shown as the server's, with a generic reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hints {
+    /// Quit reasons.
+    pub quits: BTreeMap<SessionId, String>,
+    /// Kills by victim.
+    pub kills: BTreeMap<SessionId, KillHint>,
+    /// Part reasons by (channel, session).
+    pub parts: BTreeMap<(String, SessionId), String>,
+    /// Kicks by (channel, target): the kicker and the reason.
+    pub kicks: BTreeMap<(String, SessionId), (Option<SessionId>, String)>,
+    /// The last mode changer of a channel.
+    pub mode_actors: BTreeMap<String, SessionId>,
+    /// The last topic setter of a channel.
+    pub topic_actors: BTreeMap<String, SessionId>,
+}
+
+/// Who a mesh kill comes from on the peer (ircu2 `do_kill`'s `sptr`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Killer {
+    /// A mesh user: an operator, or a service's pseudo-user. From its numnick.
+    User(SessionId),
+    /// One of the servers shown behind ours: a service member's server-sourced act. From its numeric.
+    Server(ServerNumeric),
+}
+
+/// A kill by the mesh as the peer is to see it: `<killer> D <victim> :<path> (<reason>)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KillHint {
+    /// `None`: our server.
+    pub by: Option<Killer>,
+    /// The kill path as our server relays the killer's kill (ircu2 `ms_kill`, `m_kill.c` 134: `<inpath>!<path>`),
+    /// without the reason: `<server>!<host>!<nick>` for a user, `<server>!<server>` for a server. `None`, or a
+    /// killer the peer does not know: the kill is our server's, its path our server's name.
+    pub path: Option<String>,
+    /// The reason, without the parentheses.
+    pub reason: String,
+}
+
+/// The sessions of the P10 domain's users, for hints about them. The replicated `State::p10` ([`P10State`])
+/// answers it (as does [`crate::translate::Translator`], whose map runs ahead by the batch not yet applied).
+pub trait ForeignSessions {
+    fn session_of(&self, n: ClientNumeric) -> Option<SessionId>;
+}
+
+impl ForeignSessions for P10State {
+    fn session_of(&self, n: ClientNumeric) -> Option<SessionId> {
+        let (server, client) = n.core();
+        self.session(server, client)
+    }
+}
+
+/// The first lookup, then the second: the replicated state, then a table that still knows the users the mesh
+/// removed since the last diff (the border's [`crate::translate::Translator`]), so that their removal finds its hint.
+impl<A: ForeignSessions, B: ForeignSessions> ForeignSessions for (&A, &B) {
+    fn session_of(&self, n: ClientNumeric) -> Option<SessionId> {
+        self.0.session_of(n).or_else(|| self.1.session_of(n))
+    }
+}
+
+/// Context of one diff.
+struct Out<'a> {
+    mirror: &'a mut Mirror,
+    lines: Vec<Message>,
+    now: u64,
+    features: NetworkFeatures,
+}
+
+impl Out<'_> {
+    /// Fits the message's free text into a line, applies it to the mirror and queues it. A message that still
+    /// cannot be rendered is dropped.
+    fn emit(&mut self, mut m: Message) {
+        if fit(&mut m).is_err() {
+            return;
+        }
+        self.mirror.apply(&m, self.now);
+        self.lines.push(m);
+    }
+
+    fn server(&self) -> Source {
+        Source::Server(self.mirror.our)
+    }
+}
+
+/// The free text of a message, if it has one that may be cut.
+fn text_mut(b: &mut Body) -> Option<&mut String> {
+    match b {
+        Body::Quit { reason } | Body::Kick { reason, .. } => Some(reason),
+        Body::Kill { reason, .. } => reason.as_mut(),
+        Body::Topic { text, .. } => Some(text),
+        Body::Away { message } => message.as_mut(),
+        Body::Part { reason, .. } => reason.as_mut(),
+        Body::Nick(n) => Some(&mut n.realname),
+        Body::Gline(g) => g.reason.as_mut(),
+        Body::Jupe(j) => Some(&mut j.reason),
+        _ => None,
+    }
+}
+
+/// Sanitizes the free text and cuts it until the line fits in 510 bytes.
+fn fit(m: &mut Message) -> Result<(), WireError> {
+    if let Some(t) = text_mut(&mut m.body) {
+        *t = sanitize_text(t);
+    }
+    match to_wire(m) {
+        Err(WireError::TooLong) => {
+            let len = to_wire_len(m);
+            if let Some(t) = text_mut(&mut m.body) {
+                let over = len.saturating_sub(MAX_BODY_BYTES);
+                let keep = t.len().saturating_sub(over);
+                *t = truncate_bytes(t, keep).to_string();
+            }
+            to_wire(m).map(|_| ())
+        }
+        r => r.map(|_| ()),
+    }
+}
+
+/// The length the message would have without the 510-byte check.
+fn to_wire_len(m: &Message) -> usize {
+    crate::render::render(m)
+        .map(|l| {
+            let mut n = l.prefix.as_ref().map_or(0, |p| p.len() + 1) + l.command.len();
+            for p in &l.params {
+                n += 2 + p.len();
+            }
+            n
+        })
+        .unwrap_or(usize::MAX)
+}
+
+/// The net burst (`server_estab`, `ircd/s_serv.c:205-279`): G-lines, jupes, our users, channels with our members
+/// (each followed by its topic), `EB`. Applies everything to `mirror`. `now` is in seconds.
+pub fn burst(mirror: &mut Mirror, target: &Target, now: u64) -> Vec<Message> {
+    burst_with(mirror, target, now, NetworkFeatures::default())
+}
+
+/// [`burst`] with the gated extensions `features` turns on.
+pub fn burst_with(
+    mirror: &mut Mirror,
+    target: &Target,
+    now: u64,
+    features: NetworkFeatures,
+) -> Vec<Message> {
+    let mut out = Out {
+        mirror,
+        lines: Vec::new(),
+        now,
+        features,
+    };
+    for g in target.glines.values() {
+        out.emit(gline_msg(out.server(), g, now));
+    }
+    for j in target.jupes.values() {
+        out.emit(jupe_msg(out.server(), j, now));
+    }
+    for (n, s) in &target.servers {
+        out.emit(server_msg(out.server(), *n, s, false, now));
+    }
+    for (n, u) in &target.users {
+        out.emit(nick_msg(*n, u, out.features));
+        if let Some(away) = &u.away {
+            out.emit(Message::new(
+                Source::User(*n),
+                Body::Away {
+                    message: Some(away.clone()),
+                },
+            ));
+        }
+    }
+    for c in target.channels.values() {
+        let ours: Vec<BurstMember> = c
+            .members
+            .iter()
+            .filter(|(n, _)| out.mirror.is_ours(**n))
+            .map(|(n, m)| burst_member(*n, m))
+            .collect();
+        if ours.is_empty() {
+            continue;
+        }
+        for m in pack_burst(
+            out.mirror.our,
+            &c.name,
+            c.ts,
+            &burst_modes(c),
+            &ours,
+            &c.bans,
+        ) {
+            out.emit(m);
+        }
+        if let Some(t) = &c.topic {
+            // "%H %Tu %Tu %s :%s" (ircd/channel.c:1216-1219).
+            out.emit(topic_msg(out.server(), c, t));
+        }
+    }
+    out.emit(Message::new(out.server(), Body::EndOfBurst));
+    out.lines
+}
+
+/// The steady-state difference between `mirror` and `target`; see the module doc. `numnicks` holds the sessions of
+/// our users the peer knows (the table of the previous target: [`NumnickTable::of_target`]), which names the users
+/// that left. `now` is in seconds.
+pub fn diff(
+    mirror: &mut Mirror,
+    target: &Target,
+    hints: &Hints,
+    numnicks: &NumnickTable,
+    foreign: &impl ForeignSessions,
+    now: u64,
+) -> Vec<Message> {
+    diff_with(
+        mirror,
+        target,
+        hints,
+        numnicks,
+        foreign,
+        now,
+        NetworkFeatures::default(),
+    )
+}
+
+/// [`diff`] with the gated extensions `features` turns on.
+pub fn diff_with(
+    mirror: &mut Mirror,
+    target: &Target,
+    hints: &Hints,
+    numnicks: &NumnickTable,
+    foreign: &impl ForeignSessions,
+    now: u64,
+    features: NetworkFeatures,
+) -> Vec<Message> {
+    let mut out = Out {
+        mirror,
+        lines: Vec::new(),
+        now,
+        features,
+    };
+    let session_of = |n: ClientNumeric| -> Option<SessionId> {
+        numnicks.session(n).or_else(|| foreign.session_of(n))
+    };
+    diff_policy(&mut out, target);
+    // Our servers: those split off go with their users; those back are introduced (their `EB` comes last).
+    let split: Vec<(ServerNumeric, MServer)> = out
+        .mirror
+        .ours
+        .iter()
+        .filter(|(n, s)| {
+            target
+                .servers
+                .get(n)
+                .is_none_or(|t| !t.name.eq_ignore_ascii_case(&s.name))
+        })
+        .map(|(n, s)| (*n, s.clone()))
+        .collect();
+    for (_, s) in split {
+        out.emit(Message::new(
+            out.server(),
+            Body::Squit {
+                server: s.name,
+                link_ts: s.link_ts,
+                reason: SPLIT_REASON.into(),
+            },
+        ));
+    }
+    let joining: Vec<ServerNumeric> = target
+        .servers
+        .keys()
+        .filter(|n| !out.mirror.ours.contains_key(n))
+        .copied()
+        .collect();
+    for n in &joining {
+        out.emit(server_msg(out.server(), *n, &target.servers[n], true, now));
+    }
+    // Users gone from the mesh, and our numnicks the mesh gave another session meanwhile (the old one leaves first).
+    let named: BTreeSet<ClientNumeric> = target.sessions.values().copied().collect();
+    let target_session: BTreeMap<ClientNumeric, SessionId> =
+        target.sessions.iter().map(|(s, n)| (*n, *s)).collect();
+    let gone: Vec<ClientNumeric> = out
+        .mirror
+        .users
+        .keys()
+        .filter(|n| {
+            if out.mirror.is_ours(**n) {
+                !target.users.contains_key(n)
+                    || numnicks
+                        .session(**n)
+                        .is_some_and(|s| target_session.get(n) != Some(&s))
+            } else {
+                !named.contains(n)
+            }
+        })
+        .copied()
+        .collect();
+    for n in gone {
+        let session = session_of(n);
+        let kill = session.and_then(|s| hints.kills.get(&s));
+        if out.mirror.is_ours(n) && kill.is_none() {
+            let reason = session
+                .and_then(|s| hints.quits.get(&s).cloned())
+                .unwrap_or_else(|| "Signed off".into());
+            out.emit(Message::new(Source::User(n), Body::Quit { reason }));
+        } else {
+            let removed = KillHint {
+                by: None,
+                path: None,
+                reason: "Removed by the mesh".into(),
+            };
+            out.emit(kill_msg(out.mirror, target, kill.unwrap_or(&removed), n));
+        }
+    }
+    diff_nick_changes(&mut out, target);
+    // New users.
+    for (n, u) in &target.users {
+        if !out.mirror.users.contains_key(n) {
+            out.emit(nick_msg(*n, u, out.features));
+            if let Some(away) = &u.away {
+                out.emit(Message::new(
+                    Source::User(*n),
+                    Body::Away {
+                        message: Some(away.clone()),
+                    },
+                ));
+            }
+        }
+    }
+    diff_user_attributes(&mut out, target);
+    let keys: BTreeSet<String> = target
+        .channels
+        .keys()
+        .chain(out.mirror.channels.keys())
+        .cloned()
+        .collect();
+    for key in keys {
+        diff_channel(&mut out, target, hints, &session_of, &key);
+    }
+    for n in joining {
+        out.emit(Message::new(Source::Server(n), Body::EndOfBurst));
+    }
+    out.lines
+}
+
+/// G-lines and jupes the mesh has newer than the peer.
+fn diff_policy(out: &mut Out, target: &Target) {
+    for (key, g) in &target.glines {
+        if out
+            .mirror
+            .glines
+            .get(key)
+            .is_none_or(|m| m.lastmod < g.lastmod)
+        {
+            out.emit(gline_msg(out.server(), g, out.now));
+        }
+    }
+    for (key, j) in &target.jupes {
+        if out
+            .mirror
+            .jupes
+            .get(key)
+            .is_none_or(|m| m.lastmod < j.lastmod)
+        {
+            out.emit(jupe_msg(out.server(), j, out.now));
+        }
+    }
+}
+
+/// Nick changes of our users, in an order that never collides with another of our users; a change that can only
+/// happen in a cycle (two users swapping nicks) becomes a quit and a new introduction.
+fn diff_nick_changes(out: &mut Out, target: &Target) {
+    let mut pending: Vec<ClientNumeric> = target
+        .users
+        .iter()
+        .filter(|(n, u)| out.mirror.users.get(n).is_some_and(|m| m.nick != u.nick))
+        .map(|(n, _)| *n)
+        .collect();
+    loop {
+        let before = pending.len();
+        pending.retain(|n| {
+            let t = &target.users[n];
+            let holder = out.mirror.find_nick(&t.nick);
+            let blocked = holder
+                .is_some_and(|h| h != *n && out.mirror.is_ours(h) && target.users.contains_key(&h));
+            if blocked {
+                return true;
+            }
+            out.emit(Message::new(
+                Source::User(*n),
+                Body::NickChange {
+                    nick: t.nick.clone(),
+                    ts: t.ts,
+                },
+            ));
+            false
+        });
+        if pending.is_empty() {
+            break;
+        }
+        if pending.len() == before {
+            // A cycle: the first one quits (and is introduced again with its new nick), which frees its nick.
+            let n = pending.remove(0);
+            out.emit(Message::new(
+                Source::User(n),
+                Body::Quit {
+                    reason: "Nick change".into(),
+                },
+            ));
+        }
+    }
+}
+
+/// User modes, account and away of our users.
+fn diff_user_attributes(out: &mut Out, target: &Target) {
+    for (n, t) in &target.users {
+        let Some(m) = out.mirror.users.get(n).cloned() else {
+            continue;
+        };
+        // Modes other than r and z (r comes with ACCOUNT; neither is ever removed).
+        let mut add = String::new();
+        let mut del = String::new();
+        for c in crate::parse::UMODE_ORDER
+            .chars()
+            .filter(|c| !matches!(c, 'r' | 'z' | 'O' | 's'))
+        {
+            match (t.umodes.has(c), m.umodes.has(c)) {
+                (true, false) => add.push(c),
+                (false, true) => del.push(c),
+                _ => {}
+            }
+        }
+        if t.umodes.has('z') && !m.umodes.has('z') {
+            add.push('z');
+        }
+        if !add.is_empty() || !del.is_empty() {
+            let mut modes = String::new();
+            if !add.is_empty() {
+                modes.push('+');
+                modes.push_str(&add);
+            }
+            if !del.is_empty() {
+                modes.push('-');
+                modes.push_str(&del);
+            }
+            out.emit(Message::new(
+                Source::User(*n),
+                Body::UserMode {
+                    nick: t.nick.clone(),
+                    modes,
+                },
+            ));
+        }
+        // The first ACCOUNT always; P10 refuses renames, and u2.10.12 any second ACCOUNT (P11.md §7.4), so an update
+        // of an account the peer knows goes only with NETWORK_FEATURES (`ircd/m_account.c` 187-193): new flags, or
+        // an id where the peer has none (a different id is refused there, 146-152).
+        let update = match (&t.account, &m.account) {
+            (Some(_), None) => true,
+            (Some(a), Some(b)) if out.features.network_features && a.name == b.name => {
+                let id = a.id.unwrap_or(0) != 0 && b.id.unwrap_or(0) == 0;
+                let flags = a.flags.is_some() && a.flags != b.flags;
+                let id_ok = b.id.unwrap_or(0) == 0 || a.id.unwrap_or(0) == 0 || a.id == b.id;
+                (id || flags) && id_ok
+            }
+            _ => false,
+        };
+        if let (true, Some(a)) = (update, &t.account) {
+            out.emit(Message::new(
+                out.server(),
+                Body::Account {
+                    target: *n,
+                    account: a.name.clone(),
+                    id: a.id,
+                    flags: a.flags,
+                },
+            ));
+        }
+        if t.away != m.away {
+            out.emit(Message::new(
+                Source::User(*n),
+                Body::Away {
+                    message: t.away.clone(),
+                },
+            ));
+        }
+    }
+}
+
+/// One channel: timestamp, departures, arrivals, modes, topic.
+fn diff_channel(
+    out: &mut Out,
+    target: &Target,
+    hints: &Hints,
+    session_of: &impl Fn(ClientNumeric) -> Option<SessionId>,
+    key: &str,
+) {
+    let tc = target.channels.get(key);
+    // A mesh channel older than the peer's: BURST with the older timestamp.
+    if let (Some(tc), Some(mc)) = (tc, out.mirror.channels.get(key))
+        && tc.ts != 0
+        && tc.ts < mc.ts
+    {
+        let ours: Vec<BurstMember> = tc
+            .members
+            .iter()
+            .filter(|(n, _)| out.mirror.is_ours(**n))
+            .map(|(n, m)| burst_member(*n, m))
+            .collect();
+        let modes = burst_modes(tc);
+        if ours.is_empty() && modes == BurstModes::default() && tc.bans.is_empty() {
+            // The BURST would be a zannel (three parameters), which the peer ignores within four seconds of its own
+            // TS (`ircd/m_burst.c:233-258`). A server MODE carries the older TS too (`ircd/channel.c:3516-3523`);
+            // `-l` changes nothing on a channel without a limit (the mesh's has none, or `l` would be in `modes`).
+            out.emit(Message::new(
+                out.server(),
+                Body::Mode {
+                    channel: tc.name.clone(),
+                    changes: vec![ChanModeChange {
+                        add: false,
+                        mode: ChanMode::Limit(None),
+                    }],
+                    ts: Some(tc.ts),
+                },
+            ));
+        } else {
+            for m in pack_burst(out.mirror.our, &tc.name, tc.ts, &modes, &ours, &tc.bans) {
+                out.emit(m);
+            }
+        }
+    }
+    // Departures.
+    let leaving: Vec<ClientNumeric> = out
+        .mirror
+        .channels
+        .get(key)
+        .map(|mc| {
+            mc.members
+                .keys()
+                .filter(|n| tc.is_none_or(|tc| !tc.members.contains_key(n)))
+                .copied()
+                .collect()
+        })
+        .unwrap_or_default();
+    for n in leaving {
+        let Some(name) = out.mirror.channels.get(key).map(|c| c.name.clone()) else {
+            break;
+        };
+        let session = session_of(n);
+        let kick = session.and_then(|s| hints.kicks.get(&(key.to_string(), s)));
+        let ours = out.mirror.is_ours(n);
+        if ours && kick.is_none() {
+            let reason = session.and_then(|s| hints.parts.get(&(key.to_string(), s)).cloned());
+            out.emit(Message::new(
+                Source::User(n),
+                Body::Part {
+                    channels: vec![name],
+                    reason,
+                },
+            ));
+        } else {
+            let (by, reason) = kick.cloned().unwrap_or((None, String::new()));
+            let kicker = by
+                .and_then(|b| target.sessions.get(&b).copied())
+                .filter(|k| out.mirror.is_ours(*k) && out.mirror.is_op(&name, *k));
+            let source = kicker.map_or(out.server(), Source::User);
+            out.emit(Message::new(
+                source,
+                Body::Kick {
+                    channel: name,
+                    target: n,
+                    reason,
+                },
+            ));
+        }
+    }
+    let Some(tc) = tc else {
+        return;
+    };
+    // Arrivals of our users: CREATE when the peer has no channel and the user is op, JOIN otherwise.
+    for (n, m) in &tc.members {
+        if !out.mirror.is_ours(*n) || !out.mirror.users.contains_key(n) {
+            continue;
+        }
+        let present = out
+            .mirror
+            .channels
+            .get(key)
+            .map(|c| c.members.contains_key(n));
+        match present {
+            Some(true) => {}
+            None if m.op.is_some() => out.emit(Message::new(
+                Source::User(*n),
+                Body::Create {
+                    channels: vec![tc.name.clone()],
+                    ts: tc.ts,
+                },
+            )),
+            _ => out.emit(Message::new(
+                Source::User(*n),
+                Body::Join {
+                    channels: vec![tc.name.clone()],
+                    ts: Some(tc.ts),
+                },
+            )),
+        }
+    }
+    diff_modes(out, tc, hints, target, key);
+    diff_topic(out, tc, hints, target, key);
+}
+
+/// Channel modes, bans and member status.
+fn diff_modes(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key: &str) {
+    let Some(mc) = out.mirror.channels.get(key).cloned() else {
+        return;
+    };
+    let mut del = Vec::new();
+    let mut add = Vec::new();
+    for f in ALL_CHANMODES.chars() {
+        match (tc.modes.flags.contains(&f), mc.modes.flags.contains(&f)) {
+            (true, false) => add.push(ChanMode::Flag(f)),
+            (false, true) => del.push(ChanMode::Flag(f)),
+            _ => {}
+        }
+    }
+    if tc.modes.limit != mc.modes.limit {
+        match tc.modes.limit {
+            Some(l) => add.push(ChanMode::Limit(Some(l))),
+            None => del.push(ChanMode::Limit(None)),
+        }
+    }
+    if tc.modes.key != mc.modes.key {
+        if let Some(k) = &mc.modes.key {
+            del.push(ChanMode::Key(k.clone()));
+        }
+        if let Some(k) = &tc.modes.key {
+            add.push(ChanMode::Key(k.clone()));
+        }
+    }
+    let tbans: BTreeMap<String, &String> =
+        tc.bans.iter().map(|b| (casefold_rfc1459(b), b)).collect();
+    let mbans: BTreeMap<String, &String> =
+        mc.bans.iter().map(|b| (casefold_rfc1459(b), b)).collect();
+    for (f, b) in &mbans {
+        if !tbans.contains_key(f) {
+            del.push(ChanMode::Ban((*b).clone()));
+        }
+    }
+    for (f, b) in &tbans {
+        if !mbans.contains_key(f) {
+            add.push(ChanMode::Ban((*b).clone()));
+        }
+    }
+    for (n, t) in &tc.members {
+        let Some(m) = mc.members.get(n) else {
+            continue;
+        };
+        match (t.op.is_some(), m.op.is_some()) {
+            (true, false) => add.push(ChanMode::Op(*n, None)),
+            (false, true) => del.push(ChanMode::Op(*n, None)),
+            _ => {}
+        }
+        match (t.voice, m.voice) {
+            (true, false) => add.push(ChanMode::Voice(*n)),
+            (false, true) => del.push(ChanMode::Voice(*n)),
+            _ => {}
+        }
+    }
+    let changes: Vec<ChanModeChange> = del
+        .into_iter()
+        .map(|mode| ChanModeChange { add: false, mode })
+        .chain(
+            add.into_iter()
+                .map(|mode| ChanModeChange { add: true, mode }),
+        )
+        .collect();
+    if changes.is_empty() {
+        return;
+    }
+    let actor = hints
+        .mode_actors
+        .get(key)
+        .and_then(|s| target.sessions.get(s))
+        .copied()
+        .filter(|a| out.mirror.is_ours(*a));
+    for chunk in mode_chunks(&mc.name, &changes) {
+        let source = actor
+            .filter(|a| out.mirror.is_op(&mc.name, *a))
+            .map_or(out.server(), Source::User);
+        let ts = out
+            .mirror
+            .channels
+            .get(key)
+            .map(|c| c.ts)
+            .filter(|t| *t != 0);
+        out.emit(Message::new(
+            source,
+            Body::Mode {
+                channel: mc.name.clone(),
+                changes: chunk,
+                ts,
+            },
+        ));
+    }
+}
+
+/// Changes split into lines of at most [`MAX_MODE_PARAMS`] arguments that fit in 510 bytes with a 5-byte prefix
+/// and a timestamp.
+fn mode_chunks(channel: &str, changes: &[ChanModeChange]) -> Vec<Vec<ChanModeChange>> {
+    let overhead = 5 + 3 + channel.len() + 1 + 11;
+    let mut out: Vec<Vec<ChanModeChange>> = Vec::new();
+    let mut cur: Vec<ChanModeChange> = Vec::new();
+    let (mut args, mut len) = (0usize, overhead);
+    for c in changes {
+        let arg = c.mode.arg();
+        let extra = 2 + arg.as_ref().map_or(0, |a| a.len() + 1);
+        let new_args = args + usize::from(arg.is_some());
+        if !cur.is_empty() && (new_args > MAX_MODE_PARAMS || len + extra > MAX_BODY_BYTES) {
+            out.push(std::mem::take(&mut cur));
+            args = 0;
+            len = overhead;
+        }
+        args += usize::from(arg.is_some());
+        len += extra;
+        cur.push(c.clone());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The topic, when the mesh's differs from the peer's.
+fn diff_topic(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key: &str) {
+    let Some(mc) = out.mirror.channels.get(key).cloned() else {
+        return;
+    };
+    let same = match (&tc.topic, &mc.topic) {
+        (Some(a), Some(b)) => a.text == b.text,
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    let source = hints
+        .topic_actors
+        .get(key)
+        .and_then(|s| target.sessions.get(s))
+        .copied()
+        .filter(|a| out.mirror.is_ours(*a) && mc.members.contains_key(a))
+        .map_or(out.server(), Source::User);
+    // The peer ignores a topic older than its own (`ircd/m_topic.c:207-208`); the mesh's is the truth, so it
+    // goes out no older than the peer's.
+    let peer_ts = mc.topic.as_ref().map_or(0, |t| t.ts);
+    let (text, setter, ts) = match &tc.topic {
+        Some(t) => (t.text.clone(), t.setter.clone(), t.ts.max(peer_ts)),
+        None => (
+            String::new(),
+            out.mirror.our_name.clone(),
+            out.now.max(peer_ts),
+        ),
+    };
+    out.emit(Message::new(
+        source,
+        Body::Topic {
+            channel: mc.name.clone(),
+            chan_ts: Some(mc.ts),
+            topic_ts: Some(ts),
+            setter: Some(if setter.is_empty() {
+                out.mirror.our_name.clone()
+            } else {
+                setter
+            }),
+            text,
+        },
+    ));
+}
+
+fn burst_member(n: ClientNumeric, m: &MMember) -> BurstMember {
+    BurstMember {
+        numeric: n,
+        op: m.op.map(|l| l.min(MAX_OPLEVEL)),
+        voice: m.voice,
+    }
+}
+
+fn burst_modes(c: &MChannel) -> BurstModes {
+    BurstModes {
+        // BURST mode order (P11.md §15.1).
+        flags: ALL_CHANMODES
+            .chars()
+            .filter(|f| c.modes.flags.contains(f))
+            .collect(),
+        limit: c.modes.limit,
+        key: c.modes.key.clone(),
+        apass: c.modes.apass.clone(),
+        upass: c.modes.upass.clone(),
+    }
+}
+
+/// One of our servers (`"%s %d 0 %Tu %s%u %s%s +%s%s%s%s :%s"`, `ircd/s_serv.c:241-246`), from ours: `bursting`
+/// (`J`) when it joins after the net burst, as a server linking behind us would.
+fn server_msg(from: Source, n: ServerNumeric, s: &MServer, bursting: bool, now: u64) -> Message {
+    Message::new(
+        from,
+        Body::Server(ServerIntro {
+            name: s.name.clone(),
+            hops: s.hops,
+            start_ts: 0,
+            link_ts: now,
+            bursting,
+            protocol: s.protocol,
+            numeric: n,
+            capacity: base64::capacity_mask(base64::MAX_CLIENTS),
+            flags: s.flags.clone(),
+            description: s.description.clone(),
+        }),
+    )
+}
+
+/// The introduction of our user `n`, from its server.
+fn nick_msg(n: ClientNumeric, u: &MUser, features: NetworkFeatures) -> Message {
+    Message::new(
+        Source::Server(n.server),
+        Body::Nick(NickIntro {
+            nick: u.nick.clone(),
+            hops: 1,
+            ts: u.ts,
+            user: u.user.clone(),
+            host: u.host.clone(),
+            umodes: u.umodes.clone(),
+            account: u.account.clone(),
+            // ircu2 main with NETWORK_FEATURES sends `_` for a TLS user without a certificate (s_user.c:1381-1390);
+            // the mesh does not replicate fingerprints. Without it, `+z` goes alone, as older releases expect.
+            fingerprint: (features.network_features && u.umodes.has('z')).then(|| "_".to_string()),
+            ip: u.ip,
+            numeric: n,
+            realname: u.realname.clone(),
+        }),
+    )
+}
+
+/// "%C :%s!%s %s" (`ircd/m_kill.c:134`): from the killer when the peer knows it (one of our users, or a server shown
+/// behind ours) with the hint's path, else from our server with its name as the path.
+fn kill_msg(mirror: &Mirror, target: &Target, kill: &KillHint, victim: ClientNumeric) -> Message {
+    let source = match kill.by {
+        Some(Killer::User(s)) => target
+            .sessions
+            .get(&s)
+            .copied()
+            .filter(|k| mirror.is_ours(*k) && mirror.users.contains_key(k))
+            .map(Source::User),
+        Some(Killer::Server(n)) => mirror.is_our_server(n).then_some(Source::Server(n)),
+        None => None,
+    };
+    let (source, path) = match (source, &kill.path) {
+        (Some(source), Some(path)) => (source, path.clone()),
+        _ => (Source::Server(mirror.our), mirror.our_name.clone()),
+    };
+    Message::new(
+        source,
+        Body::Kill {
+            target: victim,
+            path,
+            reason: Some(format!("({})", kill.reason)),
+        },
+    )
+}
+
+/// "* %c%s%s%s %Tu %Tu %Tu :%s" (`ircd/gline.c:429-434`): expiry relative to now.
+fn gline_msg(server: Source, g: &MGline, now: u64) -> Message {
+    Message::new(
+        server,
+        Body::Gline(Gline {
+            target: "*".into(),
+            force: false,
+            action: if g.active {
+                GlineAction::Activate
+            } else {
+                GlineAction::Deactivate
+            },
+            mask: g.mask.clone(),
+            expire: Some(g.expire.saturating_sub(now)),
+            lastmod: Some(g.lastmod),
+            lifetime: Some(g.lifetime.unwrap_or(g.expire)),
+            reason: Some(g.reason.clone()),
+        }),
+    )
+}
+
+/// "* %c%s %Tu %Tu :%s" (`ircd/jupe.c:117`).
+fn jupe_msg(server: Source, j: &MJupe, now: u64) -> Message {
+    Message::new(
+        server,
+        Body::Jupe(Jupe {
+            target: "*".into(),
+            active: j.active,
+            server: j.server.clone(),
+            expire: j.expire.saturating_sub(now),
+            lastmod: j.lastmod,
+            reason: j.reason.clone(),
+        }),
+    )
+}
+
+fn topic_msg(server: Source, c: &MChannel, t: &MTopic) -> Message {
+    Message::new(
+        server,
+        Body::Topic {
+            channel: c.name.clone(),
+            chan_ts: Some(c.ts),
+            topic_ts: Some(t.ts),
+            setter: Some(t.setter.clone()),
+            text: t.text.clone(),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests;

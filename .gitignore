@@ -1,0 +1,8 @@
+/target
+/tests-output
+*.swp
+/.claude/
+__pycache__/
+
+# Build-plan state, never published
+specs/

@@ -1,0 +1,221 @@
+{
+  "chain": [
+    {
+      "Signed": {
+        "parent": null,
+        "quorum": null,
+        "signed": {
+          "config": {
+            "admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+            "features": {
+              "ban_exceptions": false,
+              "bot_mode": false,
+              "monitor": true,
+              "opmode": true,
+              "setname": true,
+              "standard_replies": false,
+              "sts": false
+            },
+            "limits": {
+              "nicklen": 15
+            },
+            "links": [
+              {
+                "a": "gw1.example.net",
+                "b": "hub1.example.net"
+              },
+              {
+                "a": "gw7.example.net",
+                "b": "hub7.example.net"
+              },
+              {
+                "a": "hub1.example.net",
+                "b": "hub7.example.net"
+              },
+              {
+                "a": "hub7.example.net",
+                "b": "Leaf.EU.example.net"
+              }
+            ],
+            "members": [
+              {
+                "address": "hub1.example.net:7000",
+                "cert_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "client_address": "irc.example.net:6697",
+                "id": 1,
+                "name": "hub1.example.net",
+                "role": "hub",
+                "votes": 2
+              },
+              {
+                "address": "hub7.example.net:7000",
+                "cert_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "client_address": null,
+                "id": 7,
+                "name": "hub7.example.net",
+                "role": "hub",
+                "votes": 1
+              },
+              {
+                "address": null,
+                "cert_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "client_address": null,
+                "id": 300,
+                "name": "Leaf.EU.example.net",
+                "role": "leaf",
+                "votes": 0
+              },
+              {
+                "address": null,
+                "cert_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "client_address": null,
+                "id": 400,
+                "name": "gw1.example.net",
+                "role": "gateway",
+                "votes": 0
+              },
+              {
+                "address": null,
+                "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                "client_address": null,
+                "id": 401,
+                "name": "gw7.example.net",
+                "role": "gateway",
+                "votes": 0
+              }
+            ],
+            "name": "example.net",
+            "nick_jupes": [
+              "X",
+              "W"
+            ],
+            "oper_classes": [
+              {
+                "name": "admin",
+                "privs": 16632340209,
+                "scope": "network"
+              },
+              {
+                "name": "helper",
+                "privs": 17301553,
+                "scope": "network"
+              },
+              {
+                "name": "oper",
+                "privs": 15557287665,
+                "scope": "network"
+              },
+              {
+                "name": "zlocal",
+                "privs": 16781440,
+                "scope": {
+                  "servers": [
+                    7,
+                    300
+                  ]
+                }
+              }
+            ],
+            "p10": {
+              "description": "ircu3 mesh — €",
+              "gateway": "gw7.example.net",
+              "name": "mesh.example.net",
+              "network_features": true,
+              "network_time": false,
+              "numeric": 3000,
+              "oper_class": "oper",
+              "servers": [
+                "*.example.net",
+                "x?.example.org"
+              ],
+              "uplinks": [
+                "services.example.net",
+                "x1.example.org"
+              ],
+              "uworld": [
+                "services.example.net"
+              ]
+            },
+            "quorum": {
+              "floor_votes": 2,
+              "suspend_ms": 7200000
+            },
+            "settings": {
+              "hidden_host": "users.example.net",
+              "hidden_ip": "::ffff:10.0.0.1",
+              "host_hiding": false
+            },
+            "version": 1
+          },
+          "signature": [
+            139,
+            133,
+            200,
+            89,
+            226,
+            61,
+            202,
+            53,
+            120,
+            133,
+            85,
+            97,
+            34,
+            55,
+            171,
+            156,
+            139,
+            145,
+            234,
+            194,
+            184,
+            223,
+            47,
+            12,
+            145,
+            66,
+            87,
+            102,
+            187,
+            128,
+            36,
+            205,
+            31,
+            14,
+            172,
+            118,
+            230,
+            44,
+            179,
+            2,
+            148,
+            115,
+            91,
+            192,
+            174,
+            236,
+            158,
+            106,
+            67,
+            102,
+            227,
+            203,
+            179,
+            155,
+            92,
+            116,
+            153,
+            150,
+            100,
+            253,
+            46,
+            136,
+            18,
+            15
+          ],
+          "votes": 3
+        }
+      }
+    }
+  ]
+}

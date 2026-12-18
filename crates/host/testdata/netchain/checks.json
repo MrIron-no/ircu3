@@ -1,0 +1,396 @@
+{
+  "address": [
+    {
+      "input": "hub1:7000",
+      "ok": true
+    },
+    {
+      "input": "hub1:+7000",
+      "ok": true
+    },
+    {
+      "input": "hub1:0",
+      "ok": false
+    },
+    {
+      "input": "hub1:65535",
+      "ok": true
+    },
+    {
+      "input": "hub1:65536",
+      "ok": false
+    },
+    {
+      "input": ":7000",
+      "ok": false
+    },
+    {
+      "input": "hub1",
+      "ok": false
+    },
+    {
+      "input": "hub1:",
+      "ok": false
+    },
+    {
+      "input": "hub 1:7000",
+      "ok": false
+    },
+    {
+      "input": "hub1:7000\t",
+      "ok": false
+    },
+    {
+      "input": "[::1]:7000",
+      "ok": true
+    },
+    {
+      "input": "::1:7000",
+      "ok": true
+    },
+    {
+      "input": "hub1:07000",
+      "ok": true
+    },
+    {
+      "input": "h b:1",
+      "ok": false
+    },
+    {
+      "input": "hub1:7000,x:1",
+      "ok": true
+    },
+    {
+      "input": ":a:7000",
+      "ok": true
+    },
+    {
+      "input": "a:-1",
+      "ok": false
+    },
+    {
+      "input": "a:++1",
+      "ok": false
+    },
+    {
+      "input": "été:6697",
+      "ok": true
+    }
+  ],
+  "client_address": [
+    {
+      "input": "hub1:7000",
+      "ok": true
+    },
+    {
+      "input": "hub1:+7000",
+      "ok": true
+    },
+    {
+      "input": "hub1:0",
+      "ok": false
+    },
+    {
+      "input": "hub1:65535",
+      "ok": true
+    },
+    {
+      "input": "hub1:65536",
+      "ok": false
+    },
+    {
+      "input": ":7000",
+      "ok": false
+    },
+    {
+      "input": "hub1",
+      "ok": false
+    },
+    {
+      "input": "hub1:",
+      "ok": false
+    },
+    {
+      "input": "hub 1:7000",
+      "ok": false
+    },
+    {
+      "input": "hub1:7000\t",
+      "ok": false
+    },
+    {
+      "input": "[::1]:7000",
+      "ok": true
+    },
+    {
+      "input": "::1:7000",
+      "ok": false
+    },
+    {
+      "input": "hub1:07000",
+      "ok": true
+    },
+    {
+      "input": "h b:1",
+      "ok": false
+    },
+    {
+      "input": "hub1:7000,x:1",
+      "ok": false
+    },
+    {
+      "input": ":a:7000",
+      "ok": false
+    },
+    {
+      "input": "a:-1",
+      "ok": false
+    },
+    {
+      "input": "a:++1",
+      "ok": false
+    },
+    {
+      "input": "été:6697",
+      "ok": true
+    }
+  ],
+  "hidden_ip": [
+    {
+      "input": "127.0.0.1",
+      "ok": true
+    },
+    {
+      "input": "1.2.3",
+      "ok": false
+    },
+    {
+      "input": "1.2.3.4.5",
+      "ok": false
+    },
+    {
+      "input": "256.1.1.1",
+      "ok": false
+    },
+    {
+      "input": "01.2.3.4",
+      "ok": true
+    },
+    {
+      "input": "1.2.3.04",
+      "ok": true
+    },
+    {
+      "input": "a.b.c.d",
+      "ok": false
+    },
+    {
+      "input": "1..2.3",
+      "ok": false
+    },
+    {
+      "input": ".1.2.3",
+      "ok": false
+    },
+    {
+      "input": "1.2.3.4.",
+      "ok": false
+    },
+    {
+      "input": "::",
+      "ok": true
+    },
+    {
+      "input": "::1",
+      "ok": true
+    },
+    {
+      "input": "1::",
+      "ok": true
+    },
+    {
+      "input": "::ffff:10.0.0.1",
+      "ok": true
+    },
+    {
+      "input": "1:2:3:4:5:6:7:8",
+      "ok": true
+    },
+    {
+      "input": "1:2:3:4:5:6:7:8:",
+      "ok": false
+    },
+    {
+      "input": "1:2:3:4:5:6:7",
+      "ok": false
+    },
+    {
+      "input": "1:2:3:4:5:6:1.2.3.4",
+      "ok": true
+    },
+    {
+      "input": "1:2:3:4:5:6:7:1.2.3.4",
+      "ok": false
+    },
+    {
+      "input": ":::",
+      "ok": false
+    },
+    {
+      "input": ":1::",
+      "ok": false
+    },
+    {
+      "input": "1:::2",
+      "ok": true
+    },
+    {
+      "input": "12345::",
+      "ok": false
+    },
+    {
+      "input": "fe80::1%eth0",
+      "ok": false
+    },
+    {
+      "input": "FE80::ABCD",
+      "ok": true
+    },
+    {
+      "input": "::1.2.3.4",
+      "ok": true
+    },
+    {
+      "input": "1::2::3",
+      "ok": false
+    },
+    {
+      "input": "",
+      "ok": false
+    },
+    {
+      "input": " 1.2.3.4",
+      "ok": false
+    },
+    {
+      "input": "1.2.3.4 ",
+      "ok": false
+    },
+    {
+      "input": "[::1]",
+      "ok": false
+    },
+    {
+      "input": "0.0.0.0",
+      "ok": true
+    },
+    {
+      "input": "1:2::3:.4",
+      "ok": false
+    },
+    {
+      "input": "1:2:3:4:5:6:7::",
+      "ok": true
+    },
+    {
+      "input": "::2:3:4:5:6:7:8",
+      "ok": true
+    },
+    {
+      "input": "1.2.3.4/32",
+      "ok": false
+    },
+    {
+      "input": "1.2.*",
+      "ok": false
+    }
+  ],
+  "ip_literal_name": [
+    {
+      "input": "1.2.3.4",
+      "ok": true
+    },
+    {
+      "input": "01.2.3.4",
+      "ok": false
+    },
+    {
+      "input": "::1",
+      "ok": true
+    },
+    {
+      "input": "fe80::1%eth0",
+      "ok": false
+    },
+    {
+      "input": "hub1",
+      "ok": false
+    },
+    {
+      "input": "1.2.3",
+      "ok": false
+    },
+    {
+      "input": "::ffff:1.2.3.4",
+      "ok": true
+    },
+    {
+      "input": "1:2:3:4:5:6:7:8",
+      "ok": true
+    },
+    {
+      "input": "256.0.0.1",
+      "ok": false
+    },
+    {
+      "input": "0x1.2.3.4",
+      "ok": false
+    },
+    {
+      "input": "1.2.3.4.",
+      "ok": false
+    }
+  ],
+  "nick_jupe": [
+    {
+      "input": "X",
+      "ok": true
+    },
+    {
+      "input": "",
+      "ok": false
+    },
+    {
+      "input": "abcdefghijklmno",
+      "ok": true
+    },
+    {
+      "input": "abcdefghijklmnop",
+      "ok": false
+    },
+    {
+      "input": "a,b",
+      "ok": false
+    },
+    {
+      "input": "a b",
+      "ok": false
+    },
+    {
+      "input": "a\u0007",
+      "ok": false
+    },
+    {
+      "input": "ééééééé",
+      "ok": true
+    },
+    {
+      "input": "éééééééé",
+      "ok": false
+    },
+    {
+      "input": "a",
+      "ok": false
+    }
+  ]
+}

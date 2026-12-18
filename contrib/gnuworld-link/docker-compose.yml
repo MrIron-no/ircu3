@@ -1,0 +1,92 @@
+# GNUWorld (Undernet services, P10) + Postgres, prepared to link to an ircu3
+# P10 border. Adapted from undernet-development-env; see README.md.
+#
+# Always run with the private project name and the rekey VM context:
+#   DOCKER_CONTEXT=colima-rekey docker compose -p ircu3-gw up -d --build
+# (the name: key below sets the project name too). GW_PROJECT renames the project and everything it creates
+# (containers, volume, network), so a second GNUWorld can run next to this one: scripts/harness-link.sh does that
+# for a `just irc-up` network.
+name: ${GW_PROJECT:-ircu3-gw}
+
+services:
+  db:
+    image: postgres:17-trixie
+    container_name: ${GW_PROJECT:-ircu3-gw}-db
+    hostname: db
+    restart: unless-stopped
+    # Loopback only, high port (rekey rule: published ports >= 30000).
+    ports:
+      - "127.0.0.1:${GW_DB_PORT:-35432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./dbinit:/docker-entrypoint-initdb.d:ro
+      # dbinit.sh loads the schema files from the gnuworld source tree.
+      - ${GNUWORLD_SRC:-../../../gnuworld}:/gnuworld:ro
+    environment:
+      POSTGRES_DB: cservice
+      POSTGRES_USER: cservice
+      POSTGRES_PASSWORD: cservice
+      POSTGRES_INITDB_ARGS: "-E SQL_ASCII"
+      LANG: C
+    healthcheck:
+      test: ["CMD-SHELL", "/docker-entrypoint-initdb.d/healthcheck.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    networks:
+      - default
+
+  gnuworld:
+    image: ${GW_IMAGE:-ircu3-gw/gnuworld:latest}
+    # build: always build the image; missing: use GW_IMAGE when it exists (scripts/harness-link.sh).
+    pull_policy: ${GW_PULL_POLICY:-build}
+    container_name: ${GW_PROJECT:-ircu3-gw}-gnuworld
+    hostname: ${GW_SERVER_NAME:-services.testnet}
+    build:
+      context: .
+      dockerfile: Dockerfile.gnuworld
+      additional_contexts:
+        src: ${GNUWORLD_SRC:-../../../gnuworld}
+      args:
+        # 1: NEW_IRCU_FEATURES defined; must match the gateway's [p10] network_features.
+        GNUWORLD_NEW_IRCU_FEATURES: ${GNUWORLD_NEW_IRCU_FEATURES:-0}
+    environment:
+      # Uplink: the ircu3 P10 border, the gateway member named by p10.gateway:
+      # its container runs ircu3-gateway ([[p10_link]] in its gateway.toml).
+      GW_UPLINK_HOST: ${GW_UPLINK_HOST:-leaf1}
+      GW_UPLINK_PORT: ${GW_UPLINK_PORT:-4400}
+      GW_UPLINK_PASSWORD: ${GW_UPLINK_PASSWORD:-gnuworld-link-dev}
+      GW_TLS: ${GW_TLS:-no}
+      # Our own P10 identity (must be in the ircu3 signed config p10 table).
+      GW_SERVER_NAME: ${GW_SERVER_NAME:-services.testnet}
+      GW_SERVER_DESC: ${GW_SERVER_DESC:-ircu3 test services}
+      GW_NUMERIC: ${GW_NUMERIC:-51}
+      GW_HIDDEN_HOST_SUFFIX: ${GW_HIDDEN_HOST_SUFFIX:-.users.undernet.org}
+      # Used by the stock entrypoint to self-sign a cert if GW_TLS=yes.
+      GNUWORLD_CERT_BASENAME: services
+      GNUWORLD_TLS_CN: ${GW_SERVER_NAME:-services.testnet}
+    volumes:
+      - ./etc/gnuworld:/gnuworld/etc-template:ro
+      # debug.log, socket.log, admin.log, cs.log, chanfix-*.log
+      - ${GW_LOG_DIR:-./logs}:/gnuworld/log
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - default
+      - ircu3
+
+volumes:
+  pgdata:
+    name: ${GW_PROJECT:-ircu3-gw}-pgdata
+
+networks:
+  default:
+    name: ${GW_PROJECT:-ircu3-gw}-net
+  # The ircu3 dev network (created by the harness as ircu3-<run_id>).
+  # Joined read-only as an external network: compose never creates,
+  # changes or removes it.
+  ircu3:
+    name: ${IRCU3_NET:-ircu3-a53c55df}
+    external: true

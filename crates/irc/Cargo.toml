@@ -1,0 +1,30 @@
+[package]
+name = "ircu3-irc"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "ircu3_irc"
+
+[dependencies]
+base64 = "0.22"
+blake3.workspace = true
+ircu3-core.workspace = true
+ircu3-node.workspace = true
+ircu3-p10.workspace = true
+regex.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+subtle.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+disallowed-types = [
+    "std::collections::HashMap",
+    "std::collections::HashSet",
+    "std::time::Instant",
+    "std::time::SystemTime",
+]
+disallowed-methods = [
+    "std::time::Instant::now",
+    "std::time::SystemTime::now",
+    "rand::rng",
+    "rand::random",
+]

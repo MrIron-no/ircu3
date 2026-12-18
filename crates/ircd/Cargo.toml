@@ -1,0 +1,32 @@
+[package]
+name = "ircd"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The server runtime: config, listeners, mesh links, admin API, hot reload.
+ircu3-host.workspace = true
+ircu3-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+ircu3-platform.workspace = true
+rcgen.workspace = true
+rustls = { workspace = true, features = ["tls12"] }
+tokio-rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[features]
+default = []
+# Mutating admin test endpoints (/inject, /audit, /clock); never in release images.
+test-control = ["ircu3-host/test-control"]
+
+[lints]
+workspace = true

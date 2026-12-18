@@ -1,0 +1,37 @@
+//! Event core: identifiers, event envelope, hybrid logical clock, canonical encoding, state, pure apply, rules versions, the signed network config and the ordered log.
+
+pub mod apply;
+mod apply_ban;
+mod apply_channel;
+pub mod apply_hydra;
+mod apply_netconfig;
+mod apply_nick;
+mod apply_oper;
+mod apply_p10;
+pub mod apply_resume;
+mod apply_service;
+mod apply_split;
+mod apply_user;
+pub mod chanlist;
+pub mod encoding;
+pub mod event;
+pub mod event_bytes;
+pub mod glines;
+pub mod hlc;
+pub mod ids;
+pub mod ipmask;
+pub mod log;
+pub mod merge;
+pub mod netconfig;
+pub mod numnick;
+pub mod oper;
+pub mod p10;
+pub mod par;
+pub mod privs;
+pub mod regcheck;
+pub mod rules;
+pub mod service;
+pub mod silence;
+pub mod sline;
+pub mod state;
+pub mod user_index;

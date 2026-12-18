@@ -1,0 +1,89 @@
+# node.toml of a production leaf (leaf1.example.net of examples/network.toml), run by `ircd --config node.toml`.
+#
+# A leaf takes the same keys as a hub: see node-hub.toml for every key, its default and its IRCu counterpart. This
+# file shows what differs: the identity, the hubs it dials, and the seed bootstrap a new server may use instead of a
+# copy of network.toml. Whether a server is a hub or a leaf is its `role` in the signed network config, not a key
+# here. Client-facing sections ([policy], [[oper]], [his], [admin], ...) are set as on the hubs; copy them from
+# node-hub.toml.
+#
+# Quoted values in angle brackets are placeholders: replace them before starting the server.
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Identity and network
+# ---------------------------------------------------------------------------------------------------------------------
+
+server_name = "leaf1.example.net"
+server_id = 101
+network_admin_key = "<admin public key from ircd network keygen: 64 hex digits>"
+cert = "/etc/ircu3/certs/leaf1.example.net.crt"
+key = "/etc/ircu3/certs/leaf1.example.net.key"
+
+# Start from a copy of network.toml that lists this server ...
+network_config = "network.toml"
+
+# ... or, for a server that joins a running network, leave network_config out and fetch the signed config from a
+# running member (a seed), verified against network_admin_key. The verified config is kept in network_cache and later
+# starts use it without contacting a seed. Each verified seed that is a link neighbour is dialled, so the hubs need no
+# [[peer]] for this server. Neither key is accepted together with network_config.
+#   network_cache  where the verified config is kept; the directory must be writable by ircd.
+#                  Default: network-cache.json next to this file.
+#   [[seed]]       a member to fetch from: `address` (host:port of its mesh_listen, required) and optionally `name`
+#                  (the member it must authenticate as). Any number; tried in turn until one answers.
+# network_cache = "/var/lib/ircu3/network-cache.json"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Listeners
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Required, also on a leaf nobody dials: joining servers may use any member as their seed.
+mesh_listen = "0.0.0.0:7000"
+admin_listen = "127.0.0.1:8080"
+# The client listener whose public address is this member's client_address in the network config (Hydra suggests it).
+client_listen = "0.0.0.0:6697"
+client_cert = "/etc/ircu3/certs/irc.example.net.crt"
+client_key = "/etc/ircu3/certs/irc.example.net.key"
+
+# A leaf often carries the web clients.
+[[port]]
+address = "0.0.0.0:6443"
+tls = true
+websocket = true
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Peers: a leaf dials its hubs (the hubs list no [[peer]] for it)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[peer]]
+name = "hub1.example.net"
+address = "hub1.example.net:7000"
+
+[[peer]]
+name = "hub2.example.net"
+address = "hub2.example.net:7000"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What ADMIN shows
+# ---------------------------------------------------------------------------------------------------------------------
+
+[admin]
+location1 = "ExampleNet leaf 1"
+contact = "admin@example.net"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# This server's part in the network's registration checks
+# ---------------------------------------------------------------------------------------------------------------------
+
+# A leaf whose users all come through a trusted gateway may skip a signed check for its own clients.
+[registration]
+disable_checks = ["limits"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Seed bootstrap (instead of network_config above)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [[seed]]
+# address = "hub1.example.net:7000"
+# name = "hub1.example.net"
+
+# [[seed]]
+# address = "hub2.example.net:7000"

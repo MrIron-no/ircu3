@@ -1,0 +1,69 @@
+[package]
+name = "ircu3-harness"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ircu3-core.workspace = true
+ircu3-node.workspace = true
+ircu3-sim.workspace = true
+ircu3-irc.workspace = true
+bollard.workspace = true
+reqwest.workspace = true
+# The irc-up mesh dashboard.
+axum.workspace = true
+rcgen.workspace = true
+sha2.workspace = true
+argon2.workspace = true
+hex.workspace = true
+toml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+# TLS 1.2 so the IRC test client can check the client listener accepts it.
+rustls = { workspace = true, features = ["tls12"] }
+tokio-rustls.workspace = true
+base64 = "0.22"
+# Per-cluster network admin keys (Docker backend).
+getrandom = "0.4"
+# policyd (src/policyd.rs): TOTP (HMAC-SHA-1, base32) and its mutual-TLS HTTP server.
+aws-lc-rs = "1.20"
+data-encoding = "2.11"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "service"] }
+
+[dev-dependencies]
+# The service member files of irc-up load as a service loads them (src/service_member.rs).
+ircu3-service = { path = "../service" }
+
+[[bin]]
+name = "preflight"
+path = "src/bin/preflight.rs"
+
+[[bin]]
+name = "irc_up"
+path = "src/bin/irc_up.rs"
+
+[[bin]]
+name = "s2s_tap"
+path = "src/bin/s2s_tap.rs"
+
+[[bin]]
+name = "hydra_demo"
+path = "src/bin/hydra_demo.rs"
+
+[[bin]]
+name = "ircu2_diff"
+path = "src/bin/ircu2_diff.rs"
+
+[[bin]]
+name = "policyd"
+path = "src/bin/policyd.rs"
+
+[lints]
+workspace = true

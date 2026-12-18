@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 92a32558c3a85ac25b5c895e16a028cccc8f4a3ec9735b58350f121e6d17ad23 # shrinks to a = Target { users: {ClientNumeric { server: ServerNumeric(1), client: 5 }: MUser { nick: "t5", ts: 1000, user: "~u", host: "h.example", ip: 192.0.2.5, umodes: Umodes(""), account: None, realname: "real", away: None, channels: {} }}, sessions: {SessionId(6): ClientNumeric { server: ServerNumeric(1), client: 5 }}, channels: {}, glines: {}, jupes: {}, skipped: {} }, b = Target { users: {ClientNumeric { server: ServerNumeric(1), client: 5 }: MUser { nick: "t5", ts: 1001, user: "~u", host: "h.example", ip: 192.0.2.5, umodes: Umodes(""), account: None, realname: "real", away: None, channels: {} }}, sessions: {SessionId(6): ClientNumeric { server: ServerNumeric(1), client: 5 }}, channels: {}, glines: {}, jupes: {}, skipped: {} }

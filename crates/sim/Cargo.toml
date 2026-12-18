@@ -1,0 +1,19 @@
+[package]
+name = "ircu3-sim"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22"
+ircu3-core.workspace = true
+ircu3-irc.workspace = true
+ircu3-node.workspace = true
+ircu3-p10.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+
+[lints]
+workspace = true

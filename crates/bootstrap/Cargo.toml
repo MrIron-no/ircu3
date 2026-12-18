@@ -1,0 +1,32 @@
+[package]
+name = "ircu3-bootstrap"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Joining a network from a seed member (docs/design/seed-bootstrap.md), shared by the ircd (`ircu3-host`) and service
+# members (`ircu3-service`): fetching the signed network config chain, verifying it, and the network cache.
+
+[dependencies]
+ircu3-core.workspace = true
+tokio.workspace = true
+# The joiner's connection to a seed is a mesh connection: TLS 1.3 only, the mesh cipher suite.
+rustls.workspace = true
+tokio-rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+# Test configs are written as the node's `NetworkConfig` and signed with `to_net_config`.
+ircu3-node.workspace = true
+
+[lints]
+workspace = true

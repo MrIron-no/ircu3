@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # No debug info in test builds: the scenario and simulator test binaries are large, and linking them with full
+  # debug info runs the hosted runners out of memory.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  lint-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runs-on: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+      # kTLS (hot reload): the platform and ircd kTLS tests run instead of skipping. The KeyUpdate rekey tests run
+      # where the runner's kernel can rekey (Linux 6.14 or newer) and skip elsewhere (IRCU3_REQUIRE_KTLS_REKEY is not set).
+      - name: Load the kernel tls module
+        run: sudo modprobe tls && uname -r
+      - run: cargo fmt --all -- --check
+      - run: just lint
+      - run: just test-full
+        env:
+          IRCU3_REQUIRE_KTLS: "1"
+      - run: just test-control
+        env:
+          IRCU3_REQUIRE_KTLS: "1"
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # RustSec advisories for every crate in Cargo.lock.
+      - run: cargo audit
+
+  docker:
+    needs: lint-test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+      - name: Load kernel modules
+        run: sudo modprobe sch_netem iptable_filter nf_tables tls
+      - run: just docker-build
+      - run: just preflight
+      - name: Docker tests (quick topology)
+        if: github.event_name == 'pull_request'
+        run: just docker-test-quick
+      - name: Docker tests (full topology)
+        if: github.event_name == 'push'
+        run: just docker-test-full
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-test-output
+          path: tests-output/
+

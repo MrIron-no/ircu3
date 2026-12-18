@@ -1,0 +1,12 @@
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[test-groups]
+docker = { max-threads = 1 }
+
+# Scenario tests start a Docker cluster when IRCU3_DOCKER=1. Nextest cannot filter on the
+# environment, so scenario tests always run one at a time. In sim mode each test already runs
+# its seeds in parallel threads, so this costs little.
+[[profile.default.overrides]]
+filter = "package(ircu3-scenarios) & kind(test)"
+test-group = "docker"

@@ -1,0 +1,60 @@
+# service.toml of a service member (x.example.net of examples/network.toml), read by a service built on the
+# ircu3-service library.
+#
+# A service member is a full replica of the network state with zero votes. It takes no clients and nobody dials it: it
+# dials its hubs. What it may do is its [[service]] grant in the signed network config, not this file.
+#
+# Quoted values in angle brackets are placeholders: replace them before starting the service. Relative paths are
+# read from the directory of this file.
+
+# Its member name, of role "service" in the network config. Required.
+server_name = "x.example.net"
+# Its member id; must match the member's. Required.
+server_id = 900
+# The network config to start from (its [network], [[member]] and [[link]] tables) ...
+network_config = "network.toml"
+
+# ... or, as in node.toml, leave network_config out and fetch the signed config from a running member (a seed),
+# verified against network_admin_key (then required): the chain must be signed under that key, list this member as
+# role "service" with server_id and the certificate below, and the seed's certificate must be a member's pin. The
+# verified config is kept in network_cache, rewritten whenever a newer config applies, and later starts use it without
+# contacting a seed. Each verified seed is dialled like a [[peer]] for the member it authenticated as, unless a
+# [[peer]] names that member. Neither key is accepted together with network_config.
+#   network_cache  where the verified config is kept (owner-only); the directory must be writable by the service.
+#                  Default: network-cache.json next to this file.
+#   [[seed]]       a member to fetch from: `address` (host:port of its mesh_listen, required) and optionally `name`
+#                  (the member it must authenticate as). Any number; every seed is asked and the newest verified
+#                  config wins.
+# network_cache = "/var/lib/ircu3-service/network-cache.json"
+# The mesh certificate and key (mutual TLS 1.3): the certificate matches one of the member's pins (cert_sha256 or
+# key_sha256, as `ircd pin <cert.pem>` prints them), its SAN the member name. Required.
+cert = "/etc/ircu3/certs/x.example.net.crt"
+key = "/etc/ircu3/certs/x.example.net.key"
+# The admin's ed25519 public key the first signed network config must carry, as in node.toml. Without it no signed
+# config applies. Required without network_config; otherwise default: none.
+network_admin_key = "<admin public key from ircd network keygen: 64 hex digits>"
+# The highest rules version the service advertises; 1 to the build's highest (the default). A service never holds a
+# rules activation back and stops on a version it does not support, so upgrade services before the hubs.
+# max_rules_version = 1
+# Test networks only: lets max_rules_version name rules versions the build carries but does not release yet.
+# Default false; never set it in production.
+# allow_unreleased_rules = false
+
+# The mesh addresses (host:port) of its hubs by member name, used for a hub the network config gives no address.
+# Both keys required.
+[[peer]]
+name = "hub1.example.net"
+address = "hub1.example.net:7000"
+
+[[peer]]
+name = "hub2.example.net"
+address = "hub2.example.net:7000"
+
+# Seed bootstrap (instead of network_config above).
+
+# [[seed]]
+# address = "hub1.example.net:7000"
+# name = "hub1.example.net"
+
+# [[seed]]
+# address = "hub2.example.net:7000"

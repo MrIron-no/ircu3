@@ -1,0 +1,37 @@
+[package]
+name = "ircu3-service"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "ircu3_service"
+
+[dependencies]
+ircu3-core.workspace = true
+ircu3-node.workspace = true
+ircu3-irc.workspace = true
+# Joining from a seed: fetch, verify and cache the signed network config, as the ircd does.
+ircu3-bootstrap.workspace = true
+tokio.workspace = true
+# Mesh links are TLS 1.3 with pinned member certificates, as the ircd's (crates/host/src/tls.rs).
+rustls.workspace = true
+tokio-rustls.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde_bytes.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+# tests/seed.rs: a real seed (the ircd's mesh acceptor answering the bootstrap request) and test certificates.
+ircu3-host.workspace = true
+rcgen.workspace = true
+
+[lints]
+workspace = true

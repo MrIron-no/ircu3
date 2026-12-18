@@ -1,0 +1,1443 @@
+{
+  "cases": [
+    {
+      "file": "linear.json",
+      "head_hash": "eb5188e452cd02dcdaa862190e25ac8decf96de353af3e0ad51bb39749c93b33",
+      "head_id": "8f0b1049503f1d32edc7a534df05013c7584eb425635dba8a4e75ebd9a866174",
+      "head_version": 2,
+      "merged": 0,
+      "name": "linear",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "rotation.json",
+      "head_hash": "8e57f7cd3cd66ff5ccef91770e44c674831e98801391b824e4308ebe015ed633",
+      "head_id": "e11f2f236c7fc1f5992e3525a42975bd9a6db0fc094c7db00bdf01ac75b8c4c3",
+      "head_version": 3,
+      "merged": 0,
+      "name": "rotation",
+      "network": "testnet",
+      "next_admin_key": "66be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 3
+    },
+    {
+      "file": "member-removed.json",
+      "head_hash": "6c8a435a02172884dd25cc97d5e7869d2489d301af78d6728d3ab8adc51f1de6",
+      "head_id": "d3bb641950415d79799635aa2e3ad9129c50011b71a853a4b0532f1229224052",
+      "head_version": 3,
+      "merged": 0,
+      "name": "member-removed",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 3
+    },
+    {
+      "file": "rich.json",
+      "head_hash": "e13520158e8f0fb589edc31ceadf5d5f71ca558b23dcc2b88b101a06d59472a2",
+      "head_id": "667bc440fb805c7754541a5187e6c1c37f61b3f523cff12f3173b68e092eeb78",
+      "head_version": 2,
+      "merged": 0,
+      "name": "rich",
+      "network": "example.net",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "hub1.example.net"
+        },
+        {
+          "cert_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "name": "hub7.example.net"
+        },
+        {
+          "cert_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "name": "Leaf.EU.example.net"
+        },
+        {
+          "cert_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "name": "gw1.example.net"
+        },
+        {
+          "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "gw7.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "merge-split.json",
+      "head_hash": "114d4a18c5176cdefbe063b0bccf0ae9e570e328e3c148e7d3ecbc5c74a9bbbb",
+      "head_id": "17440ac6d8270be513a8a4555037c46e4c7ed76e5854bc8886b9c9813589b30f",
+      "head_version": 3,
+      "merged": 1,
+      "name": "merge-split",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "name": "hub3"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 3
+    },
+    {
+      "file": "merge-split-extended.json",
+      "head_hash": "ff32e7c72bf2c0a2c83bbe6e40335eeb1a6007aed163880bc5efda1ff7a05a19",
+      "head_id": "fe24e67362bb5d6b786623ad709d6ad55dba8b775ac60a7fcb07e2a35d2abb69",
+      "head_version": 4,
+      "merged": 1,
+      "name": "merge-split-extended",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "name": "hub3"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 4
+    },
+    {
+      "file": "merge-conflict.json",
+      "head_hash": "7b2eefd35a73818c773ee23a9e82bb469fe43e8f9676d8bc3fbdb7a3eccf636a",
+      "head_id": "c3eceda0702d48008486b8df4d7e759e36dba521be4244de5c9ef346cc2ec26b",
+      "head_version": 3,
+      "merged": 1,
+      "name": "merge-conflict",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 3
+    },
+    {
+      "file": "signing-time-versions.json",
+      "head_hash": "4e103868b6dfe8dc390ac8eb8f101c764e716685c109c059f16832829ceec4cb",
+      "head_id": "6f2a98065f63bb0da770f27c863f8164bd66c1ebbd77975cc529c69859c50774",
+      "head_version": 1765000360000,
+      "merged": 0,
+      "name": "signing-time-versions",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "defaults-omitted.json",
+      "head_hash": "bc4f0094e02074f935535e00f317a8a78e7033b213f2bcc7b1c25fcc1aa4f62d",
+      "head_id": "98e71a9e198c3259c7cc168047b7a80dca6b6e4121db85e8e57b147408ad5471",
+      "head_version": 1,
+      "merged": 0,
+      "name": "defaults-omitted",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 1
+    },
+    {
+      "file": "quorum-side-unsorted.json",
+      "head_hash": "e13520158e8f0fb589edc31ceadf5d5f71ca558b23dcc2b88b101a06d59472a2",
+      "head_id": "667bc440fb805c7754541a5187e6c1c37f61b3f523cff12f3173b68e092eeb78",
+      "head_version": 2,
+      "merged": 0,
+      "name": "quorum-side-unsorted",
+      "network": "example.net",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "hub1.example.net"
+        },
+        {
+          "cert_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "name": "hub7.example.net"
+        },
+        {
+          "cert_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "name": "Leaf.EU.example.net"
+        },
+        {
+          "cert_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "name": "gw1.example.net"
+        },
+        {
+          "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "gw7.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "duplicate-pins.json",
+      "head_hash": "65fd8dc1bf8505a57a820aea3aa8d7b528b4e7f489dd4cbb277ad22ee0847d6e",
+      "head_id": "09df846c14fa77e0c70ac9f555cd6391f653116fc700f7ff4e2b42b728a7a838",
+      "head_version": 1,
+      "merged": 0,
+      "name": "duplicate-pins",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins_error": "duplicate pin",
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 1
+    },
+    {
+      "file": "duplicate-key-pins.json",
+      "head_hash": "2bf21afda8106b1f1d341889b4327f98d78c9e7e47f50c0fd90232b149cc5980",
+      "head_id": "1a092176bba6184967e2ad7d027066abe63172a1e9698c54b89abadfe7619895",
+      "head_version": 1,
+      "merged": 0,
+      "name": "duplicate-key-pins",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins_error": "duplicate pin",
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 1
+    },
+    {
+      "file": "key-pins.json",
+      "head_hash": "8377f3713c0f413cb917d9f4b3d7d83965547c6b480d181ff0efd20be681eb8e",
+      "head_id": "f5f4551560c123f931116c7fc9d36bfede606c1b9f2a5e6b14b415dfb8efc3dd",
+      "head_version": 1,
+      "merged": 0,
+      "name": "key-pins",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "key_sha256": [
+            "5555555555555555555555555555555555555555555555555555555555555555",
+            "6666666666666666666666666666666666666666666666666666666666666666"
+          ],
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "key_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 1
+    },
+    {
+      "error": {
+        "index": 0,
+        "kind": "wrong_root"
+      },
+      "file": "wrong-root.json",
+      "name": "wrong-root",
+      "ok": false,
+      "root": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    },
+    {
+      "error": {
+        "index": 0,
+        "kind": "wrong_root"
+      },
+      "file": "foreign-root.json",
+      "name": "foreign-root",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "empty"
+      },
+      "file": "empty.json",
+      "name": "empty",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "tampered-cert.json",
+      "name": "tampered-cert",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 0,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "flipped-signature.json",
+      "name": "flipped-signature",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "forged-signer.json",
+      "name": "forged-signer",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 2,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "rotation-old-key.json",
+      "name": "rotation-old-key",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 0,
+        "kind": "chain",
+        "rejection": "BadParent"
+      },
+      "file": "missing-root.json",
+      "name": "missing-root",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "NotCanonical"
+      },
+      "file": "repeated-entry.json",
+      "name": "repeated-entry",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 0,
+        "kind": "chain",
+        "rejection": "BadParent"
+      },
+      "file": "reordered.json",
+      "name": "reordered",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 2,
+        "kind": "chain",
+        "rejection": "NotCanonical"
+      },
+      "file": "two-heads.json",
+      "name": "two-heads",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 3,
+        "kind": "chain",
+        "rejection": "BadMerge"
+      },
+      "file": "merge-wrong-version.json",
+      "name": "merge-wrong-version",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 3,
+        "kind": "chain",
+        "rejection": "BadParent"
+      },
+      "file": "merge-unsorted-parents.json",
+      "name": "merge-unsorted-parents",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 3,
+        "kind": "chain",
+        "rejection": "BadParent"
+      },
+      "file": "merge-single-parent.json",
+      "name": "merge-single-parent",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "merge-sides-swapped.json",
+      "head_hash": "114d4a18c5176cdefbe063b0bccf0ae9e570e328e3c148e7d3ecbc5c74a9bbbb",
+      "head_id": "e15f03e75f1fd0d8a38658afb9307c395e78a01a405010e94e6cd591f6700f21",
+      "head_version": 3,
+      "merged": 1,
+      "name": "merge-sides-swapped",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "name": "hub3"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 3
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "BadQuorum"
+      },
+      "file": "bad-quorum.json",
+      "name": "bad-quorum",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "OtherNetwork"
+      },
+      "file": "other-network.json",
+      "name": "other-network",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "no hub",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "invalid-no-hub.json",
+      "name": "invalid-no-hub",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "member without a cert_sha256 or key_sha256 pin",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "invalid-no-pin.json",
+      "name": "invalid-no-pin",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "member with too many key_sha256 pins",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "invalid-too-many-key-pins.json",
+      "name": "invalid-too-many-key-pins",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "hidden_ip is not an IP address",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "invalid-hidden-ip.json",
+      "name": "invalid-hidden-ip",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 0,
+        "kind": "chain",
+        "rejection": "NotFirst"
+      },
+      "file": "not-first.json",
+      "name": "not-first",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "NotNewer"
+      },
+      "file": "not-newer.json",
+      "name": "not-newer",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "TooManyVotes"
+      },
+      "file": "too-many-votes.json",
+      "name": "too-many-votes",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "NoMajority"
+      },
+      "file": "no-majority.json",
+      "name": "no-majority",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "parse-uppercase-key.json",
+      "name": "parse-uppercase-key",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "parse-unknown-feature.json",
+      "name": "parse-unknown-feature",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "parse-signature-byte.json",
+      "name": "parse-signature-byte",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "parse-role-case.json",
+      "name": "parse-role-case",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "parse-no-chain.json",
+      "name": "parse-no-chain",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "checks-dronecheck.json",
+      "head_hash": "60ee170dfb6bfe9f8b9d76f9420b746d6c1793fa2b4d112661d1f6588675f8ab",
+      "head_id": "4dec0a2bd10d1c6dca6d438256b1503ce3f4bf1e014f9f73bccbe95294e83617",
+      "head_version": 2,
+      "merged": 0,
+      "name": "checks-dronecheck",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "checks-verify.json",
+      "head_hash": "20f78391bb413a254c02b67c2e8b70d69020881cec0b6092bf1f944dbc1865e9",
+      "head_id": "229af60e9c92192b1f7ae9dc05a6005c37768460f3892ec72740b32f1fc61f65",
+      "head_version": 2,
+      "merged": 0,
+      "name": "checks-verify",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "checks-custom.json",
+      "head_hash": "48c91337730dc09d8d47e55a629078608a77d111d4ad1929177a1b430d3d9195",
+      "head_id": "d754163fed5e356b38df16a388fe6052d9b008e4d0c9b243f8da273393aaf231",
+      "head_version": 2,
+      "merged": 0,
+      "name": "checks-custom",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "checks-several.json",
+      "head_hash": "a2337b9b849628e8b52f8554605c00ae3ac9dd4ed828dad32b27a84790b25805",
+      "head_id": "2a7a00de0769d9a6cbca7d4ebd75f54e1cfddf556b3e69550c0d280736f05fd7",
+      "head_version": 2,
+      "merged": 0,
+      "name": "checks-several",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "checks-p10.json",
+      "head_hash": "0f9d4a486b903f316997e225bd84fbffc08e7bcaeb4b0b8c451ec61243d284ac",
+      "head_id": "80a4e50b8a8048fe9987da477725ee4dd3807bfb797ecdcb7dca6a22cad29272",
+      "head_version": 4,
+      "merged": 0,
+      "name": "checks-p10",
+      "network": "example.net",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "hub1.example.net"
+        },
+        {
+          "cert_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "name": "hub7.example.net"
+        },
+        {
+          "cert_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "name": "Leaf.EU.example.net"
+        },
+        {
+          "cert_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "name": "gw1.example.net"
+        },
+        {
+          "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "gw7.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 4
+    },
+    {
+      "file": "checks-merge.json",
+      "head_hash": "02e2ebdb51b974fb2950ae2856ee172e450c335c63d50a8fa160bc30ac2eca86",
+      "head_id": "a2fe94f48adbf9938aa3c181ea1786ef01cd593164fa4ab973b12fa167a1ef6d",
+      "head_version": 3,
+      "merged": 1,
+      "name": "checks-merge",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "name": "hub3"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 3
+    },
+    {
+      "file": "checks-defaults-omitted.json",
+      "head_hash": "60ee170dfb6bfe9f8b9d76f9420b746d6c1793fa2b4d112661d1f6588675f8ab",
+      "head_id": "4dec0a2bd10d1c6dca6d438256b1503ce3f4bf1e014f9f73bccbe95294e83617",
+      "head_version": 2,
+      "merged": 0,
+      "name": "checks-defaults-omitted",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "checks-tampered.json",
+      "name": "checks-tampered",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "check name is not [a-z0-9_-]{1,32}",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "checks-invalid-name.json",
+      "name": "checks-invalid-name",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "checks-parse-kind-case.json",
+      "name": "checks-parse-kind-case",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "sline.json",
+      "head_hash": "1bda9c07c3160a82304168dd3097ec23ad7095f6e31b9f1f8c4d45ae7408c604",
+      "head_id": "94e06ff806508b5e45ef132c50431d9ebdfc8338b31415deb085640091cb4a4b",
+      "head_version": 2,
+      "merged": 0,
+      "name": "sline",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "sline-checks.json",
+      "head_hash": "596e9df3178d2bb1f64358d31ee22baf4efa8f3aab96f7239cebf95926925547",
+      "head_id": "a085fa31a0b4461b71ec1aa1b4408927a8167237543000ad34e48decc6c65229",
+      "head_version": 2,
+      "merged": 0,
+      "name": "sline-checks",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "sline-p10.json",
+      "head_hash": "d6e1643866e011e6cc10e40340fd8e29bd91de663b2e75e52c9da343056ef2e6",
+      "head_id": "229411c85499a96c8e7b5639915136392eb9ac5d5fe49c2fda5f11e491196acb",
+      "head_version": 5,
+      "merged": 0,
+      "name": "sline-p10",
+      "network": "example.net",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "hub1.example.net"
+        },
+        {
+          "cert_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "name": "hub7.example.net"
+        },
+        {
+          "cert_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "name": "Leaf.EU.example.net"
+        },
+        {
+          "cert_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "name": "gw1.example.net"
+        },
+        {
+          "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "gw7.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 5
+    },
+    {
+      "file": "sline-defaults-omitted.json",
+      "head_hash": "1bda9c07c3160a82304168dd3097ec23ad7095f6e31b9f1f8c4d45ae7408c604",
+      "head_id": "94e06ff806508b5e45ef132c50431d9ebdfc8338b31415deb085640091cb4a4b",
+      "head_version": 2,
+      "merged": 0,
+      "name": "sline-defaults-omitted",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "sline-tampered.json",
+      "name": "sline-tampered",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "sline hold_timeout out of range",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "sline-invalid-timeout.json",
+      "name": "sline-invalid-timeout",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "sline-parse-unknown-key.json",
+      "name": "sline-parse-unknown-key",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "services.json",
+      "head_hash": "3901801a181e88850eb4e52401dacba45475e13c9d927b7520823921019ea34f",
+      "head_id": "d30ff6967e3b6ca20f17a313ea7f600636c577a0e385270e50bffea527917963",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "services-checks.json",
+      "head_hash": "509bf3cd5ab962c462af1e854b700e6d8585781bc819a04638bc0296854a753b",
+      "head_id": "76c3d44fb9ecaba57e8653ad2f5d004db6417e3babea935e1ba4b65400a7c982",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-checks",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "services-defaults-omitted.json",
+      "head_hash": "dcae09f42315099f9748d98fe51b8a2588b200e9e1138a4d3e84485ea5fb7377",
+      "head_id": "30981f48ffe31af44232867036e27d20ebf2c5f5b5ea4822254ac93e207249a8",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-defaults-omitted",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "error": {
+        "index": 1,
+        "kind": "chain",
+        "rejection": "BadSignature"
+      },
+      "file": "services-tampered.json",
+      "name": "services-tampered",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "service member with votes",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "services-invalid-votes.json",
+      "name": "services-invalid-votes",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "kind": "parse"
+      },
+      "file": "services-parse-unknown-scope.json",
+      "name": "services-parse-unknown-scope",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "services-opmode.json",
+      "head_hash": "a5d8237d01b5adcf471f3d27fd31f542a395fa29423aa5d7421f742040d8bf17",
+      "head_id": "f33b97a741abf8aa85760d46346228707909780377abbb8171d47e7deb45ce81",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-opmode",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "file": "services-opmode-classes.json",
+      "head_hash": "372aac0fc82f6de006a6342dcb3745b9c9b5796b8ba623bf758e8973a23c6b56",
+      "head_id": "e525760e5490cc82d3ce1ff470488aa7ff3009ab1daca733a754a14ca04b20ce",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-opmode-classes",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "error": {
+        "detail": "service with the user.opmode scope has no oper_classes",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "services-opmode-no-class.json",
+      "name": "services-opmode-no-class",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "service oper_classes names a class the config does not define",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "services-opmode-unknown-class.json",
+      "name": "services-opmode-unknown-class",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "service oper_classes names a class twice",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "services-opmode-duplicate-class.json",
+      "name": "services-opmode-duplicate-class",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "services-pseudo-oper-join.json",
+      "head_hash": "bfeb5ea6b0c5ca2c8b16a26d7deba3b986d52cfaac9e9d219a14dce691489cf3",
+      "head_id": "8c8f57b9dcf737b164b694e1534127b43804086ebfbbe49d5a5324c72e65457a",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-pseudo-oper-join",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "error": {
+        "detail": "service umodes holds a letter that is not grantable",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "services-umodes-not-grantable.json",
+      "name": "services-umodes-not-grantable",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "services-sline.json",
+      "head_hash": "08c17f8eb8b852b3b587115847593db5f5926a867c5a54021f9c424ed00b7583",
+      "head_id": "5a1a4a45a6daf4bca924067f9fc12405df36036a28f3c64b2abb9b833c63bb2a",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-sline",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
+      "error": {
+        "detail": "more than one service member holds the sline scope",
+        "index": 1,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "services-sline-twice.json",
+      "name": "services-sline-twice",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "file": "gateway.json",
+      "head_hash": "21765d44b8e750285e8ac7ac668ee2d7284eae3ecec8f8e577f67e657d0992b4",
+      "head_id": "d56e88de7f1a112724f13d43d86569cc7525a697790e930e217785edf9233d3a",
+      "head_version": 1,
+      "merged": 0,
+      "name": "gateway",
+      "network": "example.net",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "hub1.example.net"
+        },
+        {
+          "cert_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "name": "hub7.example.net"
+        },
+        {
+          "cert_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "name": "Leaf.EU.example.net"
+        },
+        {
+          "cert_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "name": "gw1.example.net"
+        },
+        {
+          "cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "gw7.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 1
+    },
+    {
+      "error": {
+        "detail": "gateway member with votes",
+        "index": 0,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "gateway-invalid-votes.json",
+      "name": "gateway-invalid-votes",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "gateway member linked to a non-hub",
+        "index": 0,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "gateway-invalid-link.json",
+      "name": "gateway-invalid-link",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    },
+    {
+      "error": {
+        "detail": "p10 uplinks is empty",
+        "index": 0,
+        "kind": "chain",
+        "rejection": "Invalid"
+      },
+      "file": "gateway-invalid-uplinks.json",
+      "name": "gateway-invalid-uplinks",
+      "ok": false,
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    }
+  ],
+  "comment": "Generated by ircu3 crates/host/src/netverify/vectors.rs: each file verified with `ircd network verify --admin-key <root>`; `ok` cases give the head and the member pins (`--member-pins json`), the others the error."
+}

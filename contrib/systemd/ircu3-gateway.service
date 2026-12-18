@@ -1,0 +1,66 @@
+# systemd unit for the ircu3 P10 gateway. Install it as /etc/systemd/system/ircu3-gateway.service; INSTALL.md explains
+# it. It is ircd.service for `ircu3-gateway`: see the comments there.
+#
+# Type=notify with NotifyAccess=all is what lets a hot reload (`ircu3-gateway upgrade`) run under systemd: the
+# successor process is not the one systemd started, and it sends MAINPID= and READY=1 itself. The old process hands
+# MAINPID= to the successor and waits for systemd to confirm it (BARRIER=1) before it exits, so the service is never
+# seen without a main process.
+
+[Unit]
+Description=ircu3 P10 gateway (GNUWorld, ircu2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=ircu3
+Group=ircu3
+
+# /run/ircu3, owned by the service user. Every successor of a hot reload rewrites the pidfile. The directory is shared
+# with ircd.service, so it is kept when one of the two stops.
+RuntimeDirectory=ircu3
+RuntimeDirectoryPreserve=yes
+# /var/lib/ircu3, writable although ProtectSystem=strict makes the rest read-only: the place for `network_cache`, the
+# verified network config of a gateway that bootstraps from a seed.
+StateDirectory=ircu3
+
+ExecStart=/usr/local/bin/ircu3-gateway --config /etc/ircu3/gateway.toml --pidfile /run/ircu3/gateway.pid
+PIDFile=/run/ircu3/gateway.pid
+# SIGHUP reloads gateway.toml (the MOTD, [admin], [his], [[peer]] and [[p10_link]]). After a hot reload $MAINPID is
+# the successor.
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=on-failure
+RestartSec=5
+
+# One descriptor per mesh link and P10 link, plus the listeners.
+LimitNOFILE=65536
+
+# The default, stated because hot reload depends on it: after an upgrade the process systemd started is gone, and a
+# stop must signal every process of the unit, not only the main one.
+KillMode=control-group
+
+# Hardening. None of it affects a hot reload: the successor is started by exec from the old process, with the same
+# user and in the same unit, and needs only the binary, its config files, sockets, pidfd_open(2) and
+# /proc/sys/kernel/osrelease (still readable under ProtectKernelTunables).
+NoNewPrivileges=yes
+# The file system is read-only except /run/ircu3 and /var/lib/ircu3. Add other writable paths with ReadWritePaths=.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+# TCP and UDP sockets, and unix sockets for sd_notify and the control socketpair between the two processes of a
+# hot reload.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# No capabilities: every default port is above 1023 and kernel TLS needs none. To listen below 1024 set
+# AmbientCapabilities=CAP_NET_BIND_SERVICE and the same in CapabilityBoundingSet=.
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,69 @@
+[package]
+name = "ircu3-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ircu3-core.workspace = true
+ircu3-node.workspace = true
+ircu3-irc.workspace = true
+# Joining from a seed (src/bootstrap.rs): fetch, verify and cache the signed network config, shared with services.
+ircu3-bootstrap.workspace = true
+# P10 line framing of the border's links (runtime/p10.rs).
+ircu3-p10.workspace = true
+# kTLS, descriptor passing and the other OS calls of hot reload.
+ircu3-platform.workspace = true
+tokio.workspace = true
+# TLS 1.2 is for IRC clients only; mesh configs pin TLS 1.3 (see src/tls.rs).
+rustls = { workspace = true, features = ["tls12"] }
+tokio-rustls.workspace = true
+axum.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+anyhow.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
+subtle.workspace = true
+argon2.workspace = true
+# OS randomness for `network keygen` (the admin key; never used inside the node).
+getrandom = "0.4"
+# O_NOFOLLOW for the pidfile (src/process.rs).
+libc.workspace = true
+# The admin API's HTTP server: axum's router on hyper with a header read timeout (src/admin.rs).
+hyper = { version = "1.13.1", features = ["http1", "server", "client"] }
+# Request and answer bodies of the policy service client (src/policy/client.rs).
+http-body-util = "0.1.5"
+# Wipes the handover blob that carries kTLS traffic secrets (src/handover).
+zeroize.workspace = true
+hyper-util = { version = "0.1.22", features = ["tokio", "service"] }
+# Reverse DNS + forward confirmation of client addresses (src/lookup.rs: no resolver was in the tree).
+hickory-resolver = "0.26"
+# Sec-WebSocket-Accept of WebSocket client listeners (src/ws.rs).
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+rcgen.workspace = true
+tower = { version = "0.5.3", features = ["util"] }
+# tests/examples.rs loads examples/service.toml through the service member's loader.
+ircu3-service = { path = "../service" }
+
+[[bench]]
+name = "handover"
+harness = false
+
+[features]
+default = []
+# Mutating admin test endpoints (/inject, /audit, /clock); never in release images.
+test-control = []
+
+[lints]
+workspace = true

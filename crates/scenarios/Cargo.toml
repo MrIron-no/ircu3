@@ -1,0 +1,23 @@
+[package]
+name = "ircu3-scenarios"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ircu3-harness.workspace = true
+ircu3-core.workspace = true
+ircu3-node.workspace = true
+ircu3-sim.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Builds the core with the deliberate arrival-order bug (see `just mutation-check`).
+mutation-arrival-order = ["ircu3-core/mutation-arrival-order"]

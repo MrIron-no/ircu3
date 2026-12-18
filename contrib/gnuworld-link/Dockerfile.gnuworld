@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1
+# Copied from undernet-development-env/Dockerfile.gnuworld for ircu3 P10 link
+# tests. Changes: private BuildKit cache ids (ircu3-gw-*), and the
+# render-and-run.sh wrapper that renders etc templates from the environment.
+
+FROM debian:trixie AS build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  build-essential \
+  autoconf \
+  automake \
+  libtool \
+  postgresql-common-dev \
+  liboath-dev \
+  libpq-dev \
+  liblog4cplus-dev \
+  libpcre2-dev \
+  libssl-dev \
+  pkgconf \
+  libltdl-dev \
+  ca-certificates \
+  ccache \
+  rsync \
+  && rm -rf /var/lib/apt/lists/*
+
+# 1 builds GNUWorld with NEW_IRCU_FEATURES (include/gnuworld_config.h): the TLS fingerprint after +z, AC updates,
+# SASL and network config. It must match the ircu3 gateway's [p10] network_features. Default 0, as GNUWorld ships.
+ARG GNUWORLD_NEW_IRCU_FEATURES=0
+
+COPY scripts/docker-incremental-build.sh scripts/gnuworld-features.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-incremental-build.sh /usr/local/bin/gnuworld-features.sh
+
+# Source comes from the "src" additional build context (./gnuworld or GNUWORLD_SRC).
+# Work tree + ccache are BuildKit caches so edits only trigger incremental make.
+RUN --mount=type=bind,from=src,source=.,target=/src-ro,ro \
+    --mount=type=cache,id=ircu3-gw-gnuworld-work-v1,target=/work \
+    --mount=type=cache,id=ircu3-gw-gnuworld-ccache-v1,target=/root/.ccache \
+    SRC_RO=/src-ro \
+    WORK=/work \
+    POST_SYNC=gnuworld-features.sh \
+    CONFIGURE_ARGS='--prefix=/gnuworld --enable-modules=cservice,ccontrol,openchanfix,dronescan,debug --enable-ltdl-convenience --with-log4cplus --with-log4cplus-lib=$(pkgconf --variable=libdir log4cplus) --with-log4cplus-include=/usr/include --with-liboath-lib=/usr/lib' \
+    docker-incremental-build.sh
+
+FROM debian:trixie-slim
+
+ARG GNUWORLD_NEW_IRCU_FEATURES=0
+# scripts/harness-link.sh checks it against the gateway's [p10] network_features.
+LABEL org.ircu3.gnuworld.new-ircu-features=$GNUWORLD_NEW_IRCU_FEATURES
+
+EXPOSE 4400/tcp 6667/tcp 6669/tcp
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  libpq5 \
+  liblog4cplus-2.0.5t64 \
+  liboath0t64 \
+  libltdl7 \
+  libpcre2-8-0 \
+  libssl3t64 \
+  openssl \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -r gnuworld && useradd -r -s /usr/sbin/nologin -d /gnuworld -g gnuworld gnuworld
+
+COPY --from=build --chown=gnuworld:gnuworld /gnuworld /gnuworld
+COPY scripts/gnuworld-entrypoint.sh /usr/local/bin/gnuworld-entrypoint.sh
+COPY scripts/render-and-run.sh /usr/local/bin/render-and-run.sh
+
+RUN install -o gnuworld -g gnuworld -dm755 /gnuworld/log \
+  && chmod +x /usr/local/bin/gnuworld-entrypoint.sh /usr/local/bin/render-and-run.sh
+
+WORKDIR /gnuworld/bin
+ENTRYPOINT ["/usr/local/bin/render-and-run.sh"]

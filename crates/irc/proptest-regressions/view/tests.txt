@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 752290112fdf5b1e48c218413ff027dbbdb006baa92d827a4d3344f04fd48f20 # shrinks to (s, me) = (State { rules_version: 1, users: {SessionId(1): User { nick: "u0", ident: "~u0", host: "u0.host", owner: OriginId { server: ServerId(1), incarnation: Incarnation(1) }, generation: Generation(0), realname: "", account: None, away: None, channels: {} }}, nicks: {"u0": SessionId(1)}, probes: {}, excluded: {}, restarted: {}, channels: {} }, SessionId(1)), vis = {}

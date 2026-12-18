@@ -1,0 +1,190 @@
+//! Service members in the node (docs/design/service-members.md).
+//!
+//! - **Injection.** A node that is a service member of the applied config builds its inject ops into events without
+//!   the operator and owner checks of the ordinary path (`node/parity.rs`): its authority is its grant, not an
+//!   operator's. The would-be event is checked with [`ircu3_core::service::refusal`] against the current state (the
+//!   same check apply runs), so the caller is told at once (`Output::Refused`, "service: <why>"); apply keeps the last
+//!   word, as an event ordered before may change what it finds.
+//! - **Rules activation.** Service members never count for the gate (`NetworkConfig::activation_ids`) and never
+//!   activate a version themselves: a stale service cannot hold the network's rules back (it halts on a version it
+//!   does not support, as any node, until it is upgraded).
+
+use ircu3_core::event::{Event, Payload};
+use ircu3_core::ids::SessionId;
+use ircu3_core::service;
+
+use super::{Node, inject, p10, resume};
+use crate::io::{InjectOp, Output, RequestId};
+
+impl Node {
+    /// This node is a service member of its applied network config.
+    pub fn is_service_member(&self) -> bool {
+        self.log
+            .state()
+            .network
+            .as_ref()
+            .is_some_and(|n| n.is_service(self.me.server))
+    }
+
+    /// `Input::Inject` on a service member, once the common gates (ready, not halted) passed: refused when the grant
+    /// refuses the event, else created.
+    pub(super) fn service_inject(&mut self, request: RequestId, op: InjectOp) {
+        let refuse = |node: &mut Node, reason: String| {
+            node.out.push(Output::Refused { request, reason });
+        };
+        if super::hydra::is_hydra_op(&op)
+            || resume::is_resume_op(&op)
+            || p10::is_p10_op(&op)
+            || matches!(op, InjectOp::Address { .. })
+        {
+            return refuse(
+                self,
+                format!("service: {}", service::Refusal::NotForServices),
+            );
+        }
+        let (payload, session) = service_payload(op);
+        let session = session.map(|sid| (sid, self.current_generation(sid)));
+        let candidate = Event {
+            origin: self.me,
+            seq: self.own.next_seq,
+            // The stamp `create_event` will give it.
+            stamp: self.hlc.clone().now(self.now.wall_ms),
+            session,
+            payload,
+        };
+        if let Some(why) = service::refusal(self.log.state(), &candidate) {
+            self.counters.service_refused_local += 1;
+            return refuse(self, format!("service: {why}"));
+        }
+        self.create_event(candidate.payload, session, Some(request));
+    }
+}
+
+/// The event of a service member's inject op, unchecked (apply decides): the ordinary mapping, and the parity ops'
+/// payloads without the operator and owner checks of `Node::parity_payload`.
+fn service_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
+    match op {
+        InjectOp::Introduce {
+            session,
+            nick,
+            ident,
+            host,
+            ip,
+            realname,
+            account,
+            umodes,
+            tls,
+            invisible,
+            // A pseudo-user is never a Hydra session: a service member introduces it as an ordinary user.
+            hydra: _,
+        } => (
+            Payload::UserIntroduce {
+                session,
+                nick,
+                ident,
+                host,
+                ip,
+                realname,
+                account,
+                umodes,
+                tls,
+                invisible,
+            },
+            Some(session),
+        ),
+        InjectOp::Account {
+            session,
+            account,
+            id,
+            flags,
+        } => (
+            Payload::UserAccount {
+                session,
+                account,
+                id,
+                flags,
+            },
+            Some(session),
+        ),
+        InjectOp::Kill {
+            session,
+            target,
+            reason,
+        } => (
+            Payload::UserKill {
+                session,
+                target,
+                reason,
+            },
+            Some(session),
+        ),
+        InjectOp::OperMode {
+            session,
+            channel,
+            changes,
+        } => (
+            Payload::OperMode {
+                session,
+                channel,
+                changes,
+            },
+            Some(session),
+        ),
+        InjectOp::ClearMode {
+            session,
+            channel,
+            modes,
+        } => (
+            Payload::ClearMode {
+                session,
+                channel,
+                modes,
+            },
+            Some(session),
+        ),
+        InjectOp::Gline {
+            session,
+            mask,
+            reason,
+            expire_ms,
+            lifetime_ms,
+            active,
+        } => (
+            Payload::GlineSet {
+                session,
+                mask,
+                reason,
+                expire_ms,
+                lifetime_ms,
+                active,
+            },
+            Some(session),
+        ),
+        InjectOp::Jupe {
+            session,
+            server,
+            reason,
+            expire_ms,
+            active,
+        } => (
+            Payload::JupeSet {
+                session,
+                server,
+                reason,
+                expire_ms,
+                active,
+            },
+            Some(session),
+        ),
+        InjectOp::Reveal { session, channel } => {
+            (Payload::ChannelReveal { session, channel }, Some(session))
+        }
+        InjectOp::Silence { session, changes } => {
+            (Payload::UserSilence { session, changes }, Some(session))
+        }
+        InjectOp::Realname { session, realname } => {
+            (Payload::UserRealname { session, realname }, Some(session))
+        }
+        other => inject::inject_payload(other),
+    }
+}
