@@ -72,6 +72,12 @@ fn run(name: &str, features: bool) {
         eprintln!("SKIP {name}: IRCU3_DOCKER is not 1");
         return;
     }
+    // The ircu2 image is built from an ircu2 checkout by `just gateway-ircu2`, which sets this; the other Docker
+    // runs (CI's included) have no ircu2 to link.
+    if std::env::var_os("IRCU3_IRCU2_IMAGE").is_none() {
+        eprintln!("SKIP {name}: IRCU3_IRCU2_IMAGE is not set (run it with `just gateway-ircu2`)");
+        return;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

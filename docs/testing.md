@@ -92,7 +92,7 @@ Test-only; never reuse them.
 | `IRCU3_IMAGE` | Image for the Docker backend (default `ircu3:test`) |
 | `IRCU2_DIR` | ircu2 source tree `just ircu2-diff` builds its Docker image from (default `../ircu2`) |
 | `IRCU2_IMAGE` | Tag of that image (default `ircu2:diff`) |
-| `IRCU3_IRCU2_IMAGE` | The ircu2 image of `gateway_ircu2` (default `ircu2:conf`; `just gateway-ircu2` builds it from `IRCU2_DIR`), see "P10 gateway against ircu2" |
+| `IRCU3_IRCU2_IMAGE` | The ircu2 image of `gateway_ircu2`; the suite runs only when it is set (`just gateway-ircu2` builds it from `IRCU2_DIR` and sets it), see "P10 gateway against ircu2" |
 | `IRCU3_UPGRADES` | Upgrades of the `upgrade_under_load` scenario (default 100 with `IRCU3_TOPOLOGY=full`, else 10; it always runs the quick topology) |
 | `DOCKER_CONTEXT` | Without `DOCKER_HOST`, the Docker backend talks to this CLI context's daemon (as `docker` does; e.g. `colima-rekey`) |
 | `IRCU3_RELEASE_IMAGE` | Image for the release-build probe in `docker_adversarial` (default `ircu3:release`) |

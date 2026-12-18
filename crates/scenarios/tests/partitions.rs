@@ -279,7 +279,9 @@ fn a_heal_under_200ms_delay_converges_promptly() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    for seed in ircu3_sim::seed_range_capped(3) {
+    // At most 200 seeds even under a larger SIM_SEEDS: each runs the full topology with 200 ms on every link, about
+    // 0.6 s, and 1,000 of them would not fit the per-test timeout.
+    for seed in ircu3_sim::seed_range_capped(3).take(200) {
         let body = async |ctx: &mut Ctx| -> anyhow::Result<()> {
             ctx.start().await?;
             ctx.wait_ready().await?;
