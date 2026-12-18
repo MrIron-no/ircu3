@@ -3,10 +3,9 @@
 #
 #   netconfig-deploy [options] [network.toml]          (default: ./network.toml)
 #
-# Steps: fetch the running chain from a member's admin API, sign the file against it (`ircd network sign --current`,
-# so the new version is newer than the running one whatever this machine's clock says), post it, wait until the
-# member reports it as the chain's head, and optionally copy the file to the members' /etc/ircu3/network.toml so a
-# member that starts from disk starts from it.
+# Steps: sign the file (`ircd network sign`; its version is the signing time), post it to a member's admin API, wait
+# until the member reports it as the chain's head, and optionally copy the file to the members'
+# /etc/ircu3/network.toml so a member that starts from disk starts from it.
 #
 # Options (environment variable in brackets):
 #   --key FILE         the network admin key            [IRCU3_ADMIN_KEY, default ./admin.key]
@@ -15,10 +14,11 @@
 #   --ssh HOST         reach the admin API through an SSH tunnel to HOST (the URL is then as seen from HOST)
 #   --copy DEST        after it is accepted, copy the file to DEST (scp syntax, e.g. root@hub1:/etc/ircu3/network.toml);
 #                      repeatable
-#   --out DIR          where the fetched chain and the signed file are kept  [default ./netconfig-history]
-#   --no-fetch         sign without the running chain: the version is the signing time, so this machine's clock
-#                      must be ahead of the version the network runs (else the member answers "not newer")
-#   --dry-run          fetch and sign, but do not post
+#   --out DIR          where the signed file (and a fetched chain) are kept  [default ./netconfig-history]
+#   --fetch            sign against the running chain fetched from the member (`--current`), so the new version is
+#                      newer than the running one even if this machine's clock is behind; without it a slow clock
+#                      gets "not newer" from the member and nothing changes
+#   --dry-run          sign, but do not post
 #   --yes              do not ask before posting
 #
 # Needs: ircd (on PATH or IRCD=/path/to/ircd), curl, and ssh/scp for --ssh/--copy. The token is never printed.
@@ -33,7 +33,7 @@ ssh_host=""
 copies=()
 out="./netconfig-history"
 dry_run=0
-fetch=1
+fetch=0
 yes=0
 input=""
 ircd="${IRCD:-ircd}"
@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
         --copy) copies+=("$2"); shift 2;;
         --out) out="$2"; shift 2;;
         --dry-run) dry_run=1; shift;;
-        --no-fetch) fetch=0; shift;;
+        --fetch) fetch=1; shift;;
         --yes|-y) yes=1; shift;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
         -*) die "unknown option $1 (see --help)";;

@@ -8,8 +8,8 @@ build:
 install *args:
     contrib/scripts/install {{args}}
 
-# Sign network.toml against the running chain and post it to a member (contrib/scripts/netconfig-deploy --help):
-# just netconfig-deploy --key admin.key --url http://127.0.0.1:8080 --token-file token network.toml
+# Sign ./network.toml with ./admin.key and post it to a member (contrib/scripts/netconfig-deploy --help):
+# just netconfig-deploy [--ssh hub1.example.net] [--token-file token] [--fetch]
 netconfig-deploy *args:
     contrib/scripts/netconfig-deploy {{args}}
 

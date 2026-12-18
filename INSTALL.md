@@ -486,16 +486,16 @@ An upgrade of a server with TLS connections needs kTLS: with `[upgrade] enabled 
 - **Network config changes** (members, links, network-wide settings) are signed by the admin and posted to any
   server, independently of a binary upgrade; see
   [Network config and membership changes](docs/operating.md#network-config-and-membership-changes-networktoml).
-  `just netconfig-deploy` does it in one step: it fetches the running chain from a member, signs `network.toml`
-  against it, posts it, waits until the member serves it, and can copy the file to the members' `/etc/ircu3`:
+  `just netconfig-deploy` does it in one step: it signs `./network.toml` with `./admin.key`, posts it to a member,
+  waits until the member serves it, and can copy the file to the members' `/etc/ircu3`:
 
   ```sh
   just netconfig-deploy --key admin.key --ssh hub1.example.net --token-file hub1.token \
       --copy root@hub1.example.net:/etc/ircu3/network.toml network.toml
   ```
 
-  `--ssh` reaches the member's admin API (which listens on 127.0.0.1) through an SSH tunnel; `--dry-run` signs
-  without posting. See `contrib/scripts/netconfig-deploy --help`.
+  `--ssh` reaches the member's admin API (which listens on 127.0.0.1) through an SSH tunnel; `--fetch` signs against
+  the running chain, for a signing machine whose clock may be behind; `--dry-run` signs without posting. See `contrib/scripts/netconfig-deploy --help`.
 - The order of a rolling upgrade, and how builds of different releases link, are in
   [Upgrading](docs/operating.md#upgrading); the mechanism, its limits and the Docker test builds are in
   [Hot reload](docs/operating.md#hot-reload).
