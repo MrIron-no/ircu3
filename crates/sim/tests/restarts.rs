@@ -561,6 +561,61 @@ fn a_server_stranded_on_a_branch_rejoins_and_becomes_visible() {
     assert!(stranded > 0, "no seed stranded a server");
 }
 
+/// A server stranded on a branch whose only peers are outside their own branch's side. h3 partitions itself off
+/// alone, l2 (linked to h2 and h3 only) restarts and joins h3's branch by snapshot from outside its side, then h2, h3
+/// and l3 die together: h1 and l1 partition to a branch of their own, and h2, l3 and h3 restart and join it by snapshot
+/// from outside its side. l2 is stranded (h3's old incarnation is gone), but both its peers are outside their side, and
+/// they cannot be taken in while l2's group stands apart (the leader takes no one in while a heal is held), nor can
+/// that heal go on (l2 has no side to offer). l2 must take its peers' snapshot anyway: the branch they are on has a
+/// server of its side in reach, whose leader takes l2 in. Before, it waited for a peer inside its side, which only an
+/// unrelated periodic checkpoint (10 minutes) brought about. Seed 650 of the random runs.
+#[test]
+fn a_server_stranded_behind_peers_outside_their_side_rejoins() {
+    let seed = 650;
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut w = world(seed);
+    hydra_session(&mut w, seed, "l2", &["l1", "h3"]);
+    w.kill("l2");
+    w.run_for_ms(6_194);
+    w.restart("l2", config("l2"));
+    w.run_for_ms(8_361);
+    w.partition(&[names(&["h1", "h2", "l3"]), names(&["h3", "l1", "l2"])]);
+    w.run_for_ms(2_957);
+    w.heal();
+    w.run_for_ms(3_666);
+    for (victims, down_ms, stagger_ms, gap_ms) in [
+        (["l3", "l1", "l2"], 3_389, 2_561, 4_550),
+        (["h2", "l3", "h3"], 8_208, 2_816, 10_487),
+    ] {
+        for v in victims {
+            w.kill(v);
+        }
+        w.run_for_ms(down_ms);
+        for v in victims {
+            w.restart(v, config(v));
+            w.run_for_ms(stagger_ms);
+        }
+        w.run_for_ms(gap_ms);
+    }
+    assert!(
+        await_all_visible(&mut w, 30_000).is_some(),
+        "not every server visible everywhere\n{}",
+        visibility(&w)
+    );
+    assert!(
+        w.snapshot("l2").expect("alive").counters.stranded_rejoins > 0,
+        "l2 was not stranded: the scenario no longer covers the case\n{}",
+        visibility(&w)
+    );
+    for (i, (n, _)) in NODES.iter().enumerate() {
+        assert!(
+            registers(&mut w, n, &format!("u{i}")),
+            "{n} registers no client\n{}",
+            visibility(&w)
+        );
+    }
+}
+
 /// Random restart sequences of any servers end with every server visible everywhere and registering clients.
 #[test]
 fn random_restart_sequences_end_with_every_server_visible() {

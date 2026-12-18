@@ -149,8 +149,9 @@ impl Node {
 
     /// A stranded node (`Split::stranded_for`: outside its branch's side, and no reachable server of that side on the
     /// branch, for the offer TTL) takes a snapshot of a ready peer on another branch, preferring one inside its own
-    /// branch's side as its Hello reported it, as a node joining by snapshot does. It then reports that branch, whose
-    /// leader takes it in with a growth checkpoint, or whose heal can go on without it (it takes no role there either,
+    /// branch's side as its Hello reported it, as a node joining by snapshot does; a peer outside its side only while
+    /// a server of that side is in reach on its branch. It then reports that branch, whose leader takes it in with a
+    /// growth checkpoint, or whose heal can go on without it (it takes no role there either,
     /// but its group is no longer one no one can offer). Such a node got there by joining a branch whose side servers
     /// all moved on later (a server restarted while the network was split, then cut off with that branch's last
     /// in-side server elsewhere): nothing else ever brings it back, it is reachable but never visible to anyone, and
@@ -188,18 +189,35 @@ impl Node {
             return false;
         }
         let branch = self.log.branch_id();
+        let reachable = self.liveness.reachable();
         let peer = self
             .links
             .values()
             .filter_map(|l| {
                 let h = l.hello.as_ref().filter(|h| h.ready)?;
                 let reported = self.split.reported_branch(l.peer).unwrap_or(h.branch);
+                if reported == branch {
+                    return None;
+                }
                 // Its Hello's side describes the branch it reports now only if it did not move since.
-                let inside =
-                    h.branch != reported || h.side.as_ref().is_none_or(|s| s.contains(&l.peer));
-                (reported != branch && inside).then_some(l.peer)
+                let side = h.side.as_ref().filter(|_| h.branch == reported);
+                let inside = side.is_none_or(|s| s.contains(&l.peer));
+                // A peer that joined its branch from outside the side will do as well while a server of that side is
+                // in reach on that branch: its leader takes this node in with the peer. A node whose only peers are
+                // such servers (a leaf whose hubs all restarted onto that branch) would otherwise wait for good, since
+                // its own group, which can never offer, holds back the growth checkpoint that would take them in. A
+                // branch with no server of its side in reach is stranded itself and is no way out.
+                let taken_in = inside
+                    || side.is_some_and(|s| {
+                        s.iter().any(|x| {
+                            reachable.contains(x)
+                                && self.split.reported_branch(*x) == Some(reported)
+                        })
+                    });
+                taken_in.then_some((!inside, l.peer))
             })
-            .min();
+            .min()
+            .map(|(_, peer)| peer);
         let Some(peer) = peer else {
             return false;
         };

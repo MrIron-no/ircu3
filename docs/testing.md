@@ -543,6 +543,9 @@ what the warning reports.
   an observer on h1; split `[h1 l3] | [h2 h3 l1 l2]` for 10 or 40 s; once the observer sees the user's netjoin, every
   channel line either sends reaches the other.
 - `a_server_stranded_on_a_branch_rejoins_and_becomes_visible` (split-semantics.md, "A stranded server").
+- `a_server_stranded_behind_peers_outside_their_side_rejoins`: the same with every peer of the stranded leaf (both its
+  hubs) restarted onto a branch whose side they are not in yet; it rejoins through them, since a server of that side
+  is in reach.
 - `random_restart_sequences_end_with_every_server_visible`,
   `random_restarts_and_partitions_with_a_hydra_session_end_with_every_server_visible`: 2-6 rounds of one to three
   servers of any role killed and restarted, and (second case) random two-way partitions and a Hydra session.
