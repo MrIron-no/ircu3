@@ -2394,6 +2394,45 @@ fn random_link_run(seed: u64, steps: usize, mix: Mix) -> [u8; 32] {
     w.trace_hash()
 }
 
+/// A mesh client's `WHOIS <nick> <nick>` of a P10 user asks the user's own server (ircu2 `m_whois.c` 399
+/// `hunt_server_cmd`): the border sends `W <server> :<nick>` from the asker's numnick, and that server's numerics,
+/// its `317` among them, come back to the asker on its own member.
+fn remote_whois_of_p10_user(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let bob = client(&mut w, "h2", "bob");
+    w.with_p10_peer(|p, now| {
+        p.add_user(Some(sn(LEAF_NUM)), &NewUser::plain("carol"), now);
+    });
+    settle(&mut w, seed, "remote_whois_of_p10_user: linked");
+    let before = w.p10_peer().expect("peer").received.len();
+    let lines = lines_after(&mut w, bob, "WHOIS carol carol", 1_000);
+    let peer = w.p10_peer().expect("peer");
+    let bob_n = peer.user("bob").expect("bob on the tree");
+    let asked = format!("{bob_n} W {} :carol", sn(LEAF_NUM));
+    assert!(
+        peer.received[before..].contains(&asked),
+        "seed {seed}: {asked} not sent: {:?}; bob got {lines:?}",
+        &peer.received[before..]
+    );
+    for code in ["311", "312", "317", "318"] {
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with(&format!(":{LEAF} {code} bob carol "))),
+            "seed {seed}: no {code}: {lines:?}"
+        );
+    }
+    settle(&mut w, seed, "remote_whois_of_p10_user");
+    w.trace_hash()
+}
+
+#[test]
+fn p10_remote_whois_of_p10_user() {
+    remote_whois_of_p10_user(28);
+}
+
 #[test]
 fn p10_burst_both_ways() {
     burst_both_ways(1);
@@ -3291,7 +3330,7 @@ fn new_member_netjoin(seed: u64) -> [u8; 32] {
     assert_eq!(seen.len(), 3, "seed {seed}: {seen:?}");
     assert!(
         seen[0].starts_with(&format!("{mesh} S {name} 2 0 "))
-            && seen[0].ends_with(&format!(" J10 {h4}]]] +6 :the mesh")),
+            && seen[0].ends_with(&format!(" J10 {h4}]]] +6 :ircu3 mesh server")),
         "seed {seed}: {seen:?}"
     );
     assert_eq!(

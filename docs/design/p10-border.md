@@ -615,8 +615,9 @@ server of §2
 | the Hydra server | `hydra.<p10.name>` | N + 1023 (`p10::HYDRA_SERVER_OFFSET`) | the gateway |
 
 Every member's server sits directly under the gateway (hop 2 from the P10 uplink): no nesting, so no cascaded
-`SQUIT`s. The member servers and the Hydra server announce the `6` flag and the full capacity (`]]]`); their
-description is `p10.description` (the Hydra server's is `Hydra sessions`). `ircu3_p10::project::mesh_servers` derives
+`SQUIT`s. The member servers and the Hydra server announce the `6` flag and the full capacity (`]]]`); the member
+servers' description is `project::MEMBER_DESCRIPTION` ("ircu3 mesh server", what mesh clients see for them too), the
+Hydra server's `Hydra sessions`; `p10.description` is the gateway's own server's. `ircu3_p10::project::mesh_servers` derives
 the set from the replicated state, so every node projects the same tree.
 
 **Why N + 1023 for the Hydra server.** Member ids are chosen by the network's administrator and are commonly small

@@ -635,6 +635,15 @@ impl SimP10Peer {
                 self.xquery(params, now);
                 return;
             }
+            Body::Other {
+                command: Command::Whois,
+                params,
+            } => {
+                if let Some(Source::User(asker)) = m.source {
+                    self.ms_whois(asker, params);
+                }
+                return;
+            }
             _ => {}
         }
         // State before, for the bounces.
@@ -938,6 +947,55 @@ impl SimP10Peer {
         };
         let line = format!("{} XR {our} {routing} :{reply}", svc.server);
         self.raw(line);
+    }
+
+    /// ircu2's `ms_whois` (`ircd/m_whois.c` 459-528) for a mesh user's `W <server> :<list>`, answered by the tree's
+    /// server `<server>` (the tree holds every server, so `hunt_server_cmd` needs no forwarding): per nick `311`,
+    /// `312` and, for a user of that server (`MyConnect`, `do_whois` 229-233 with `parc >= 3`), `317` with no idle
+    /// time and the nick's TS as signon; `401` for an unknown nick; one `318` for the list.
+    fn ms_whois(&mut self, asker: ClientNumeric, params: &[String]) {
+        let [target, list] = params else {
+            return;
+        };
+        let Some(yy) = self.mirror.find_server(target) else {
+            return;
+        };
+        let mut lines = Vec::new();
+        for nick in list.split(',').filter(|n| !n.is_empty()) {
+            let found = self
+                .mirror
+                .find_nick(nick)
+                .and_then(|n| Some((n, self.mirror.users.get(&n)?)));
+            let Some((n, u)) = found else {
+                lines.push(format!("{yy} 401 {asker} {nick} :No such nick"));
+                continue;
+            };
+            lines.push(format!(
+                "{yy} 311 {asker} {} {} {} * :{}",
+                u.nick, u.user, u.host, u.realname
+            ));
+            let server = self
+                .mirror
+                .servers
+                .get(&n.server)
+                .or_else(|| self.mirror.ours.get(&n.server));
+            if let Some(s) = server {
+                lines.push(format!(
+                    "{yy} 312 {asker} {} {} :{}",
+                    u.nick, s.name, s.description
+                ));
+            }
+            if n.server == yy {
+                lines.push(format!(
+                    "{yy} 317 {asker} {} 0 {} :seconds idle, signon time",
+                    u.nick, u.ts
+                ));
+            }
+        }
+        lines.push(format!("{yy} 318 {asker} {list} :End of /WHOIS list."));
+        for line in lines {
+            self.raw(line);
+        }
     }
 
     /// A relayed SASL step for the [`SaslService`] (`cservice::doXQSASL`, `PLAIN` only).

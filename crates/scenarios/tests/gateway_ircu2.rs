@@ -755,13 +755,34 @@ impl Suite<'_> {
         reference: usize,
         viewers: &[usize],
     ) -> Vec<String> {
-        let want = self.view(reference, query, end).await;
+        self.same_view_but(what, query, end, &[], reference, viewers)
+            .await
+    }
+
+    /// [`Self::same_view`] without the reply lines whose numeric is in `skip` (lines that depend on where the viewer
+    /// is, not on the state).
+    async fn same_view_but(
+        &mut self,
+        what: &str,
+        query: &str,
+        end: &[&str],
+        skip: &[&str],
+        reference: usize,
+        viewers: &[usize],
+    ) -> Vec<String> {
+        let keep = |lines: Vec<String>| -> Vec<String> {
+            lines
+                .into_iter()
+                .filter(|l| !skip.iter().any(|n| l.starts_with(&format!("{n} "))))
+                .collect()
+        };
+        let want = keep(self.view(reference, query, end).await);
         let ref_label = self.c[reference].label();
         for &v in viewers {
             if v == reference {
                 continue;
             }
-            let got = self.view(v, query, end).await;
+            let got = keep(self.view(v, query, end).await);
             let on = self.c[v].label();
             self.r.check(
                 what,
@@ -855,11 +876,15 @@ impl Suite<'_> {
             .find(|&v| v != target && self.side_of(v) == side)
             .unwrap_or(viewers[0]);
         let others: Vec<usize> = viewers.iter().copied().filter(|&v| v != target).collect();
+        // The one-argument WHOIS shows `317` only to a viewer on the target's own server, in ircu2
+        // (`ircd/m_whois.c` 229-233) as on the mesh; the two-argument form below asks that server, so every viewer
+        // gets it there.
         let want = self
-            .same_view(
+            .same_view_but(
                 &format!("state WHOIS {nick}"),
                 &format!("WHOIS {nick}"),
                 &["318"],
+                &["317"],
                 reference,
                 &others,
             )

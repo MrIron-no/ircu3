@@ -29,8 +29,9 @@ use crate::numeric;
 use crate::server::Asker;
 use crate::server::{ConnId, LocalUser, Server};
 
-/// Server description of `312` and comment of `351`.
-pub const SERVER_INFO: &str = "ircu3 mesh server";
+/// Server description of `312` and comment of `351`, the same for every member; the P10 border shows members'
+/// servers with it.
+pub const SERVER_INFO: &str = ircu3_p10::project::MEMBER_DESCRIPTION;
 
 /// One query of one client, with what the visibility rules need.
 pub(crate) struct Query<'a> {

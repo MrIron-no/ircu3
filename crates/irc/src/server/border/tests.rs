@@ -807,12 +807,13 @@ fn bursts_go_both_ways_and_eb_is_answered_ea() {
     b.gnuworld_links();
     let ours = b.take_link();
     // A flat tree behind our server (p10-border.md "Presentation to P10"): hub2 (id 3) at 1 + 3 = `AE`, the Hydra
-    // server at 1 + 1023 = `QA`; the gateway member (hub1) is no server of its own. Users come from their server.
+    // server at 1 + 1023 = `QA`; the gateway member (hub1) is no server of its own. A member's server is described as
+    // the mesh's clients see it, not with the gateway's `[p10] description`. Users come from their server.
     let servers: Vec<&String> = ours.iter().filter(|l| l.starts_with("AB S ")).collect();
     assert_eq!(
         servers,
         [
-            "AB S hub2.testnet 2 0 1767225600 P10 AE]]] +6 :the ircu3 mesh",
+            "AB S hub2.testnet 2 0 1767225600 P10 AE]]] +6 :ircu3 mesh server",
             "AB S hydra.mesh.testnet 2 0 1767225600 P10 QA]]] +6 :Hydra sessions"
         ]
     );
@@ -1633,7 +1634,10 @@ fn a_p10_whois_of_a_mesh_user_is_answered() {
     let lines = b.take_link();
     assert_eq!(lines[0], "AB 311 AzAAA alice alice 192.0.2.1 * :Real alice");
     // The P10 server alice is on: hub2's (p10-border.md "Presentation to P10").
-    assert_eq!(lines[1], "AB 312 AzAAA alice hub2.testnet :the ircu3 mesh");
+    assert_eq!(
+        lines[1],
+        "AB 312 AzAAA alice hub2.testnet :ircu3 mesh server"
+    );
     assert_eq!(lines[2], "AB 301 AzAAA alice :lunch");
     assert_eq!(
         lines.last().map(String::as_str),

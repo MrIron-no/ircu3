@@ -383,6 +383,10 @@ fn mesh_servers_are_a_flat_tree_behind_the_gateway() {
         "the gateway member s5 is no server of its own"
     );
     assert_eq!(servers[&sn("P]")].description, HYDRA_DESCRIPTION);
+    // A member's server carries the description the member gives itself (`312`, `LINKS`), not the gateway's.
+    for n in ["AB", "AC"] {
+        assert_eq!(servers[&sn(n)].description, MEMBER_DESCRIPTION, "{n}");
+    }
     // A partition leaving s2 out drops its server; a soft split keeps it (P10 sees only the second stage).
     state.side = Some(BTreeSet::from([ServerId(1), ServerId(5)]));
     assert!(!mesh_servers(&state).contains_key(&sn("AC")));

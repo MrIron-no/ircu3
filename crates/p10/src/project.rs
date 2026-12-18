@@ -71,6 +71,11 @@ impl Default for ProjectOpts {
 /// The description of the virtual Hydra server's `SERVER` line.
 pub const HYDRA_DESCRIPTION: &str = "Hydra sessions";
 
+/// The description of a member's `SERVER` line: the one every member gives itself and every other member in `312`,
+/// `351` and `LINKS`, so P10 clients see a member's server as the mesh's clients do. The network config's
+/// `[p10] description` describes the gateway's own server only.
+pub const MEMBER_DESCRIPTION: &str = "ircu3 mesh server";
+
 /// The desired peer view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
@@ -123,7 +128,7 @@ pub fn mesh_servers(state: &State) -> BTreeMap<ServerNumeric, MServer> {
         if member_shown(state, id)
             && let Some(n) = ServerNumeric::from_core(numeric)
         {
-            out.insert(n, server(name, &p10.description));
+            out.insert(n, server(name, MEMBER_DESCRIPTION));
         }
     }
     if let Some(n) = p10.hydra_numeric().and_then(ServerNumeric::from_core) {
