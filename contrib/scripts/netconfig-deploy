@@ -87,7 +87,17 @@ if [ -n "$ssh_host" ]; then
     url="$scheme://127.0.0.1:$lport"
 fi
 
-api() { curl -fsS "${auth[@]}" "$@"; }
+# GET from the admin API: the body on success, else a message saying why.
+api() {
+    local out code
+    out="$(curl -sS -w '\n%{http_code}' "${auth[@]}" "$url$1")" || die "cannot reach the member's admin API at $url"
+    code="${out##*$'\n'}"
+    case "$code" in
+        200) printf '%s\n' "${out%$'\n'*}";;
+        401) die "the admin token is missing or wrong (--token-file, or IRCU3_ADMIN_TOKEN)";;
+        *) die "GET $1 answered HTTP $code: ${out%$'\n'*}";;
+    esac
+}
 
 mkdir -p "$out"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -96,7 +106,7 @@ signed="$out/signed-$stamp.json"
 
 if [ "$fetch" = 1 ]; then
     echo "fetching the running chain from the member ..."
-    api "$url/network-chain" > "$chain" || die "GET /network-chain failed (URL, token, or the member is down)"
+    api /network-chain > "$chain"
     "$ircd" network sign --key "$key" --current "$chain" --out "$signed" "$input"
 else
     "$ircd" network sign --key "$key" --out "$signed" "$input"
@@ -112,14 +122,60 @@ if [ "$yes" != 1 ]; then
     case "$answer" in y|Y|yes) ;; *) die "not posted";; esac
 fi
 
-echo "posting ..."
+echo "posting to $url ..."
+# The member's answer in words: `200 {"accepted":true,"confirmed":true,"origin","seq"}`, `202` the same with
+# "confirmed":false, `409 {"accepted":false,"error":<reason>}`, and the API's own errors.
+explain='
+import json, sys
+code, body, url = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    j = json.loads(body)
+except ValueError:
+    j = {}
+reason = j.get("error", body.strip() or "no answer")
+hints = {
+    "not newer": "the version (the signing time) is not newer than the one the network runs: this machine\x27s clock "
+                 "is behind. Fix the clock, or rerun with --fetch to sign against the running chain.",
+    "no majority": "the member does not see a majority of the network\x27s votes (are the hubs linked to each other?). "
+                   "Check with: curl -s " + url + "/summary",
+    "bad signature": "the signature does not verify: the key is not the network\x27s admin key, or the file changed "
+                     "after signing.",
+    "admin key mismatch": "the network\x27s first config must be signed with the key the members pin "
+                          "(network_admin_key in node.toml).",
+    "no admin key configured": "the member has no network_admin_key in its node.toml, so it takes no signed config.",
+    "not ready": "the member is still starting or joining; retry in a few seconds.",
+    "excluded": "the member is excluded from the network; post to another member.",
+}
+if code == "200" and j.get("accepted"):
+    print("accepted and confirmed by the network")
+    sys.exit(0)
+if code == "202" and j.get("accepted"):
+    print("accepted; the member got no confirmation in time, but the change stands and spreads as the hubs ack it")
+    sys.exit(0)
+if code == "409":
+    hint = next((h for k, h in hints.items() if reason.startswith(k)), None)
+    if reason.startswith("halted"):
+        hint = "the member halted; see its log."
+    print(f"refused: {reason}" + (f"\n  {hint}" if hint else ""))
+elif code == "401":
+    print("refused: the admin token is missing or wrong (--token-file, or IRCU3_ADMIN_TOKEN)")
+elif code == "403":
+    print(f"refused: {reason} (use an IP address or localhost in --url)")
+elif code == "400":
+    print(f"refused: the member could not read the signed file: {reason}")
+elif code == "415":
+    print(f"refused: {reason}")
+elif code == "503":
+    print(f"the member is busy or stopped: {reason}; retry")
+else:
+    print(f"unexpected answer HTTP {code}: {reason}")
+sys.exit(1)
+'
 reply="$(curl -sS -w '\n%{http_code}' "${auth[@]}" -H 'content-type: application/json' \
-    --data-binary @"$signed" "$url/network-config")"
+    --data-binary @"$signed" "$url/network-config")" || die "cannot reach the member's admin API at $url"
 code="${reply##*$'\n'}"
 body="${reply%$'\n'*}"
-echo "$body"
-[ "$code" = 200 ] || die "the member refused it (HTTP $code)"
-case "$body" in *'"accepted":true'*) ;; *) die "not accepted";; esac
+python3 -c "$explain" "$code" "$body" "$url" || die "nothing changed; the signed file is kept as $signed"
 
 # The head of the chain the member serves must be what was signed: the highest version of any config in it.
 head_version='
@@ -139,7 +195,7 @@ print(max(configs(json.load(sys.stdin)), default=""))
 want="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config"]["version"])' "$signed" 2>/dev/null || true)"
 if [ -n "$want" ]; then
     for _ in $(seq 30); do
-        head="$(api "$url/network-chain" | python3 -c "$head_version" 2>/dev/null || true)"
+        head="$( (api /network-chain | python3 -c "$head_version") 2>/dev/null || true)"
         [ "$head" = "$want" ] && { echo "the member serves version $want"; break; }
         sleep 1
     done
