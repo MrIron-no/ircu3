@@ -92,6 +92,7 @@ Test-only; never reuse them.
 | `IRCU3_IMAGE` | Image for the Docker backend (default `ircu3:test`) |
 | `IRCU2_DIR` | ircu2 source tree `just ircu2-diff` builds its Docker image from (default `../ircu2`) |
 | `IRCU2_IMAGE` | Tag of that image (default `ircu2:diff`) |
+| `IRCU3_IRCU2_IMAGE` | The ircu2 image of `gateway_ircu2` (default `ircu2:conf`; `just gateway-ircu2` builds it from `IRCU2_DIR`), see "P10 gateway against ircu2" |
 | `IRCU3_UPGRADES` | Upgrades of the `upgrade_under_load` scenario (default 100 with `IRCU3_TOPOLOGY=full`, else 10; it always runs the quick topology) |
 | `DOCKER_CONTEXT` | Without `DOCKER_HOST`, the Docker backend talks to this CLI context's daemon (as `docker` does; e.g. `colima-rekey`) |
 | `IRCU3_RELEASE_IMAGE` | Image for the release-build probe in `docker_adversarial` (default `ircu3:release`) |
@@ -416,6 +417,53 @@ IRCU3_DOCKER=1 cargo nextest run -p ircu3-scenarios --test gateway
 ```
 
 Without `IRCU3_DOCKER=1` it prints a SKIP line. The image must have `ircu3-gateway` (`just docker-build`).
+
+### P10 gateway against ircu2
+
+`crates/scenarios/tests/gateway_ircu2.rs` links a real ircu2 server to the gateway and checks that every event
+initiated on either side comes out on both in its correct form, and that the visible state is the same everywhere.
+The mesh is the quick topology plus one gateway member `gw1` accepting `ircu2.testnet` (`[p10] uplinks`, no U:line on
+the mesh side); ircu2 runs as an extra container on the run's Docker network (`DockerCluster::add_ircu2`) with the
+`ircd.conf` of `ircu3_harness::ircu2::render_conf`: a `Connect` block to `gw1`'s `p10_listen` (the link password of
+the `[[p10_link]]` entry), `hub`, no autoconnect (the test's ircu2 operator sends `CONNECT`), `UWorld` for the mesh's
+P10 server (so mesh account logins apply), the harness operator (`admin` / `admin-secret`), `NODNS`,
+`CONFIG_OPERCMDS`, and head-in-sand off for what the test networks show (`HIS_WHOIS_SERVERNAME`, `HIS_WHO_SERVERNAME`,
+`HIS_WHO_HOPCOUNT`, `HIS_MAP`, `HIS_LINKS`, `HIS_WHOIS_IDLETIME`, `HIS_REMOTE`; the other `HIS_*` features keep IRCu's
+defaults, as on the mesh). The mesh's soft splits end 4 s after their partition (`[test] netsplit_delay_ms`).
+
+Clients: an actor on `hub1`, one on `leaf1` (TLS, logged in as `alice`) and one on ircu2; observers on `hub2`, `leaf2`
+and ircu2; an operator on `hub3` and one on ircu2. Each event is initiated from every actor, and each receiving client's
+line (source, parameters, trailing) is compared with the line the initiator's own server echoes (or the line the
+protocol defines, for messages):
+
+- introduction: WHOIS (`311`, `312`, `313`, `330`, `338` and `671` where they apply, `317` with the signon time from
+  `WHOIS nick nick`) and WHO of every user from every side;
+- channels: creation (the creator opped), JOIN, PART with reason, KICK with reason of a user of either side (and no
+  zombie left: NAMES and WHO on both sides), every channel mode (`o v b k l i m n t s p r D` and combined changes),
+  TOPIC set and unset, INVITE to a `+i` channel and the invitee's JOIN, PRIVMSG, NOTICE and CTCP ACTION to the channel,
+  `+m` and `+n` enforcement (`404` to the sender, nothing to anyone else);
+- users: PRIVMSG, NOTICE and ACTION across, AWAY (`301` in WHOIS and to a sender), SILENCE, NICK, `+x` on a logged-in
+  user (the hidden host everywhere, the real one to operators), `+i`/`+w`;
+- operators: QUIT with reason and KILL of users of both sides by operators of both sides, WALLOPS, the `$*.testnet`
+  notice, GLINE add and remove (STATS g on the other side);
+- servers: ircu2's LINKS and MAP (the flat tree under the mesh's P10 server, nobody left bursting, the user count per
+  server), the `Completed net.burst` and `acknowledged end of net.burst` notices, a stage-2 netsplit of `leaf2` and its
+  netjoin, and an ircu2 `SQUIT` and relink of the gateway link;
+- state, after the channel phase, the netsplit and the relink: NAMES, MODE with `329` (operators against operators:
+  IRCu shows the key to channel operators only), TOPIC with `333`, the ban list with setter and time, from a client on
+  every server, and the WHOIS of every user.
+
+It does not stop at the first mismatch: it prints one table of every failed check (event, initiated on, observed on,
+expected, got) and writes every check to `tests-output/gateway-ircu2/features-<off|on>.txt` with ircu2's log. A
+failing check fails the test unless it is listed in the test's `KNOWN` table. Two tests: `[p10] network_features` and
+ircu2's `FEATURE NETWORK_FEATURES` both off (the production pairing), and both on.
+
+```sh
+DOCKER_CONTEXT=colima-rekey IRCU3_IMAGE=<ircu3 image> just gateway-ircu2
+```
+
+`just gateway-ircu2` builds ircu2 from `IRCU2_DIR` (default `../ircu2`, target `runtime-tree`) as `IRCU3_IRCU2_IMAGE`
+(default `ircu2:conf`) and runs both tests; the ircu3 image comes from `just docker-build`.
 
 `p10_random_link_run_hard` adds node crashes and restarts and lets both sides draw nicks from one pool; `p10_random_link_run_regressions` runs the seeds of
 each of those fixes.

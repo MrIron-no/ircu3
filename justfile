@@ -264,6 +264,18 @@ ircu2-diff:
     diff -u "$out/ircu2.txt" "$out/ircu3.txt" >"$out/diff.txt" || true
     echo "$(grep -c '^[-+][^-+]' "$out/diff.txt" || true) differing lines: $out/diff.txt"
 
+# Gateway conformance against a real ircu2 (docs/testing.md "P10 gateway against ircu2"; needs `just docker-build`):
+# builds ircu2 from IRCU2_DIR (default ../ircu2) as IRCU3_IRCU2_IMAGE (default ircu2:conf), links it to the gateway
+# topology's gw1 and checks every relayed event and the visible state on both sides, once with `[p10]
+# network_features` and ircu2's NETWORK_FEATURES off and once with both on. Reports go to tests-output/gateway-ircu2/.
+gateway-ircu2 *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    image="${IRCU3_IRCU2_IMAGE:-ircu2:conf}"
+    docker build --target runtime-tree -t "$image" "${IRCU2_DIR:-../ircu2}"
+    IRCU3_DOCKER=1 IRCU3_IRCU2_IMAGE="$image" cargo nextest run -p ircu3-scenarios --test gateway_ircu2 \
+        --test-threads 1 --no-fail-fast {{args}}
+
 # Edge-case campaign on the simulator (docs/testing.md "Edge-case campaign"): the history of a long-lived network (every node
 # hot reloaded, an idle member, an external member added by signed config, pruned logs) crossed with faults, plus a
 # randomised case. KNOWN-FAILING cases fail until the bugs they reproduce are fixed. Metrics go to

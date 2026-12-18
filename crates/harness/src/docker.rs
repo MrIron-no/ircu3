@@ -487,6 +487,48 @@ pub fn policyd_config_entries(
 
 /// The policyd container: the image's `policyd` on the run's network as [`POLICYD_NAME`], its test control port
 /// published on `bind_ip`.
+/// The container of an ircu2 server (`DockerCluster::add_ircu2`): the image's own entrypoint, on the run's network
+/// as `alias`, its client port published on `bind_ip` at an ephemeral port.
+fn ircu2_body(
+    image: &str,
+    network: &str,
+    alias: &str,
+    run_id: &str,
+    bind_ip: &str,
+) -> ContainerCreateBody {
+    let key = crate::ircu2::CLIENT_PORT_KEY.to_string();
+    ContainerCreateBody {
+        image: Some(image.to_string()),
+        hostname: Some(alias.to_string()),
+        exposed_ports: Some(vec![key.clone()]),
+        labels: Some(HashMap::from([(
+            "ircu3.run_id".to_string(),
+            run_id.to_string(),
+        )])),
+        host_config: Some(HostConfig {
+            network_mode: Some(network.to_string()),
+            port_bindings: Some(HashMap::from([(
+                key,
+                Some(vec![PortBinding {
+                    host_ip: Some(bind_ip.to_string()),
+                    host_port: Some(String::new()),
+                }]),
+            )])),
+            ..Default::default()
+        }),
+        networking_config: Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(
+                network.to_string(),
+                EndpointSettings {
+                    aliases: Some(vec![alias.to_string()]),
+                    ..Default::default()
+                },
+            )])),
+        }),
+        ..Default::default()
+    }
+}
+
 fn policyd_body(image: &str, network: &str, run_id: &str, bind_ip: &str) -> ContainerCreateBody {
     ContainerCreateBody {
         image: Some(image.to_string()),
@@ -566,6 +608,8 @@ pub struct DockerCluster {
     policy: Option<PolicySection>,
     /// cservice-api, its database and Redis, instead of policyd (`IRCU3_POLICY=cservice-api`).
     csapi: Option<crate::csapi::Containers>,
+    /// Containers added to the running network (`add_ircu2`), by network alias: removed with the cluster.
+    extras: Mutex<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for DockerCluster {
@@ -651,6 +695,7 @@ impl DockerCluster {
             policyd: None,
             policy: None,
             csapi: None,
+            extras: Mutex::new(BTreeMap::new()),
         };
         // From here on, an early return drops `cluster`, which removes whatever
         // was already created.
@@ -1294,6 +1339,18 @@ impl DockerCluster {
                 write_file(&out.join(file), logs.as_bytes())?;
             }
         }
+        let extras = self
+            .extras
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (alias, cname) in extras {
+            let logs = match self.container_logs(&cname).await {
+                Ok(l) => l,
+                Err(e) => format!("<failed to read logs: {e:#}>\n"),
+            };
+            write_file(&out.join(format!("{alias}.log")), logs.as_bytes())?;
+        }
         let schedule: String = self
             .fault_schedule()
             .iter()
@@ -1317,6 +1374,82 @@ impl DockerCluster {
             .with_context(|| format!("reading {url}"))?;
         ensure!(status.is_success(), "GET {url}: {status}: {body}");
         Ok(body)
+    }
+
+    /// Every container to remove: the members' and the policy service's, then the extra ones.
+    fn all_containers(&self) -> Vec<String> {
+        let extras = self.extras.lock().unwrap_or_else(|e| e.into_inner());
+        self.containers
+            .iter()
+            .chain(extras.values())
+            .cloned()
+            .collect()
+    }
+
+    /// The container of extra container `alias` ([`add_ircu2`](Self::add_ircu2)).
+    fn extra(&self, alias: &str) -> anyhow::Result<String> {
+        self.extras
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(alias)
+            .cloned()
+            .with_context(|| format!("{alias:?} is no extra container of cluster {}", self.run_id))
+    }
+
+    /// Adds a real ircu2 server from `image` to the running network as `alias` (its network alias and container
+    /// name suffix), with `conf` as its `ircd.conf` ([`crate::ircu2::render_conf`]), its client port
+    /// ([`crate::ircu2::CLIENT_PORT`]) published on the host, and starts it. It is removed with the cluster.
+    pub async fn add_ircu2(&self, alias: &str, image: &str, conf: &str) -> anyhow::Result<()> {
+        ensure!(
+            !self.names.iter().any(|n| n == alias),
+            "{alias:?} is a member of cluster {}",
+            self.run_id
+        );
+        let cname = container_name(&self.run_id, alias);
+        let bind_ip = admin_bind_ip_from(std::env::var(HOST_IP_ENV).ok().as_deref());
+        let body = ircu2_body(image, &self.network, alias, &self.run_id, bind_ip);
+        let options = CreateContainerOptionsBuilder::new().name(&cname).build();
+        self.docker
+            .create_container(Some(options), body)
+            .await
+            .with_context(|| format!("creating container {cname} from {image}"))?;
+        self.extras
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(alias.to_string(), cname.clone());
+        let tar = build_tar(&[TarEntry::File {
+            path: "ircd.conf".to_string(),
+            mode: 0o644,
+            data: conf.as_bytes().to_vec(),
+        }])?;
+        self.upload_to_dir(&cname, crate::ircu2::CONF_DIR, tar)
+            .await?;
+        self.docker
+            .start_container(&cname, None::<StartContainerOptions>)
+            .await
+            .with_context(|| format!("starting {cname}"))?;
+        Ok(())
+    }
+
+    /// `<IRCU3_HOST_IP>:<published port>` of extra container `alias`'s client port.
+    pub async fn extra_client_addr(&self, alias: &str) -> anyhow::Result<String> {
+        let cname = self.extra(alias)?;
+        let info = self
+            .docker
+            .inspect_container(&cname, None::<InspectContainerOptions>)
+            .await
+            .with_context(|| format!("inspecting {cname}"))?;
+        let key = crate::ircu2::CLIENT_PORT_KEY;
+        let port = published_port(info, key).with_context(|| {
+            format!("{alias}: client port {key} is not published (container not running?)")
+        })?;
+        Ok(format!("{}:{port}", self.host_ip))
+    }
+
+    /// Extra container `alias`'s stdout and stderr so far.
+    pub async fn extra_logs(&self, alias: &str) -> anyhow::Result<String> {
+        let cname = self.extra(alias)?;
+        self.container_logs(&cname).await
     }
 
     /// Whether [`destroy`](Self::destroy) has completed successfully.
@@ -1343,6 +1476,7 @@ impl DockerCluster {
             policyd: None,
             policy: None,
             csapi: None,
+            extras: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -1356,7 +1490,7 @@ impl DockerCluster {
             return Ok(());
         }
         let network = self.network_created.then_some(self.network.as_str());
-        remove_all(&self.docker, &self.containers, network).await?;
+        remove_all(&self.docker, &self.all_containers(), network).await?;
         self.destroyed.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -1370,7 +1504,7 @@ impl Drop for DockerCluster {
         // Drop cannot await, and may run inside a Tokio runtime (where
         // block_on panics), so clean up on a fresh thread with its own runtime
         // and its own client.
-        let containers = std::mem::take(&mut self.containers);
+        let containers = self.all_containers();
         let network = self.network_created.then(|| self.network.clone());
         let handle = std::thread::spawn(move || -> anyhow::Result<()> {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -1891,6 +2025,31 @@ mod tests {
         assert_eq!(admin_bind_ip_from(Some("")), "127.0.0.1");
         assert_eq!(admin_bind_ip_from(Some("  ")), "127.0.0.1");
         assert_eq!(admin_bind_ip_from(Some("192.168.5.2")), "0.0.0.0");
+    }
+
+    #[test]
+    fn an_ircu2_container_keeps_its_entrypoint_and_publishes_its_client_port() {
+        let body = ircu2_body(
+            "ircu2:conf",
+            "ircu3-0badf00d",
+            "ircu2",
+            "0badf00d",
+            "127.0.0.1",
+        );
+        assert_eq!(body.entrypoint, None);
+        let aliases = body
+            .networking_config
+            .and_then(|n| n.endpoints_config)
+            .and_then(|mut e| e.remove("ircu3-0badf00d"))
+            .and_then(|e| e.aliases);
+        assert_eq!(aliases, Some(vec!["ircu2".to_string()]));
+        let bindings = body
+            .host_config
+            .and_then(|h| h.port_bindings)
+            .and_then(|mut p| p.remove("6667/tcp").flatten())
+            .expect("6667 bound");
+        assert_eq!(bindings[0].host_ip.as_deref(), Some("127.0.0.1"));
+        assert_eq!(bindings[0].host_port.as_deref(), Some(""));
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod gateway_link;
 pub mod history;
 pub mod hydra;
 pub mod irc_client;
+pub mod ircu2;
 pub mod meshview;
 pub mod netconfig;
 pub mod network;
