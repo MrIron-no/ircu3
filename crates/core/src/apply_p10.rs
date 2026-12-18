@@ -244,6 +244,20 @@ fn foreign_grant(class: &str) -> OperGrant {
     }
 }
 
+/// What a net ride (`strict::NetRide::kicks`) looks at of `session` when the mesh is the side that kicks it: a mesh
+/// user's traits, as ircu2 kicks only its own (`MyUser`, `m_burst.c` 306-307); `None` for a P10 user, whose own
+/// server kicks it when the `BURST` reaches it, and for a session that is no user.
+pub(crate) fn rider_traits(state: &State, session: SessionId) -> Option<RiderTraits> {
+    if is_foreign(state, session) {
+        return None;
+    }
+    state.users.get(&session).map(|u| RiderTraits {
+        oper: u.oper.is_some(),
+        account: u.account.is_some(),
+        tls: u.umodes.tls,
+    })
+}
+
 /// The stamp of a P10 TS (seconds), on the border's server and incarnation.
 pub(crate) fn ts_stamp(origin: OriginId, ts: u64) -> Stamp {
     Stamp {
@@ -854,16 +868,7 @@ impl Cx<'_> {
                 .collect(),
             bans: chan.bans.keys().cloned().collect(),
         };
-        let out = strict::burst(&ours, &theirs, |sid| {
-            (!is_foreign(state, *sid))
-                .then(|| state.users.get(sid))
-                .flatten()
-                .map(|u| RiderTraits {
-                    oper: u.oper.is_some(),
-                    account: u.account.is_some(),
-                    tls: u.umodes.tls,
-                })
-        });
+        let out = strict::burst(&ours, &theirs, |sid| rider_traits(state, *sid));
         // Riders leave first; the channel stays for the burst's members even if they were all of ours.
         let mut chan = chan.clone();
         for rider in &out.riders {
@@ -925,6 +930,8 @@ impl Cx<'_> {
                     delayed: chan.modes.del_joins && !op && !voice,
                 },
             );
+            // A member holds no invite: joining uses it up (`m_join.c` 294).
+            chan.invites.remove(sid);
             if let Some(u) = state.users.get_mut(sid) {
                 u.channels.insert(key.to_owned());
             }

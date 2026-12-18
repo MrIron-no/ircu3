@@ -111,6 +111,7 @@ fn who_shows_deaf_hidden_and_tls_flags() {
     );
     // A user of another server (no connection here): `x` and `z` come from the replicated modes.
     h.host_inject(InjectOp::Introduce {
+        account_id: 0,
         session: SessionId(900),
         nick: "far".into(),
         ident: "~f".into(),

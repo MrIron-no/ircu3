@@ -162,6 +162,10 @@ pub struct Hints {
     pub part_all: BTreeMap<SessionId, ReasonHint>,
     /// `ChannelKick` by (channel, target).
     pub kicks: BTreeMap<(String, SessionId), KickHint>,
+    /// Channels a `BURST` reached (a P10 `B`, a service's `BurstJoin`), with its time: a member gone from one without
+    /// another hint, and still a user, was kicked there as a Net Rider (`m_burst.c` 290-321), which its server shows
+    /// as its own `KICK` (316-317).
+    pub net_rides: BTreeMap<String, u64>,
     /// Channel mode events by channel, in event order.
     pub modes: BTreeMap<String, Vec<ModeHint>>,
     /// `ChannelTopic` actor by channel.
@@ -419,6 +423,9 @@ impl Hints {
                             .insert(casefold_rfc1459(channel), ActorHint { by, at_ms });
                     }
                 }
+                P10Op::Burst { channel, .. } => {
+                    self.net_rides.insert(casefold_rfc1459(channel), at_ms);
+                }
                 P10Op::Squit { .. } => self.p10_split = Some(ev.origin.server),
                 _ => {}
             }
@@ -443,6 +450,9 @@ impl Hints {
                         at_ms,
                     },
                 );
+            }
+            ServiceAct::BurstJoin { channel, .. } => {
+                self.net_rides.insert(casefold_rfc1459(channel), at_ms);
             }
             ServiceAct::Gline {
                 mask,
@@ -896,12 +906,25 @@ impl Differ<'_> {
             });
         }
         let part = self.ctx.hints.parts.get(&hk);
-        part.or_else(|| self.ctx.hints.part_all.get(&id))
-            .map(|p| ClientLine::Part {
+        if let Some(p) = part.or_else(|| self.ctx.hints.part_all.get(&id)) {
+            return Some(ClientLine::Part {
                 who: self.old_prefix(id),
                 channel: chan.name.clone(),
                 reason: p.reason.clone(),
                 at_ms: p.at_ms,
+            });
+        }
+        self.ctx
+            .hints
+            .net_rides
+            .get(key)
+            .filter(|_| self.target.users.contains_key(&id))
+            .map(|at_ms| ClientLine::Kick {
+                by: Prefix::Server,
+                channel: chan.name.clone(),
+                target: self.old_nick(id),
+                reason: NET_RIDER_REASON.to_string(),
+                at_ms: *at_ms,
             })
     }
 

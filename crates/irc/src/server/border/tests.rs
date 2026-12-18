@@ -625,6 +625,7 @@ impl Leaf {
         self.event(
             b,
             Payload::UserIntroduce {
+                account_id: 0,
                 session,
                 nick: nick.into(),
                 ident: "~far".into(),

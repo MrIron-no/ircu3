@@ -38,6 +38,7 @@ fn introduce(server: u32, sid: SessionId, nick: &str, ip: &str) -> Event {
         10,
         sid,
         Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: "~id".into(),

@@ -1416,6 +1416,7 @@ fn split_older_side_keeps_ops_in_both_orders() {
 /// An introduction: ident = first letter, host = `<nick>.example`, with an account and TLS as given.
 fn introduce(s: SessionId, nick: &str, account: Option<&str>, tls: bool) -> Payload {
     Payload::UserIntroduce {
+        account_id: 0,
         session: s,
         nick: nick.into(),
         ident: nick[..1].into(),

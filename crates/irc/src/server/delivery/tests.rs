@@ -51,6 +51,7 @@ fn state() -> State {
         (OUTSIDER, "out"),
     ] {
         let payload = Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: "~u".into(),

@@ -129,15 +129,21 @@ channel's: it takes the channel's). Every node applies the act as one member of 
   or'ed, the smaller key and limit, `+s` drops `+p`). Nobody else's status changes.
 - **`ts` older than the channel's** (`channel.burst.ts`): as an older `BURST` (`m_burst.c` 281-360) and GNUWorld's
   `removeAllChanModes`, the channel's modes, key, limit, bans, ban exceptions, topic and every member's op and voice
-  are wiped, the channel takes `ts`, then the pseudo-user joins with its status and `modes` are set. Unlike ircu2's
-  older `BURST`, no member is kicked as a net rider: the P10 side kicks its own.
+  are wiped, the channel takes `ts`, then the pseudo-user joins with its status and `modes` are set. As with ircu2's
+  older `BURST` (`m_burst.c` 290-321), when `modes` has `+i`, `+k` with a key other than the channel's, `+r` or `+Z`,
+  the members it would not have let in are kicked as Net Riders first (`+k`: all; `+i`: all but operators; `+r`: those
+  without an account; `+Z`: those not on TLS). Each ircu2 server kicks only its own users, so the mesh kicks the mesh's
+  members and the P10 side's servers kick theirs when the `BURST` reaches them; the pseudo-user itself is never one.
 
 Clients see what an ircu2 client sees of a netjoin member: the `JOIN`, then a server `MODE` with the status and modes
-(for the wipe, first the server `MODE` removing the others' op and voice). Over P10 (p10-border.md): while the
-service's server is still in its netjoin (introduced, before its `EB`), the membership is part of that server's
-`BURST`; afterwards the pseudo-user's `J` (or `C` for a channel the P10 side lacks) and `<service server> M #chan +o
-<pseudo> <ts>`, as GNUWorld sends them (`server.cc` 1478-1497); an older TS goes as a `BURST` from the service's
-server, which ircu2 takes outside a net burst and applies with its TS rules.
+(for the wipe, first the server `MODE` removing the others' op and voice); a Net Rider is a server `KICK #chan <nick>
+:Net Rider` (`m_burst.c` 316-317). Over P10 (p10-border.md): while the service's server is still in its netjoin
+(introduced, before its `EB`), the membership is part of that server's `BURST`; afterwards the pseudo-user's `J` (or
+`C` for a channel the P10 side lacks) and `<service server> M #chan +o <pseudo> <ts>`, as GNUWorld sends them
+(`server.cc` 1478-1497); an older TS goes as a `BURST` from the service's server, which ircu2 takes outside a net
+burst and applies with its TS rules, kicking the P10 side's riders with their servers' `K :Net Rider`; each mesh rider
+goes to the P10 side as its own server's `K #chan <rider> :Net Rider`, as an ircu2 server tells the network of its own.
+Neither side kicks the other's users, so nobody is kicked twice.
 
 **Operator grants by a service** (`UserOpMode`, GNUWorld `mod.ccontrol`'s remote oper). ircu2's user `OPMODE` is
 the only way a server makes a user an operator, and the act applies it exactly as the P10 border applies a uworld

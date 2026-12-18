@@ -142,8 +142,11 @@ Rules per op:
     `xServer::JoinChannel` sends it (`server.cc` 1478-1497): the pseudo-user's `J #c <ts>` (`C` where the peer has no
     channel) and `<service server> M #c +o <pseudo> <ts>`; the channel's modes come from that server too. An older TS
     goes as a `BURST` from the service's server, which ircu2 takes outside a net burst (`m_burst.c` 203-206) and
-    applies with its TS rules. While the service's server is still in its netjoin the membership is part of that
-    server's `B` (above).
+    applies with its TS rules, kicking its own Net Riders. While the service's server is still in its netjoin the
+    membership is part of that server's `B` (above).
+  - Net Riders of a `BURST` (a peer's `B`, a service's older burst join) are kicked by the side that owns them, as
+    each ircu2 server kicks only its own users (`m_burst.c` 306-317): the mesh kicks its users and the border sends
+    each as `<its server> K #c <rider> :Net Rider`; the peer's servers kick theirs and their `K`s come back.
   - A mesh KILL, of a P10 user or of a mesh user, is sent as ircu2 relays a remote kill (`m_kill.c` 134): `<killer> D <victim> :<path> (<reason>)`. The killer is the operator's or the service pseudo-user's numnick, with the path `<its server>!<its displayed host>!<its nick>`, or, for a service member's server-sourced KILL, that member's P10 server, with the path `<server>!<server>`. The peer then quits the victim with `Killed (<killer> (<reason>))`. The hint is keyed by the victim's session, and a P10 victim is no longer in the replicated state by then, so the border looks it up in its translator. A kill the border cannot attribute is sent from our server as `<our name> (<reason>)`.
   - BURST packing and continuations, and the mode order `s|p m t i n r D R c C u M Z l k`, follow P11.md §8.1 and §15.1.
   - Mode letters are filtered to the domain's `chanmodes`; an unknown letter in B is a protocol violation at `m_burst.c:297`.

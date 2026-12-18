@@ -314,6 +314,11 @@ impl SaslState {
         std::mem::take(&mut self.account_id)
     }
 
+    /// The account id the login carried, not taken (0 for none).
+    pub fn account_id(&self) -> u64 {
+        self.account_id
+    }
+
     /// An exchange has started and not finished.
     pub fn in_progress(&self) -> bool {
         self.phase != Phase::Idle

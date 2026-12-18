@@ -641,6 +641,19 @@ fn topic_changes() {
         run_diff(&mut m, &t2, &hints),
         vec!["ABAAA T #c 2000 2100 Alice :news"]
     );
+    // The same text set again later is a topic change too (its `topic_time`), and nothing more once sent.
+    let mut c = chan("#c", 2000, &[(cn("ABAAA"), op())]);
+    c.topic = Some(MTopic {
+        text: "news".into(),
+        setter: "Alice".into(),
+        ts: 2200,
+    });
+    let t3 = target(&users, &[c], &[]);
+    assert_eq!(
+        run_diff(&mut m, &t3, &hints),
+        vec!["ABAAA T #c 2000 2200 Alice :news"]
+    );
+    assert!(run_diff(&mut m, &t3, &hints).is_empty());
     // Cleared in the mesh: an empty topic from the server.
     assert_eq!(
         run_diff(&mut m, &t, &Hints::default()),
@@ -1039,6 +1052,52 @@ fn a_burst_join_after_the_burst_is_a_join_and_a_server_mode() {
         run_diff(&mut m, &older, &Hints::default()),
         Vec::<String>::new()
     );
+}
+
+/// An older burst join with net-ride modes: the mesh kicked its riders; the peer gets the `BURST`, then each rider's
+/// own server's `K :Net Rider` (`m_burst.c` 316), as every ircu2 server kicks its own. The peer's users are its own
+/// servers' to kick: nothing is sent for them.
+#[test]
+fn a_burst_joins_net_riders_are_kicked_by_their_servers() {
+    let mut m = mirror();
+    let both = tree_target(true);
+    burst(&mut m, &both, NOW);
+    run(&mut m, "AF N Fred 1 900 ~f f.example DAAAIF AFAAA :fred");
+    run(&mut m, "AFAAA J #c 500");
+    let mut t = both.clone();
+    t.sessions.insert(SessionId(1000), cn("AFAAA"));
+    let c = t.channels.get_mut("#c").expect("#c");
+    c.members.insert(cn("AFAAA"), MMember::default());
+    c.members.remove(&cn("ADAAA"));
+    c.members.insert(cn("ACAAA"), op());
+    c.ts = 400;
+    c.modes.flags = BTreeSet::from(['i']);
+    t.users
+        .get_mut(&cn("ACAAA"))
+        .expect("alice")
+        .channels
+        .insert("#c".into());
+    t.users
+        .get_mut(&cn("ADAAA"))
+        .expect("ADAAA")
+        .channels
+        .remove("#c");
+    let hints = Hints {
+        burst_joins: BTreeMap::from([("#c".to_string(), sn("AC"))]),
+        net_rides: BTreeSet::from(["#c".to_string()]),
+        ..Hints::default()
+    };
+    let nn = numnicks(&t);
+    assert_eq!(
+        wires(&diff(&mut m, &t, &hints, &nn, &Foreigners, NOW)),
+        vec![
+            "AC B #c 400 +i ACAAA:o".to_string(),
+            "AD K #c ADAAA :Net Rider".to_string(),
+        ]
+    );
+    let pc = &m.channels["#c"];
+    assert!(!pc.members.contains_key(&cn("ADAAA")) && pc.zombies.is_empty());
+    assert!(pc.members.contains_key(&cn("AFAAA")));
 }
 
 /// A member split off for good goes with one SQUIT (no QUIT per user); when it comes back it is introduced as a

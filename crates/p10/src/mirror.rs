@@ -1198,8 +1198,13 @@ impl Mirror {
                 }
             }
         };
+        // A user of the peer's side creating a channel we have: the peer had no such channel when it sent the
+        // `CREATE` (else it sends a `JOIN`), so its user holds op there, and the lines of ours that crossed it change
+        // nothing of that (an older `CREATE` only corrects the TS, `m_create.c` 226-230). Its op stays here until our
+        // bounce (`-o`, `m_create.c` 203-209), which the diff sends as the mesh refused the op.
+        let bounced = !op && !bursting && !self.is_ours(u) && self.channels.contains_key(&key);
         let status = MMember {
-            op: op.then_some(MAX_OPLEVEL),
+            op: (op || bounced).then_some(MAX_OPLEVEL),
             voice: false,
         };
         if op && let Some(c) = self.channels.get_mut(&key) {

@@ -143,6 +143,7 @@ fn introduce(server: u32, wall: u64, sid: SessionId, nick: &str, umodes: UserMod
         wall,
         Some(sid),
         Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: nick.into(),
@@ -1999,6 +2000,123 @@ fn burst_join_with_an_older_ts_wipes_the_channel() {
     // The scope is not needed for a TS that is not older.
     let same = burst_join(6_000_000, Some(XUSER), "#old", Some(5000), secret(), true);
     assert_eq!(refused(&weak, &same), None);
+}
+
+/// An older TS with net-ride modes (`m_burst.c` 281-321, `netride_modes` 110-140): the mesh's members the modes would
+/// not have let in are kicked as Net Riders (`+i`: all but operators; `+k` with another key: all), as an ircu2 server
+/// kicks its own; the P10 side's members are left to their own servers (they kick them when the `BURST` reaches them),
+/// and the joining pseudo-user is never one. Invites go (`mode_invite_clear`).
+#[test]
+fn burst_join_with_an_older_ts_kicks_net_riders() {
+    const CAROL: SessionId = SessionId(0x62);
+    const DAVE: SessionId = SessionId(0x63);
+    let mut s = burst_world(&[Scope::ChannelBurst, Scope::ChannelBurstTs]);
+    for (sid, nick, wall) in [(CAROL, "carol", 5_000_010), (DAVE, "dave", 5_000_012)] {
+        apply(&mut s, &introduce(1, wall, sid, nick, UserModes::default()));
+        apply(
+            &mut s,
+            &ev(
+                1,
+                wall + 1,
+                Some(sid),
+                Payload::ChannelJoin {
+                    session: sid,
+                    channel: "#old".into(),
+                    key: None,
+                },
+            ),
+        );
+    }
+    s.users.get_mut(&CAROL).expect("carol").oper = Some(oper::OperGrant::Service {
+        class: "admin".into(),
+        scope: None,
+    });
+    // Dave is a P10 user.
+    s.p10.users.insert(
+        DAVE,
+        ircu3_core::p10::ForeignUser {
+            server: ircu3_core::p10::ServerNumeric(1),
+            numeric: ircu3_core::p10::ClientNumeric(1),
+        },
+    );
+    apply(
+        &mut s,
+        &burst_join(
+            5_000_020,
+            Some(XUSER),
+            "#old",
+            None,
+            ChannelModes::default(),
+            false,
+        ),
+    );
+    s.channels
+        .get_mut("#old")
+        .expect("#old")
+        .invites
+        .insert(YUSER);
+    assert!(s.channels["#old"].members.contains_key(&XUSER));
+
+    let invite_only = ChannelModes {
+        invite_only: true,
+        ..ChannelModes::default()
+    };
+    let keyed = ChannelModes {
+        key: Some("sekrit".into()),
+        ..ChannelModes::default()
+    };
+    for (modes, riders) in [
+        (invite_only, vec![ALICE, OTHER]),
+        (keyed, vec![ALICE, OTHER, CAROL]),
+    ] {
+        let e = burst_join(
+            6_000_000,
+            Some(XUSER),
+            "#old",
+            Some(4000),
+            modes.clone(),
+            true,
+        );
+        assert_eq!(refused(&s, &e), None);
+        let mut t = s.clone();
+        apply(&mut t, &e);
+        let chan = &t.channels["#old"];
+        assert_eq!(chan.created.wall_ms, 4_000_000);
+        assert_eq!(chan.modes, modes);
+        let left: Vec<SessionId> = [ALICE, OTHER, CAROL, DAVE, XUSER]
+            .into_iter()
+            .filter(|sid| !chan.members.contains_key(sid))
+            .collect();
+        assert_eq!(left, riders, "{modes:?}");
+        for sid in [ALICE, OTHER, CAROL, DAVE, XUSER] {
+            assert_eq!(
+                t.users[&sid].channels.contains("#old"),
+                chan.members.contains_key(&sid),
+                "{sid:?} {modes:?}"
+            );
+        }
+        assert!(chan.members[&XUSER].op && !chan.members[&DAVE].op);
+        assert!(chan.invites.is_empty(), "invites cleared");
+        let mut u = s.clone();
+        apply(&mut u, &e);
+        assert_eq!(u, t, "the same on another node");
+    }
+    // The channel's own key does not ride.
+    s.channels.get_mut("#old").expect("#old").modes.key = Some("sekrit".into());
+    let e = burst_join(
+        6_000_000,
+        Some(XUSER),
+        "#old",
+        Some(4000),
+        ChannelModes {
+            key: Some("sekrit".into()),
+            ..ChannelModes::default()
+        },
+        true,
+    );
+    let mut t = s.clone();
+    apply(&mut t, &e);
+    assert_eq!(t.channels["#old"].members.len(), 5);
 }
 
 /// The refusals, at submit (`service::refusal`) and at apply alike: no `channel.burst`, no pseudo-user (`by`), not

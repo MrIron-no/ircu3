@@ -461,6 +461,9 @@ pub enum InjectOp {
         invisible: bool,
         #[serde(default, with = "ircu3_core::netconfig::key_hex_opt")]
         hydra: Option<[u8; 32]>,
+        /// The id (ircu2 `acc_id`) of `account`, given at a login before registration; 0: none.
+        #[serde(default)]
+        account_id: u64,
     },
     /// `UserAccount`: the user logs in to `account`, or (same name) its account gets a first `id` or new `flags`
     /// (ircu2's `AC`; IRCu's account rules: no logout, no rename). JSON may omit `id` (0: none) and `flags` (kept).

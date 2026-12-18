@@ -120,6 +120,8 @@ pub struct SimP10Peer {
     /// Our users' invites from the border's `I` (ircu2 `add_invite` in `ms_invite`): (user, casefolded channel).
     /// [`SimP10Peer::join_checked`] lets an invited user past `+i` and uses the invite up.
     pub invites: BTreeSet<(ClientNumeric, String)>,
+    /// The world's monotonic time in ms when the current line or call began, for [`SimP10Peer::wire`].
+    pub clock_ms: u64,
 }
 
 /// A service answering relayed SASL `PLAIN` as GNUWorld's `cservice::doXQSASL`: queries aimed at `server` (by numeric
@@ -249,6 +251,7 @@ impl SimP10Peer {
             checks: None,
             sasl: None,
             invites: BTreeSet::new(),
+            clock_ms: 0,
         }
     }
 
@@ -320,7 +323,8 @@ impl SimP10Peer {
     /// One line from the border. `now` is in seconds.
     pub fn receive(&mut self, line: &str, now: u64) {
         self.received.push(line.to_string());
-        self.wire.push(format!("{now} << {line}"));
+        self.wire
+            .push(format!("{}ms {now} << {line}", self.clock_ms));
         match self.phase {
             PeerPhase::Down => {}
             PeerPhase::Handshake => self.handshake_line(line, now),
@@ -543,7 +547,7 @@ impl SimP10Peer {
     }
 
     fn raw(&mut self, line: String) {
-        self.wire.push(format!(">> {line}"));
+        self.wire.push(format!("{}ms >> {line}", self.clock_ms));
         self.sent.push(line.clone());
         self.outbox.push(line);
     }
@@ -604,6 +608,8 @@ impl SimP10Peer {
                 let Some(s) = m.source.map(Source::server) else {
                     return;
                 };
+                // The server's own record ends its burst too (`ms_end_of_burst`, `m_endburst.c` 123).
+                self.mirror.apply(m, now);
                 let f = self.burst_flags.entry(s).or_default();
                 f.burst = false;
                 f.ack = true;
@@ -1286,6 +1292,33 @@ impl SimP10Peer {
         true
     }
 
+    /// `J 0` of one of our users: it leaves every channel (`m_join.c`, `join0`).
+    pub fn part_all(&mut self, who: ClientNumeric, now: u64) {
+        let m = Message::new(
+            Source::User(who),
+            Body::Join {
+                channels: vec!["0".to_string()],
+                ts: None,
+            },
+        );
+        self.emit(&m, now);
+    }
+
+    /// `M <nick> <modes>` of one of our users, from the user (`send_umode_out`, `ircd/s_user.c`).
+    pub fn user_mode(&mut self, who: ClientNumeric, modes: &str, now: u64) {
+        let Some(nick) = self.mirror.users.get(&who).map(|u| u.nick.clone()) else {
+            return;
+        };
+        let m = Message::new(
+            Source::User(who),
+            Body::UserMode {
+                nick,
+                modes: modes.to_string(),
+            },
+        );
+        self.emit(&m, now);
+    }
+
     /// `C` with an explicit timestamp.
     pub fn create(&mut self, who: ClientNumeric, channel: &str, ts: u64, now: u64) {
         let m = Message::new(
@@ -1397,6 +1430,22 @@ impl SimP10Peer {
         ts: Option<u64>,
         now: u64,
     ) {
+        // A user of the tree inviting another: the target's server checks it and keeps the invite (`ms_invite`,
+        // `ircd/m_invite.c` 268-300); the line also reaches the border.
+        if let Some(target) = self.mirror.find_nick(nick)
+            && !self.mirror.is_ours(target)
+            && let Some(c) = self.mirror.channel(channel)
+            && ts.is_none_or(|ts| ts <= c.ts)
+            && (c.members.contains_key(&by)
+                || self
+                    .mirror
+                    .users
+                    .get(&by)
+                    .is_some_and(|u| u.umodes.has('k')))
+            && !c.members.contains_key(&target)
+        {
+            self.invites.insert((target, casefold_rfc1459(channel)));
+        }
         let m = Message::new(
             Source::User(by),
             Body::Invite {
@@ -1662,6 +1711,56 @@ fn nick_msg(n: ClientNumeric, u: &MUser) -> Message {
 }
 
 // ---- the P10 oracle ----
+//
+// What the oracle compares is everything an ircu2 server of the tree keeps that crosses P10 and that the mesh
+// replicates: servers (numeric, name, uplink, hops, protocol, burst state, flags, description, link TS), users (nick,
+// numnick, server, nick TS, ident, host, IP, realname, the user modes P10 carries, away text, account with its id and
+// flags), channels (TS, name, members with op and voice, zombies, every simple mode, key, limit, bans, topic with its
+// setter and time), G-lines and jupes. Left out, each because one side does not keep it or because ircu2's own
+// servers do not agree on it:
+// - invites: ircu2 keeps one only on the invited user's own server (`add_invite` for `MyConnect`, `ircd/m_invite.c`
+//   296-301), relays it only towards that server, and no burst carries it (`send_channel_modes`, `ircd/channel.c`),
+//   so the tree's servers hold different invite lists and a relinked side cannot learn the other's.
+// - user modes `+O` and `+s`: local modes (`include/client.h` 186-187), never sent over P10 (`send_umode`,
+//   `ircd/s_user.c` 1435-1437); the mesh keeps neither for a P10 user.
+// - the hidden host: ircu2 derives it from `+x` and the account (`hide_hostmask`, `ircd/s_user.c`), both compared.
+// - account flags without an id: `AC` carries the flags only after the id (`ircd/m_account.c` 124-186), and the
+//   introduction only with one (`umode_str`, `ircd/s_user.c` 1352-1377), so they count only with an id.
+// - a channel's `+A`/`+U` passwords and op levels: the mesh has neither (docs/ircu-differences.md); a member's op
+//   is compared as op or not.
+// - ban setters and times: ircu2 records its own receipt (`mode_parse_ban` sets `who` to the source and `when` to
+//   `TStime()`, `ircd/channel.c`; a bursted ban's is `*`, `ircd/m_burst.c` 418), which differs between ircu2's own
+//   servers; the masks are compared exactly.
+// - the link TS of the mesh's own servers and of the peer itself: the time each end of the link introduced itself
+//   or its servers, which ircu2 does not agree on either (`mr_server` takes the line's, `ircd/m_server.c` 651, then
+//   `check_start_timestamp` may set it to the receiver's clock, 447-476; the sending server keeps its own start).
+//   Servers behind the peer carry theirs as relayed (`ms_server`, 763) and are compared.
+// - unknown server flag letters: ircu2 ignores them (`ms_server`, `ircd/m_server.c`).
+// - the expiry of jupes and G-lines: `J` and `GL` carry it as an offset (`gl_expire - TStime()`, `ircd/gline.c` 433
+//   and 976), which each server adds to its own clock when the line arrives (`ms_jupe`, `ircd/m_jupe.c` 150 and 169;
+//   `abs_expire`, `ircd/m_gline.c` 115-116 and 299-300), so ircu2's servers differ by the propagation delay; the
+//   activity, lastmod and reason are compared. A G-line's lifetime follows: an update raises it to at least the
+//   new expiry (`gline_modify`, `ircd/gline.c` 841-852), so it too is the receiver's own.
+// - SILENCE lists: the mirror does not model them (see `ircu3_p10::mirror`).
+// - mesh users the projection leaves out (a nick longer than `NICKLEN`, P11.md §15.3), and a channel only they are
+//   on: the border cannot show them.
+
+/// A server as both sides must see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VServer {
+    /// Its P10 numeric (`YY`).
+    pub numeric: String,
+    /// The lowercased name of its uplink (the mesh's own server for the hub and the mesh's servers).
+    pub uplink: String,
+    pub hops: u32,
+    pub protocol: u32,
+    pub bursting: bool,
+    /// `h`, `s`, `6`, `t` as set.
+    pub flags: String,
+    pub description: String,
+    /// `None` for the mesh's own servers (not replicated, see above).
+    pub link_ts: Option<u64>,
+}
 
 /// A user as both sides must see it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1669,19 +1768,27 @@ pub struct VUser {
     pub nick: String,
     /// Its numnick (`YYXXX`): the same on every node and in the tree (p10-border.md "Numnicks").
     pub numeric: String,
+    /// The lowercased name of its server.
+    pub server: String,
     /// The P10 tree introduced it (else the mesh did).
     pub p10: bool,
     pub ts: u64,
     pub ident: String,
     pub host: String,
     pub ip: String,
-    pub account: Option<String>,
+    pub realname: String,
+    /// The user modes P10 carries, in `userModeList` order.
+    pub umodes: String,
+    pub away: Option<String>,
+    /// Name, id and flags (0: none).
+    pub account: Option<(String, u64, u64)>,
 }
 
 /// A channel as both sides must see it; members by casefolded nick with (op, voice). `zombies`: kicked members the
 /// tree still holds because their server never acknowledged the kick (the mesh has none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VChannel {
+    pub name: String,
     pub ts: u64,
     pub flags: BTreeSet<char>,
     pub limit: Option<u32>,
@@ -1689,91 +1796,169 @@ pub struct VChannel {
     pub members: BTreeMap<String, (bool, bool)>,
     pub zombies: BTreeSet<String>,
     pub bans: BTreeSet<String>,
-    pub topic: Option<String>,
+    /// Text, setter's nick (or server name) and time.
+    pub topic: Option<(String, String, u64)>,
 }
 
-/// The P10-visible network: what the peer's tree believes, or a projection of one mesh node's state.
+/// A G-line: active, lastmod, reason (the expiry and lifetime are each receiver's own, see above).
+pub type VGline = (bool, u64, String);
+/// A jupe: active, lastmod, reason (the expiry is each receiver's own, see above).
+pub type VJupe = (bool, u64, String);
+
+/// The P10-visible network: what the peer's tree believes, or one mesh node's state as the tree should see it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct P10View {
-    /// P10 servers by lowercased name, with the uplink's lowercased name (the mesh's server for the hub), the
-    /// mesh's own servers behind it included (one per member shown, and the Hydra server).
-    pub servers: BTreeMap<String, String>,
+    /// P10 servers by lowercased name, the mesh's own servers behind ours included (one per member shown, and the
+    /// Hydra server).
+    pub servers: BTreeMap<String, VServer>,
+    /// Users by casefolded nick.
     pub users: BTreeMap<String, VUser>,
     pub channels: BTreeMap<String, VChannel>,
-    /// Active G-lines by casefolded mask, with their lastmod.
-    pub glines: BTreeMap<String, (bool, u64)>,
-    pub jupes: BTreeMap<String, (bool, u64)>,
+    /// G-lines by casefolded mask.
+    pub glines: BTreeMap<String, VGline>,
+    /// Jupes by lowercased server name.
+    pub jupes: BTreeMap<String, VJupe>,
+}
+
+fn flag_letters(hub: bool, service: bool, ipv6: bool, tls: bool) -> String {
+    [(hub, 'h'), (service, 's'), (ipv6, '6'), (tls, 't')]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, c)| c)
+        .collect()
+}
+
+fn vserver(
+    n: ServerNumeric,
+    s: &ircu3_p10::mirror::MServer,
+    uplink: String,
+    no_ts: bool,
+) -> VServer {
+    VServer {
+        numeric: n.to_string(),
+        uplink: uplink.to_ascii_lowercase(),
+        hops: s.hops,
+        protocol: s.protocol,
+        bursting: s.bursting,
+        flags: flag_letters(s.flags.hub, s.flags.service, s.flags.ipv6, s.flags.tls),
+        description: s.description.clone(),
+        link_ts: (!no_ts).then_some(s.link_ts),
+    }
+}
+
+/// `u` as the oracle compares it; `server` its server's name.
+fn vuser(n: ClientNumeric, u: &MUser, server: &str, p10: bool) -> VUser {
+    let umodes: String = u
+        .umodes
+        .letters()
+        .chars()
+        .filter(|c| !matches!(c, 'O' | 's'))
+        .collect();
+    VUser {
+        nick: u.nick.clone(),
+        numeric: n.to_string(),
+        server: server.to_ascii_lowercase(),
+        p10,
+        ts: u.ts,
+        ident: u.user.clone(),
+        host: u.host.clone(),
+        ip: ip_text(u.ip),
+        realname: u.realname.clone(),
+        umodes,
+        away: u.away.clone(),
+        account: u.account.as_ref().map(|a| {
+            let id = a.id.unwrap_or(0);
+            (
+                a.name.clone(),
+                id,
+                if id == 0 { 0 } else { a.flags.unwrap_or(0) },
+            )
+        }),
+    }
 }
 
 impl P10View {
     /// What the peer's tree believes.
-    pub fn of_mirror(m: &Mirror) -> P10View {
+    pub fn of_peer(peer: &SimP10Peer) -> P10View {
+        let m = &peer.mirror;
         let mut v = P10View::default();
-        for s in m.servers.values() {
+        for (n, s) in &m.servers {
             let up = s
                 .uplink
                 .and_then(|u| m.servers.get(&u))
                 .map_or_else(|| m.our_name.clone(), |u| u.name.clone());
+            let direct = s.uplink.is_none();
             v.servers
-                .insert(s.name.to_ascii_lowercase(), up.to_ascii_lowercase());
+                .insert(s.name.to_ascii_lowercase(), vserver(*n, s, up, direct));
         }
-        for s in m.ours.values() {
+        for (n, s) in &m.ours {
             let up = s
                 .uplink
                 .and_then(|u| m.ours.get(&u))
                 .map_or_else(|| m.our_name.clone(), |u| u.name.clone());
             v.servers
-                .insert(s.name.to_ascii_lowercase(), up.to_ascii_lowercase());
+                .insert(s.name.to_ascii_lowercase(), vserver(*n, s, up, true));
         }
+        let server_name = |n: ClientNumeric| {
+            m.servers
+                .get(&n.server)
+                .or_else(|| m.ours.get(&n.server))
+                .map_or_else(|| format!("?{}", n.server), |s| s.name.clone())
+        };
         let mut nick_of = BTreeMap::new();
         for (n, u) in &m.users {
             nick_of.insert(*n, casefold_rfc1459(&u.nick));
             v.users.insert(
                 casefold_rfc1459(&u.nick),
-                VUser {
-                    nick: u.nick.clone(),
-                    numeric: n.to_string(),
-                    p10: !m.is_ours(*n),
-                    ts: u.ts,
-                    ident: u.user.clone(),
-                    host: u.host.clone(),
-                    ip: ip_text(u.ip),
-                    account: u.account.as_ref().map(|a| a.name.clone()),
-                },
+                vuser(*n, u, &server_name(*n), !m.is_ours(*n)),
             );
         }
         for (k, c) in &m.channels {
             v.channels.insert(k.clone(), vchannel(c, &nick_of));
         }
-        policy(
-            &mut v,
-            m.glines.values().map(|g| (&g.mask, g.active, g.lastmod)),
-        );
+        for (k, g) in &m.glines {
+            v.glines.insert(k.clone(), vgline(g));
+        }
         for (k, j) in &m.jupes {
-            v.jupes.insert(k.clone(), (j.active, j.lastmod));
+            v.jupes.insert(k.clone(), vjupe(j));
         }
         v
     }
 
-    /// One mesh node's state as the P10 tree should see it (`ircu3_p10::project`, the border's own projection):
-    /// mesh users (nicks up to 15), the P10 domain's users and servers, global channels, G-lines, jupes.
-    /// `now_ms` decides which G-lines are alive.
+    /// One mesh node's state as the P10 tree should see it: the mesh's servers and users as the border projects them
+    /// (`ircu3_p10::project`), the P10 domain's servers and users from the replicated state, global channels, G-lines
+    /// and jupes. `now_ms` decides which G-lines are alive.
     pub fn of_state(state: &State, now_ms: u64) -> Option<P10View> {
         let cfg = state.network.as_ref()?.p10.as_deref()?;
         let t = project(state, &state.p10, &ProjectOpts::default(), now_ms);
         let mut v = P10View::default();
-        for s in t.servers.values() {
-            v.servers
-                .insert(s.name.to_ascii_lowercase(), cfg.name.to_ascii_lowercase());
+        for (n, s) in &t.servers {
+            v.servers.insert(
+                s.name.to_ascii_lowercase(),
+                vserver(*n, s, cfg.name.clone(), true),
+            );
         }
-        for s in state.p10.servers.values() {
+        for (n, s) in &state.p10.servers {
             let up = state
                 .p10
                 .servers
                 .get(&s.uplink)
                 .map_or_else(|| cfg.name.clone(), |u| u.name.clone());
-            v.servers
-                .insert(s.name.to_ascii_lowercase(), up.to_ascii_lowercase());
+            let numeric =
+                ServerNumeric::from_core(*n).map_or_else(|| format!("?{}", n.0), |n| n.to_string());
+            v.servers.insert(
+                s.name.to_ascii_lowercase(),
+                VServer {
+                    numeric,
+                    uplink: up.to_ascii_lowercase(),
+                    hops: u32::from(s.hops),
+                    protocol: u32::from(s.protocol),
+                    bursting: s.bursting,
+                    flags: flag_letters(s.flags.hub, s.flags.service, s.flags.ipv6, s.flags.tls),
+                    description: s.description.clone(),
+                    link_ts: (s.uplink != cfg.numeric).then_some(s.link_ts),
+                },
+            );
         }
         let mut nick_of = BTreeMap::new();
         for (sid, n) in &t.sessions {
@@ -1782,38 +1967,34 @@ impl P10View {
             };
             nick_of.insert(*n, casefold_rfc1459(&u.nick));
             let vu = match t.users.get(n) {
-                Some(mu) => VUser {
-                    nick: mu.nick.clone(),
-                    numeric: n.to_string(),
-                    p10: false,
-                    ts: mu.ts,
-                    ident: mu.user.clone(),
-                    host: mu.host.clone(),
-                    ip: ip_text(mu.ip),
-                    account: mu.account.as_ref().map(|a| a.name.clone()),
-                },
-                None => VUser {
-                    nick: u.nick.clone(),
-                    numeric: n.to_string(),
-                    p10: true,
-                    ts: u.nick_ts.wall_ms / 1000,
-                    ident: u.ident.clone(),
-                    host: u.host.clone(),
-                    ip: u.ip.clone(),
-                    account: u.account.clone(),
-                },
+                Some(mu) => {
+                    let server = t.servers.get(&n.server).map_or("?", |s| s.name.as_str());
+                    vuser(*n, mu, server, false)
+                }
+                None => {
+                    // A P10 user: the replicated record, read as the border would show it, not truncated.
+                    let mut mu = ircu3_p10::project::project_user(state, u);
+                    mu.user.clone_from(&u.ident);
+                    mu.host.clone_from(&u.host);
+                    mu.realname.clone_from(&u.realname);
+                    let server = state
+                        .p10
+                        .user(*sid)
+                        .and_then(|f| state.p10.servers.get(&f.server))
+                        .map_or("?", |s| s.name.as_str());
+                    vuser(*n, &mu, server, true)
+                }
             };
             v.users.insert(casefold_rfc1459(&u.nick), vu);
         }
         for (k, c) in &t.channels {
             v.channels.insert(k.clone(), vchannel(c, &nick_of));
         }
-        policy(
-            &mut v,
-            t.glines.values().map(|g| (&g.mask, g.active, g.lastmod)),
-        );
+        for (k, g) in &t.glines {
+            v.glines.insert(k.clone(), vgline(g));
+        }
         for (k, j) in &t.jupes {
-            v.jupes.insert(k.clone(), (j.active, j.lastmod));
+            v.jupes.insert(k.clone(), vjupe(j));
         }
         Some(v)
     }
@@ -1844,14 +2025,17 @@ impl P10View {
     }
 }
 
-fn policy<'a>(v: &mut P10View, glines: impl Iterator<Item = (&'a String, bool, u64)>) {
-    for (mask, active, lastmod) in glines {
-        v.glines.insert(casefold_rfc1459(mask), (active, lastmod));
-    }
+fn vgline(g: &ircu3_p10::mirror::MGline) -> VGline {
+    (g.active, g.lastmod, g.reason.clone())
+}
+
+fn vjupe(j: &ircu3_p10::mirror::MJupe) -> VJupe {
+    (j.active, j.lastmod, j.reason.clone())
 }
 
 fn vchannel(c: &MChannel, nick_of: &BTreeMap<ClientNumeric, String>) -> VChannel {
     VChannel {
+        name: c.name.clone(),
         ts: c.ts,
         flags: c.modes.flags.clone(),
         limit: c.modes.limit,
@@ -1871,8 +2055,11 @@ fn vchannel(c: &MChannel, nick_of: &BTreeMap<ClientNumeric, String>) -> VChannel
             .iter()
             .map(|n| nick_of.get(n).cloned().unwrap_or_else(|| format!("?{n}")))
             .collect(),
-        bans: c.bans.iter().map(|b| casefold_rfc1459(b)).collect(),
-        topic: c.topic.as_ref().map(|t| t.text.clone()),
+        bans: c.bans.iter().cloned().collect(),
+        topic: c
+            .topic
+            .as_ref()
+            .map(|t| (t.text.clone(), t.setter.clone(), t.ts)),
     }
 }
 
@@ -1939,7 +2126,7 @@ pub fn p10_failures(world: &crate::World, peer: &SimP10Peer, now_ms: u64) -> Vec
         }
     }
     if let Some((n0, v0)) = &first {
-        let pv = P10View::of_mirror(&peer.mirror);
+        let pv = P10View::of_peer(peer);
         for d in v0.differences(&pv, n0, "peer") {
             out.push(format!("P10 oracle: {d}"));
         }

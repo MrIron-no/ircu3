@@ -20,7 +20,8 @@ use crate::p10::UserOpMode;
 use crate::rules;
 use crate::state::{State, User, UserModes};
 
-/// `UserIntroduce`: as `UserRegister` (`apply::user_connect`), plus the IP, the user modes after `+i` and `+z` from `tls`.
+/// `UserIntroduce`: as `UserRegister` (`apply::user_connect`), plus the IP, the account's id (`account` is the name
+/// and the id), the user modes after `+i` and `+z` from `tls`.
 /// The shown `+o` (`UserModes::pseudo_oper`) is kept only from a service member (a pseudo-user).
 /// A user an active G-line matches at the event's stamp is not introduced (ircu2 refuses it at connect and kills it
 /// at a burst).
@@ -34,7 +35,7 @@ pub(crate) fn introduce(
     host: &str,
     ip: &str,
     realname: &str,
-    account: Option<&str>,
+    account: Option<(&str, u64)>,
     umodes: UserModes,
     tls: bool,
     invisible: bool,
@@ -42,6 +43,7 @@ pub(crate) fn introduce(
     if state.users.contains_key(&session) {
         return;
     }
+    let (account, account_id) = (account.map(|(a, _)| a), account.map_or(0, |(_, id)| id));
     let candidate = User {
         nick: nick.to_owned(),
         ident: ident.to_owned(),
@@ -61,7 +63,10 @@ pub(crate) fn introduce(
         silence: Vec::new(),
         resume: None,
         bot: false,
-        account_meta: Default::default(),
+        account_meta: crate::state::AccountMeta {
+            id: account_id,
+            flags: 0,
+        },
         connected_ms: event.stamp.wall_ms,
     };
     if glined(state, &candidate, event.stamp.wall_ms) {
@@ -78,6 +83,7 @@ pub(crate) fn introduce(
         .is_some_and(|n| crate::service::is_service(n, event.origin.server));
     if let Some(user) = state.users.get_mut(&session) {
         user.ip = ip.to_owned();
+        user.account_meta.id = account_id;
         user.umodes = UserModes {
             tls,
             hidden_host: umodes.hidden_host && host_hiding,

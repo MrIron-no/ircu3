@@ -199,6 +199,7 @@ fn mesh_user(sid: SessionId, nick: &str, ts: u64, user: &str, ip: &str) -> Event
         stamp: stamp_at(2, 1, ts * 1000 + 123),
         session: Some((sid, Generation(0))),
         payload: Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: user.into(),
@@ -1576,6 +1577,23 @@ fn invite_gline_and_jupe() {
         )],
     );
     assert!(s.channels["#c"].invites.contains(&P2));
+    // A `BURST` that lists the invited user makes it a member: the invite is used up, as a join uses it
+    // (`m_join.c` 294), and no member stays invited.
+    let ts = chan_ts(&s, "#c");
+    let joined = run(
+        s.clone(),
+        &[ops(
+            2,
+            vec![burst_op(
+                ts,
+                ChannelModes::default(),
+                &[(P2, false, false)],
+                &[],
+            )],
+        )],
+    );
+    assert!(joined.channels["#c"].members.contains_key(&P2));
+    assert!(!joined.channels["#c"].invites.contains(&P2));
     let gline = |lastmod, reason: &str| P10Op::Gline {
         by: P10Source::Server(HUB),
         mask: "*@10.1.1.2".into(),

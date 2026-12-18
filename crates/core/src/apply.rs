@@ -217,6 +217,7 @@ pub fn apply_with(
             umodes,
             tls,
             invisible,
+            account_id,
         } => apply_user::introduce(
             state,
             event,
@@ -226,7 +227,7 @@ pub fn apply_with(
             host,
             ip,
             realname,
-            account.as_deref(),
+            account.as_deref().map(|a| (a, *account_id)),
             *umodes,
             *tls,
             *invisible,
@@ -315,6 +316,7 @@ pub fn apply_with(
             invisible,
             token_hash,
             uplinks,
+            account_id,
         } => {
             // Only a user this event introduces becomes a Hydra session; an existing one is left alone.
             if state.users.contains_key(session) {
@@ -329,7 +331,7 @@ pub fn apply_with(
                 host,
                 ip,
                 realname,
-                account.as_deref(),
+                account.as_deref().map(|a| (a, *account_id)),
                 *umodes,
                 *tls,
                 *invisible,

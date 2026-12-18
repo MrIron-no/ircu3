@@ -54,6 +54,7 @@ fn introduce(server: u32, wall: u64, sid: SessionId, nick: &str, ip: &str) -> Ev
         wall,
         sid,
         Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: nick.into(),
@@ -1325,6 +1326,7 @@ fn arb_payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
         3 => (arb_session(), prop::sample::select(vec!["192.0.2.1", "2001:db8::1", "", "x"]), any::<bool>(), prop::option::of(Just("acct".to_string())))
             .prop_map(|(session, ip, tls, account)| Payload::UserIntroduce {
+                account_id: 0,
                 session,
                 nick: format!("n{:x}", session.0),
                 ident: "i".into(),

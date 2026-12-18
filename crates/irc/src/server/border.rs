@@ -2575,6 +2575,7 @@ fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
     for (k, kick) in &h.kicks {
         out.kicks.insert(k.clone(), (kick.by, kick.reason.clone()));
     }
+    out.net_rides.extend(h.net_rides.keys().cloned());
     for (chan, modes) in &h.modes {
         if let Some(last) = modes.last() {
             out.mode_actors.insert(chan.clone(), last.actor.by);

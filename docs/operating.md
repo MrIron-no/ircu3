@@ -952,9 +952,11 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
   exactly those modes; an existing one keeps its TS (a newer TS given is the channel's, as GNUWorld bursts it) and
   the modes are added, so a service can join an existing channel opped. A TS older than the channel's also needs
   `channel.burst.ts`: the channel takes it and its modes, bans, topic and every member's op and voice are wiped first,
-  as an older `BURST` does. Clients see the `JOIN` and then a server `MODE`, as for a netjoin. Over P10 it is part of
-  the service server's burst while that is on its way, else the pseudo-user's `J` and a `MODE` from the service's
-  server (an older TS: a `BURST` from it).
+  as an older `BURST` does; with `+i`, `+k` (another key), `+r` or `+Z` among the modes it also kicks the members
+  those would not have let in, as Net Riders (`KICK #c nick :Net Rider` from the server). The mesh kicks its own
+  users and the P10 side's servers kick theirs, as each ircu2 server does. Clients see the `JOIN` and then a server
+  `MODE`, as for a netjoin. Over P10 it is part of the service server's burst while that is on its way, else the
+  pseudo-user's `J` and a `MODE` from the service's server (an older TS: a `BURST` from it).
 - **XQUERY** (`query.xquery`): the service sends ircu2's `XQUERY` to a P10 server (relayed by the P10 border as an
   `XQ` from the service's P10 server, e.g. GNUWorld's `ISUSER` to mod.cservice) or to another service member, and
   receives its `XREPLY` lines. Answering an `XQUERY` needs no scope.

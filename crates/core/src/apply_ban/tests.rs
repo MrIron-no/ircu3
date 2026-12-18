@@ -104,6 +104,7 @@ proptest! {
                 Change::Introduce(s, host, ip) => {
                     let sid = SessionId(u128::from(s) + 1);
                     let payload = Payload::UserIntroduce {
+                        account_id: 0,
                         session: sid,
                         nick: format!("n{s}"),
                         ident: "~u".into(),

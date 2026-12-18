@@ -40,6 +40,7 @@ fn introduce(account: Option<&str>) -> Event {
     ev(
         10,
         Payload::UserIntroduce {
+            account_id: 0,
             session: ALICE,
             nick: "alice".into(),
             ident: "alice".into(),
@@ -83,6 +84,29 @@ fn after(events: &[Event]) -> (Option<String>, AccountMeta) {
 
 fn meta(id: u64, flags: u64) -> AccountMeta {
     AccountMeta { id, flags }
+}
+
+/// A login before registration brings its id with the introduction, as ircu2's `N` line carries `account:id`
+/// (`umode_str`, `ircd/s_user.c` 1352-1377); without an account the id is ignored. A later `UserAccount` with another
+/// id changes nothing (`m_account.c` 157-160).
+#[test]
+fn the_introduction_carries_the_account_id() {
+    let with_id = |account: Option<&str>| {
+        let mut e = introduce(account);
+        if let Payload::UserIntroduce { account_id, .. } = &mut e.payload {
+            *account_id = 42;
+        }
+        e
+    };
+    assert_eq!(
+        after(&[with_id(Some("alice"))]),
+        (Some("alice".into()), meta(42, 0))
+    );
+    assert_eq!(after(&[with_id(None)]), (None, meta(0, 0)));
+    assert_eq!(
+        after(&[with_id(Some("alice")), account(11, "alice", 7, None)]),
+        (Some("alice".into()), meta(42, 0))
+    );
 }
 
 /// ircu2 `ACCOUNTLEN` is 12 (`include/ircd_defs.h:71`).

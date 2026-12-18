@@ -143,6 +143,7 @@ fn on_event(seen: &Shared, introduced: &mut bool, core: &mut ServiceCore, now: T
                     .submit(
                         now,
                         InjectOp::Introduce {
+                            account_id: 0,
                             session,
                             nick: nick.into(),
                             ident: nick.to_lowercase(),

@@ -14,8 +14,8 @@ use ircu3_core::merge::{KillReason, SideState, merge_sides, merge_sides_at};
 use ircu3_core::oper::{OperGrant, OperScope};
 use ircu3_core::rules;
 use ircu3_core::state::{
-    Channel, ChannelBase, ChannelModes, ForkBase, Gline, Jupe, ListEntry, Membership, State, Topic,
-    User,
+    AccountMeta, Channel, ChannelBase, ChannelModes, ForkBase, Gline, Jupe, ListEntry, Membership,
+    State, Topic, User,
 };
 use proptest::prelude::*;
 
@@ -627,6 +627,44 @@ fn same_session_on_two_sides_merges() {
         out.state.users[&A1].channels,
         BTreeSet::from(["#x".to_string(), "#y".to_string()])
     );
+}
+
+/// A user's account is set once and never cleared (ircu2 `ms_account`, `m_account.c` 140-186): an account one side
+/// gave the user during the split (services' `AC` reaching the border's side) stays whichever record keeps the rest,
+/// with its first non-zero id; another name than the kept record's is no rename.
+#[test]
+fn an_account_set_on_either_side_stays() {
+    for account_side in [0, 1] {
+        let mut sides = [side(&[1, 2]), side(&[3, 4])];
+        for s in &mut sides {
+            user(s, A1, "nick", "a", "a.host", 1, 10);
+        }
+        let u = sides[account_side].users.get_mut(&A1).expect("A1");
+        u.account = Some("acct".into());
+        u.account_meta = AccountMeta { id: 42, flags: 0 };
+        let [a, b] = sides;
+        let out = merged(vec![a.clone(), b.clone()]).state;
+        assert_eq!(
+            out.users[&A1].account.as_deref(),
+            Some("acct"),
+            "{account_side}"
+        );
+        assert_eq!(out.users[&A1].account_meta.id, 42, "{account_side}");
+        let swapped = merged(vec![b, a]).state;
+        assert_eq!(swapped.users[&A1], out.users[&A1], "order-free");
+    }
+    // Two names: the kept record's (`m_account.c` 147-150: no rename).
+    let mut a = side(&[1, 2]);
+    let mut b = side(&[3, 4]);
+    user(&mut a, A1, "nick", "a", "a.host", 1, 10);
+    user(&mut b, A1, "nick", "a", "a.host", 1, 10);
+    a.users.get_mut(&A1).expect("A1").account = Some("one".into());
+    b.users.get_mut(&A1).expect("A1").account = Some("two".into());
+    let one = merged(vec![a.clone(), b.clone()]).state.users[&A1]
+        .account
+        .clone();
+    let two = merged(vec![b, a]).state.users[&A1].account.clone();
+    assert_eq!(one, two);
 }
 
 // ---- Three-way merge for equal TS (Addendum A4) ----

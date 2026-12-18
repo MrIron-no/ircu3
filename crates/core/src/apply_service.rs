@@ -322,8 +322,11 @@ fn server_act(state: &mut State, grant: &ServiceGrant, event: &Event, act: &Serv
 /// [`strict::burst`]) whose TS is `ts`, clamped to the channel's as GNUWorld clamps it (`server.cc` 1452-1458), with
 /// `modes` and no bans: a missing channel is created at `ts` (none: the event's stamp) with `modes`; the channel's TS
 /// merges the modes and adds the status; an older one wipes the channel's modes, bans, ban exceptions, topic and
-/// every member's status first (`service::check` asked for `channel.burst.ts`). Nobody is kicked as a net rider. The
-/// pseudo-user's `+D` join is delayed without a status, as a bursted member is (`write_back` in `apply_p10`).
+/// every member's status first (`service::check` asked for `channel.burst.ts`), and with net-ride modes (`+i`, `+k`
+/// with another key, `+r`, `+Z`) the mesh's members they would not have let in are kicked as Net Riders (`m_burst.c`
+/// 290-321, [`apply_p10::rider_traits`]): ircu2 servers kick only their own users, so the P10 side's members stay
+/// until their servers' `KICK`s come back, and the pseudo-user itself is never one. The pseudo-user's `+D` join is
+/// delayed without a status, as a bursted member is (`write_back` in `apply_p10`).
 fn burst_join(
     state: &mut State,
     event: &Event,
@@ -369,7 +372,18 @@ fn burst_join(
             members: [(by, (op, voice))].into(),
             bans: Default::default(),
         };
-        let out = strict::burst(&ours, &theirs, |_| None);
+        // The joining pseudo-user is the burst's own member, never a rider.
+        let out = strict::burst(&ours, &theirs, |sid| {
+            (*sid != by)
+                .then(|| apply_p10::rider_traits(state, *sid))
+                .flatten()
+        });
+        for rider in &out.riders {
+            chan.members.remove(rider);
+            if let Some(u) = state.users.get_mut(rider) {
+                u.channels.remove(&key);
+            }
+        }
         if out.channel.ts != chan_ts {
             chan.created = apply_p10::ts_stamp(event.origin, out.channel.ts);
         }

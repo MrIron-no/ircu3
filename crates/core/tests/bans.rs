@@ -41,6 +41,7 @@ fn introduce(wall: u64, sid: SessionId, nick: &str, ip: &str) -> Event {
         wall,
         sid,
         Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: nick.into(),

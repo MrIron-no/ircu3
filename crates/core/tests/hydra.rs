@@ -450,6 +450,7 @@ fn enable_limits_sessions_per_account() {
 /// `HydraIntroduce` of `sid` as `nick` with `account`, declaring `uplinks`, from the address [`IP`].
 fn introduce(sid: SessionId, nick: &str, account: Option<&str>, uplinks: &[u32]) -> Payload {
     Payload::HydraIntroduce {
+        account_id: 0,
         session: sid,
         nick: nick.into(),
         ident: "id".into(),

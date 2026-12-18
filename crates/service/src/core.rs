@@ -585,6 +585,7 @@ impl ServiceCore {
         self.submit(
             now,
             InjectOp::Introduce {
+                account_id: 0,
                 session,
                 nick: user.nick,
                 ident: user.ident,

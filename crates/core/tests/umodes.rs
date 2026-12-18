@@ -48,6 +48,7 @@ fn introduce(sid: SessionId, nick: &str, ip: &str, account: Option<&str>) -> Eve
         10,
         sid,
         Payload::UserIntroduce {
+            account_id: 0,
             session: sid,
             nick: nick.into(),
             ident: "~id".into(),

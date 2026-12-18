@@ -115,6 +115,7 @@ fn introduce(i: u64) -> (SessionId, Payload) {
     let r = rnd(i | (1 << 48));
     let sid = SessionId(u128::from(i) + 1);
     let payload = Payload::UserIntroduce {
+        account_id: 0,
         session: sid,
         nick: format!("nick{i}"),
         ident: format!("~u{i}"),
@@ -162,6 +163,7 @@ fn add_glines(state: &mut State, n: usize) {
 /// A global operator (`GLINE`) to set G-lines, at an address and host no G-line here matches.
 fn add_oper(state: &mut State) {
     let intro = Payload::UserIntroduce {
+        account_id: 0,
         session: OPER,
         nick: "oper".into(),
         ident: "oper".into(),

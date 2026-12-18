@@ -96,7 +96,8 @@ pub struct MergeOutcome {
 ///    `ServerRestarted` another side applied would have done, and dropped only without one; a held resumable
 ///    record of such an owner is kept as an orphan hold, resume.md); at equal generations a record held as an orphan
 ///    loses to one that is not (resume.md) and the winner keeps the union of their hub domains; nick collisions
-///    follow `m_nick.c` 446-497 ([`collision_losers`]), and a killed Hydra session goes whole. A whole merged state
+///    follow `m_nick.c` 446-497 ([`collision_losers`]), and a killed Hydra session goes whole. An account any side's
+///    record has (a soft copy's included) stays on the merged user: accounts are set once (`m_account.c` 140-186). A whole merged state
 ///    drops hubs its config no longer has from every domain (`apply_hydra::refresh_domains`).
 ///    Soft users (split-semantics.md, "Soft split"): a side's copy of one of its soft users gives way when the user's
 ///    own server is among the merging sides; copies soft on every side stay, their servers in `soft_split` from the
@@ -255,8 +256,16 @@ pub fn merge_sides_at(sides: &[SideState], at: Option<Stamp>) -> MergeOutcome {
     let merged_side = apply_hydra::current_side(&out);
     let mut hydra_merge_conflict = 0;
     let mut users: BTreeMap<SessionId, User> = BTreeMap::new();
+    // Every side's account of each user, with its id (soft copies' too: see below the loop).
+    let mut accounts: BTreeMap<SessionId, BTreeSet<(String, u64)>> = BTreeMap::new();
     for (s, soft) in blobs.iter().zip(&soft) {
         for (sid, u) in &s.users {
+            if let Some(name) = &u.account {
+                accounts
+                    .entry(*sid)
+                    .or_default()
+                    .insert((name.clone(), u.account_meta.id));
+            }
             // A soft copy gives way to the user's own side when that side merges too: it holds the user as it is.
             if soft.contains(sid) && settled.contains(sid) {
                 continue;
@@ -348,6 +357,25 @@ pub fn merge_sides_at(sides: &[SideState], at: Option<Stamp>) -> MergeOutcome {
             {
                 h.domain = domain;
             }
+        }
+    }
+    // An account is set once and never cleared or renamed (`m_account.c` 140-186): one any side gave the user (a soft
+    // copy's too, which services may log in on the far side of a split) stays whichever record won; a winner without
+    // one takes the smallest name the sides have, and the account gets the first non-zero id a side has for it.
+    for (sid, names) in &accounts {
+        let Some(u) = users.get_mut(sid) else {
+            continue;
+        };
+        if u.account.is_none() {
+            u.account = names.first().map(|(name, _)| name.clone());
+        }
+        if u.account_meta.id == 0
+            && let Some(name) = &u.account
+        {
+            u.account_meta.id = names
+                .iter()
+                .find(|(n, id)| n == name && *id != 0)
+                .map_or(0, |(_, id)| *id);
         }
     }
     // Kills of soft users stand: the tombstones of every side, the first in blob order for a session.

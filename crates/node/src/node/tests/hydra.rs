@@ -1026,6 +1026,7 @@ fn introduce_with_a_token_hash_starts_a_hydra_session() {
         1,
         10,
         InjectOp::Introduce {
+            account_id: 0,
             session: sid(1),
             nick: "alice".into(),
             ident: "i".into(),

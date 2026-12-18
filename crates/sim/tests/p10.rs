@@ -2374,7 +2374,8 @@ impl Faults {
 }
 
 /// A long run of random operations on both sides with mesh splits, P10 link cuts and node crashes (the border's
-/// among them); after the final heal the mesh and the tree must agree.
+/// among them); every 25 steps that leave no fault in place, and after the final heal, the mesh and the tree must
+/// settle to the same state.
 fn random_link_run(seed: u64, steps: usize, mix: Mix) -> [u8; 32] {
     let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x5eed_0010);
     let mut w = world(seed, "h1");
@@ -2385,9 +2386,12 @@ fn random_link_run(seed: u64, steps: usize, mix: Mix) -> [u8; 32] {
         mix,
         ..Faults::default()
     };
-    for _ in 0..steps {
+    for step in 1..=steps {
         random_op(&mut w, &mut rng, &mut clients, &mut faults);
         w.run_for_ms(rng.random_range(0..400));
+        if step % 25 == 0 && !faults.split && !faults.link_down && faults.dead.is_none() {
+            settle(&mut w, seed, &format!("random_link_run step {step}"));
+        }
     }
     faults.end(&mut w);
     settle(&mut w, seed, "random_link_run");
@@ -2894,7 +2898,7 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 28] = [
+    let scenarios: [(&str, Scenario); 29] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
@@ -2929,6 +2933,10 @@ fn the_scenarios_are_deterministic() {
         ("handoff_keeps_numnicks", handoff_keeps_numnicks),
         ("two_stage_split", two_stage_split),
         ("service_burst_joins", service_burst_joins),
+        (
+            "service_burst_join_net_riders",
+            service_burst_join_net_riders,
+        ),
     ];
     for (name, f) in scenarios {
         assert_eq!(f(21), f(21), "{name}");
@@ -3436,6 +3444,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
         &mut w,
         "x",
         InjectOp::Introduce {
+            account_id: 0,
             session: OPER,
             nick: "Oper1".into(),
             ident: "oper".into(),
@@ -3456,6 +3465,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
         &mut w,
         "x",
         InjectOp::Introduce {
+            account_id: 0,
             session: SessionId(0x5e_0002),
             nick: "Oper2".into(),
             ident: "oper".into(),
@@ -3651,6 +3661,7 @@ fn mesh_kills_of_p10_users(seed: u64) -> [u8; 32] {
         &mut w,
         "x",
         InjectOp::Introduce {
+            account_id: 0,
             session: PSEUDO,
             nick: "Oper2".into(),
             ident: "oper".into(),
@@ -3925,6 +3936,7 @@ fn service_bot_recreates_a_channel(seed: u64) -> [u8; 32] {
             w,
             "x",
             InjectOp::Introduce {
+                account_id: 0,
                 session,
                 nick: "euworld".into(),
                 ident: "uworld".into(),
@@ -4077,6 +4089,7 @@ fn service_burst_joins(seed: u64) -> [u8; 32] {
     });
     settle(&mut w, seed, "burst join: fred in");
     let bot_intro = |session: SessionId| InjectOp::Introduce {
+        account_id: 0,
         session,
         nick: "euworld".into(),
         ident: "uworld".into(),
@@ -4291,6 +4304,150 @@ fn p10_service_burst_joins() {
     service_burst_joins(31);
 }
 
+/// A service's older-TS burst join with `+i` (`channel.burst.ts`) into `#ride`, where mesh users iron and jill and the
+/// tree's fred sit: every side kicks its own riders, as ircu2 servers do (`m_burst.c` 290-321). The mesh kicks iron
+/// and jill (iron sees the server's `KICK #ride iron :Net Rider`) and tells the tree with their servers' `K`; the tree
+/// gets the bot's `BURST` and kicks fred itself, once, from fred's server. No side kicks the other's users, and both
+/// end with the bot alone, opped, at the older TS.
+fn service_burst_join_net_riders(seed: u64) -> [u8; 32] {
+    use ircu3_core::event::ServiceAct;
+    use ircu3_core::service::{Scope, ServiceGrant};
+    use ircu3_core::state::{ChannelModes, UserModes};
+    const BOT: SessionId = SessionId(0x5e_0001);
+    let grant = ServiceGrant {
+        nicks: vec!["euworld".into()],
+        umodes: "ok".into(),
+        ..ServiceGrant::new(
+            "x",
+            &[Scope::Pseudo, Scope::ChannelBurst, Scope::ChannelBurstTs],
+        )
+    };
+    let mut w = service_world(seed, grant);
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let iron = client(&mut w, "h3", "iron");
+    let jill = client(&mut w, "h4", "jill");
+    send(&mut w, iron, "JOIN #ride");
+    send(&mut w, jill, "JOIN #ride");
+    settle(&mut w, seed, "net riders: iron and jill in");
+    let fred = w.with_p10_peer(|p, now| {
+        let fred = p.add_user(Some(sn(LEAF_NUM)), &NewUser::plain("fred"), now);
+        p.join(fred, "#ride", now);
+        fred
+    });
+    settle(&mut w, seed, "net riders: fred in");
+    inject(
+        &mut w,
+        "x",
+        InjectOp::Introduce {
+            account_id: 0,
+            session: BOT,
+            nick: "euworld".into(),
+            ident: "uworld".into(),
+            host: "services.simnet".into(),
+            ip: "127.0.0.1".into(),
+            realname: "ccontrol".into(),
+            account: None,
+            umodes: UserModes {
+                pseudo_oper: true,
+                chserv: true,
+                ..UserModes::default()
+            },
+            tls: true,
+            invisible: false,
+            hydra: None,
+        },
+    );
+    settle(&mut w, seed, "net riders: bot introduced");
+    let x = sn(MESH_NUM + 9);
+    let ts = chan(&w, "h1", "#ride").expect("#ride").created.wall_ms / 1000;
+    let iron_n = w.p10_peer().expect("peer").user("iron").expect("iron");
+    let jill_n = w.p10_peer().expect("peer").user("jill").expect("jill");
+    let mark = w.p10_peer().expect("peer").received.len();
+    let sent_mark = w.p10_peer().expect("peer").sent.len();
+    w.client_take_lines(iron);
+    inject(
+        &mut w,
+        "x",
+        InjectOp::ServiceAct {
+            act: ServiceAct::BurstJoin {
+                channel: "#ride".into(),
+                ts: Some(ts - 100),
+                modes: ChannelModes {
+                    invite_only: true,
+                    ..ChannelModes::default()
+                },
+                op: true,
+                voice: false,
+            },
+            by: Some(BOT),
+        },
+    );
+    settle(&mut w, seed, "net riders: older +i burst join");
+    let lines = w.client_take_lines(iron);
+    assert!(
+        lines
+            .iter()
+            .any(|l| !l.contains('!') && l.ends_with(" KICK #ride iron :Net Rider")),
+        "seed {seed}: {lines:?}"
+    );
+    let seen = received_since(&w, mark);
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with(&format!("{x} B #ride {} +i ", ts - 100))),
+        "seed {seed}: {seen:?}"
+    );
+    for n in [iron_n, jill_n] {
+        let kicks: Vec<&String> = seen
+            .iter()
+            .filter(|l| l.contains(&format!(" K #ride {n} ")))
+            .collect();
+        assert_eq!(
+            kicks,
+            vec![&format!("{} K #ride {n} :Net Rider", n.server)],
+            "seed {seed}: {seen:?}"
+        );
+    }
+    let fred_kicks: Vec<String> = received_since(&w, mark)
+        .into_iter()
+        .chain(
+            w.p10_peer().expect("peer").sent[sent_mark..]
+                .iter()
+                .cloned(),
+        )
+        .filter(|l| l.contains(&format!(" K #ride {fred} ")))
+        .collect();
+    assert_eq!(
+        fred_kicks,
+        vec![format!("{} K #ride {fred} :Net Rider", sn(LEAF_NUM))],
+        "seed {seed}: fred is kicked once, by its own server"
+    );
+    let ops = vec![("euworld".to_string(), true)];
+    assert_eq!(mesh_ops(&w, "h1", "#ride"), ops, "seed {seed}");
+    assert_eq!(tree_ops(&w, "#ride"), ops, "seed {seed}");
+    assert_eq!(
+        chan(&w, "h1", "#ride").expect("#ride").created.wall_ms / 1000,
+        ts - 100,
+        "seed {seed}"
+    );
+    assert_eq!(
+        w.p10_peer()
+            .expect("peer")
+            .mirror
+            .channel("#ride")
+            .expect("#ride")
+            .ts,
+        ts - 100,
+        "seed {seed}"
+    );
+    w.trace_hash()
+}
+
+#[test]
+fn p10_service_burst_join_net_riders() {
+    service_burst_join_net_riders(32);
+}
+
 /// A service member's invite of a P10 user (`ServiceAct::Invite`): with its pseudo-user, a channel service (`+k`)
 /// not on the channel, it reaches the tree as that pseudo-user's `I`, which ircu2's `ms_invite` takes from a channel
 /// service (`ircd/m_invite.c:282`), and the P10 user joins past `+i`. The member's server-sourced act is refused when
@@ -4317,6 +4474,7 @@ fn service_invites_p10_user(seed: u64) -> [u8; 32] {
         &mut w,
         "x",
         InjectOp::Introduce {
+            account_id: 0,
             session: BOT,
             nick: "Chanbot".into(),
             ident: "bot".into(),

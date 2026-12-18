@@ -2175,6 +2175,83 @@ fn net_riders_are_kicked_by_the_server_and_collision_losers_quit_killed() {
     );
 }
 
+/// A member gone from a channel a `BURST` reached (a service's burst join, a P10 `B`) without another hint, and still
+/// a user, was kicked as a Net Rider: the server's `KICK` (ircu2 `m_burst.c` 316-317), for the client itself too. A
+/// member that quit is left to the quit.
+#[test]
+fn burst_riders_are_kicked_by_the_server() {
+    let modes = ChannelModes {
+        invite_only: true,
+        ..ChannelModes::default()
+    };
+    let burst_join = Payload::ServiceAct {
+        act: ServiceAct::BurstJoin {
+            channel: "#C".into(),
+            ts: Some(10),
+            modes: modes.clone(),
+            op: true,
+            voice: false,
+        },
+        by: Some(CAROL),
+    };
+    let p10_burst = Payload::P10Ops {
+        ops: vec![P10Op::Burst {
+            channel: "#C".into(),
+            ts: 10,
+            modes,
+            members: vec![],
+            bans: vec![],
+        }],
+    };
+    for payload in [burst_join, p10_burst] {
+        let hints = Hints::from_events(&[event(77, payload.clone())]);
+        let shown = view(
+            &[(ME, "me"), (BOB, "bob"), (DAVE, "dave")],
+            vec![chan("#c", &[(ME, PLAIN), (BOB, PLAIN), (DAVE, PLAIN)])],
+        );
+        let target = view(
+            &[(ME, "me"), (BOB, "bob")],
+            vec![chan("#c", &[(ME, PLAIN)])],
+        );
+        let lines = run(&shown, &target, &State::new(), &hints);
+        assert_eq!(
+            lines,
+            vec![
+                ClientLine::Kick {
+                    by: Prefix::Server,
+                    channel: "#c".into(),
+                    target: "bob".into(),
+                    reason: NET_RIDER_REASON.into(),
+                    at_ms: 77,
+                },
+                ClientLine::Quit {
+                    who: pfx("dave", "dave"),
+                    reason: MERGE_REASON.into(),
+                    at_ms: NOW,
+                },
+            ],
+            "{payload:?}"
+        );
+        let lines = run(
+            &view(&[(ME, "me")], vec![chan("#c", &[(ME, PLAIN)])]),
+            &view(&[(ME, "me")], vec![]),
+            &State::new(),
+            &hints,
+        );
+        assert_eq!(
+            lines,
+            vec![ClientLine::Kick {
+                by: Prefix::Server,
+                channel: "#c".into(),
+                target: "me".into(),
+                reason: NET_RIDER_REASON.into(),
+                at_ms: 77,
+            }],
+            "{payload:?}"
+        );
+    }
+}
+
 #[test]
 fn a_three_way_equal_ts_merge_shows_the_union_of_members_and_modes() {
     // Three sides of a pre-split channel (equal TS): ours kept +n; one side set +m and opped Bob there; another added

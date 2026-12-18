@@ -148,6 +148,7 @@ impl Border {
         self.mesh(
             sid,
             Payload::UserIntroduce {
+                account_id: 0,
                 session: sid,
                 nick: nick.into(),
                 ident: ident.into(),

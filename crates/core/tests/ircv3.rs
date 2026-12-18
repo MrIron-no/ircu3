@@ -65,6 +65,7 @@ fn state(features: Option<NetFeatures>) -> State {
     let mut s = State::new();
     s.network = features.map(config);
     let intro = Payload::UserIntroduce {
+        account_id: 0,
         session: ALICE,
         nick: "alice".into(),
         ident: "a".into(),

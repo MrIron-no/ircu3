@@ -158,9 +158,9 @@ impl Server {
         self.submit_token(conn);
     }
 
-    /// The account id the backend gave with a login before registration (taken from the connection): a follow-up
-    /// `UserAccount` for the same name, which brings a first non-zero id (ircu2 `ms_account`). Nothing
-    /// without an id or without an account.
+    /// The account id the backend gave with a login before registration (taken from the connection), when the
+    /// introduction did not carry it: a follow-up `UserAccount` for the same name, which brings a first non-zero id
+    /// (ircu2 `ms_account`). Nothing without an id or without an account, or when the user has it already.
     fn replicate_account_id(&mut self, conn: ConnId) {
         let Some(client) = self.conns.get_mut(&conn) else {
             return;
@@ -175,6 +175,9 @@ impl Server {
         let Some(user) = self.node.state().users.get(&session) else {
             return;
         };
+        if user.account_meta.id == id {
+            return;
+        }
         let (Some(account), nick) = (user.account.clone(), user.nick.clone()) else {
             return;
         };
@@ -492,6 +495,12 @@ impl Server {
         let peer = &client.conn.peer;
         let host_hiding = rules::settings(state).host_hiding;
         let flags = umode::registration_flags(client.conn.user_modes(), peer.tls, host_hiding);
+        // The login's account id goes with the account, as ircu2's introduction carries it (`umode_str`).
+        let account_id = if account.is_some() {
+            client.conn.account_id()
+        } else {
+            0
+        };
         let op = InjectOp::Introduce {
             session,
             nick: nick.clone(),
@@ -504,6 +513,7 @@ impl Server {
             tls: peer.tls,
             invisible: invisible || flags.invisible,
             hydra: token_hash,
+            account_id,
         };
         let request = self.alloc_request();
         if let Some(client) = self.conns.get_mut(&conn) {

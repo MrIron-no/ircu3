@@ -98,7 +98,9 @@ impl World {
     /// without a peer.
     pub fn with_p10_peer<R>(&mut self, f: impl FnOnce(&mut SimP10Peer, u64) -> R) -> R {
         let now = self.now().wall_ms / 1000;
+        let clock_ms = self.now().mono_ns / 1_000_000;
         let host = self.p10.as_deref_mut().expect("no P10 peer attached");
+        host.peer.clock_ms = clock_ms;
         let r = f(&mut host.peer, now);
         self.p10_flush_peer();
         r
@@ -219,12 +221,14 @@ impl World {
     /// A line arrives at the peer.
     pub(super) fn p10_to_peer(&mut self, link: P10LinkId, line: &str) {
         let now = self.now().wall_ms / 1000;
+        let clock_ms = self.now().mono_ns / 1_000_000;
         let Some(h) = self.p10.as_deref_mut() else {
             return;
         };
         if h.link.as_ref().map(|(_, l)| *l) != Some(link) {
             return;
         }
+        h.peer.clock_ms = clock_ms;
         h.peer.receive(line, now);
         self.p10_flush_peer();
     }

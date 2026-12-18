@@ -372,6 +372,7 @@ async fn the_echo_service_answers_a_message_over_an_in_process_mesh() {
             ServerInput::Node(Input::Inject {
                 request: RequestId(2),
                 op: InjectOp::Introduce {
+                    account_id: 0,
                     session: ALICE,
                     nick: "alice".into(),
                     ident: "alice".into(),

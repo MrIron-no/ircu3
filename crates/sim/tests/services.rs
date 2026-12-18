@@ -279,6 +279,7 @@ fn introduce_x(w: &mut World) -> RequestId {
     w.inject(
         "x",
         InjectOp::Introduce {
+            account_id: 0,
             session: X,
             nick: "X".into(),
             ident: "cservice".into(),
@@ -1550,6 +1551,7 @@ fn introduce_pseudo_tls(
     w.inject(
         node,
         InjectOp::Introduce {
+            account_id: 0,
             session,
             nick: nick.into(),
             ident: "clone".into(),

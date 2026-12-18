@@ -649,6 +649,11 @@ impl ClientConn {
         self.reg.sasl.take_account_id()
     }
 
+    /// The account id the backend gave with the SASL login (0: none), not taken: the introduction carries it.
+    pub fn account_id(&self) -> u64 {
+        self.reg.sasl.account_id()
+    }
+
     /// The outstanding [`ConnEvent::ReadyToRegister`] (or [`ConnEvent::ReadyToAttach`]), if any: re-emit it after a
     /// restore.
     pub fn pending_ready(&self) -> Option<ConnEvent> {

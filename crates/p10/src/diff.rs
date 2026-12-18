@@ -47,6 +47,8 @@ use crate::wire::{MAX_BODY_BYTES, WireError, sanitize_text, truncate_bytes};
 pub const MAX_MODE_PARAMS: usize = 6;
 /// The reason of the `SQUIT` of a mesh server split off from the gateway's side.
 pub const SPLIT_REASON: &str = "Split from the mesh";
+/// The reason of a net ride's `KICK` (`m_burst.c` 316).
+pub const NET_RIDER_REASON: &str = "Net Rider";
 
 /// Actors and reasons for the changes since the last diff, by mesh session (from the mesh events, as
 /// `crates/irc` `diff::Hints::from_events`). Channel keys are casefolded names. Without a hint a change is
@@ -72,6 +74,10 @@ pub struct Hints {
     /// member: past its burst the channel's mode changes come from that server, as GNUWorld sends its `+o` (`server.cc`
     /// 1486-1491), unless a mesh user's do; an older TS goes as its `BURST`.
     pub burst_joins: BTreeMap<String, ServerNumeric>,
+    /// Channels a `BURST` reached (a P10 `B`, a service's burst join): one of our users gone from one without a kick
+    /// or part hint, and still a user, was kicked there as a Net Rider, which its own server tells the peer
+    /// (`<server> K #c <user> :Net Rider`, `m_burst.c` 316).
+    pub net_rides: BTreeSet<String>,
 }
 
 /// Who a mesh kill comes from on the peer (ircu2 `do_kill`'s `sptr`).
@@ -658,13 +664,27 @@ fn diff_channel(
         let session = session_of(n);
         let kick = session.and_then(|s| hints.kicks.get(&(key.to_string(), s)));
         let ours = out.mirror.is_ours(n);
-        if ours && kick.is_none() {
-            let reason = session.and_then(|s| hints.parts.get(&(key.to_string(), s)).cloned());
+        let part = session.and_then(|s| hints.parts.get(&(key.to_string(), s)).cloned());
+        if ours
+            && kick.is_none()
+            && part.is_none()
+            && hints.net_rides.contains(key)
+            && target.users.contains_key(&n)
+        {
+            out.emit(Message::new(
+                Source::Server(n.server),
+                Body::Kick {
+                    channel: name,
+                    target: n,
+                    reason: NET_RIDER_REASON.into(),
+                },
+            ));
+        } else if ours && kick.is_none() {
             out.emit(Message::new(
                 Source::User(n),
                 Body::Part {
                     channels: vec![name],
-                    reason,
+                    reason: part,
                 },
             ));
         } else {
@@ -887,8 +907,10 @@ fn diff_topic(out: &mut Out, tc: &MChannel, hints: &Hints, target: &Target, key:
     let Some(mc) = out.mirror.channels.get(key).cloned() else {
         return;
     };
+    // The setter and the time are the topic's too (`topic_nick`, `topic_time`): the same text set again later, or by
+    // another, goes out as well. A time older than the peer's cannot (see below).
     let same = match (&tc.topic, &mc.topic) {
-        (Some(a), Some(b)) => a.text == b.text,
+        (Some(a), Some(b)) => a.text == b.text && a.setter == b.setter && a.ts <= b.ts,
         (None, None) => true,
         _ => false,
     };
