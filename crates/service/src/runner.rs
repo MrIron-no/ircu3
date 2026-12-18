@@ -32,6 +32,9 @@ use crate::core::{Action, Event, ServiceCore};
 
 /// How long after a failed or dropped link the runner dials it again.
 pub const REDIAL_MS: u64 = 1_000;
+/// How long the links get at shutdown to carry the member's goodbye (`Frame::Bye`) before they are dropped, as for an
+/// ircd.
+pub const SHUTDOWN_FLUSH: Duration = Duration::from_millis(500);
 
 /// A mesh link's byte stream, its peer already authenticated.
 pub trait LinkStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -66,6 +69,9 @@ pub trait Host: Send + 'static {
     fn network_chain(&self) -> &[ChainEntry] {
         &[]
     }
+    /// The member is stopping: it says goodbye on its links (`Input::Shutdown`), so its neighbours split it off for
+    /// their clients at once instead of after their stage 2 timer. Default: nothing.
+    fn shutdown(&mut self, _now: Time) {}
 }
 
 impl Host for ServiceCore {
@@ -89,6 +95,9 @@ impl Host for ServiceCore {
     }
     fn network_chain(&self) -> &[ChainEntry] {
         &self.state().network_chain
+    }
+    fn shutdown(&mut self, now: Time) {
+        ServiceCore::shutdown(self, now);
     }
 }
 
@@ -187,6 +196,9 @@ impl Host for ServerHost {
     fn network_chain(&self) -> &[ChainEntry] {
         &self.server.state().network_chain
     }
+    fn shutdown(&mut self, now: Time) {
+        self.input(now, ServerInput::Node(Input::Shutdown));
+    }
 }
 
 /// Wall and monotonic time for the host.
@@ -253,6 +265,7 @@ enum Msg<H> {
     Down(LinkId),
     Call(Call<H>),
     Stop,
+    Shutdown,
 }
 
 /// Reaches a running [`Runner`] from other tasks.
@@ -279,9 +292,17 @@ impl<H: Send + 'static> RunnerHandle<H> {
         let _ = self.tx.send(Msg::Call(Box::new(f)));
     }
 
-    /// Ends [`Runner::run`] (links are dropped).
+    /// Ends [`Runner::run`] without a word on the links (they are dropped): for a hot upgrade, where the member goes
+    /// on in its successor ([`ServiceCore::freeze`]). A member that leaves uses [`RunnerHandle::shutdown`].
     pub fn stop(&self) {
         let _ = self.tx.send(Msg::Stop);
+    }
+
+    /// Ends [`Runner::run`] for a member that leaves the network: the host says goodbye on its links
+    /// ([`Host::shutdown`]), which get [`SHUTDOWN_FLUSH`] to carry it, then they are dropped. Its neighbours split
+    /// it off for their clients at once, as for an ircd that shuts down, instead of after their stage 2 timer.
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(Msg::Shutdown);
     }
 }
 
@@ -293,6 +314,8 @@ pub struct Runner<H> {
     tx: mpsc::UnboundedSender<Msg<H>>,
     rx: mpsc::UnboundedReceiver<Msg<H>>,
     links: BTreeMap<LinkId, (ServerId, mpsc::UnboundedSender<Vec<u8>>)>,
+    /// The links' writer tasks, awaited at shutdown so the goodbye goes out.
+    writers: Vec<tokio::task::JoinHandle<()>>,
     next_link: u64,
     timers: BTreeMap<ServerTimer, u64>,
     /// Peers being dialled or linked (not redialled meanwhile), and the redial deadlines.
@@ -317,6 +340,7 @@ impl<H: Host> Runner<H> {
             tx,
             rx,
             links: BTreeMap::new(),
+            writers: Vec::new(),
             next_link: 0,
             timers: BTreeMap::new(),
             dialling: BTreeSet::new(),
@@ -348,7 +372,7 @@ impl<H: Host> Runner<H> {
         }
     }
 
-    /// Runs until [`RunnerHandle::stop`]; every [`Event`] goes to `on_event` with the host. Returns the host.
+    /// Runs until [`RunnerHandle::stop`] or [`RunnerHandle::shutdown`]; every [`Event`] goes to `on_event` with the host. Returns the host.
     pub async fn run(mut self, mut on_event: impl FnMut(&mut H, Time, Event) + Send) -> H {
         self.redial_all(0);
         self.carry_out(&mut on_event);
@@ -370,8 +394,13 @@ impl<H: Host> Runner<H> {
             tokio::select! {
                 msg = self.rx.recv() => {
                     let Some(msg) = msg else { break };
-                    if !self.on_msg(msg) {
-                        break;
+                    match msg {
+                        Msg::Stop => break,
+                        Msg::Shutdown => {
+                            self.say_goodbye(&mut on_event).await;
+                            break;
+                        }
+                        msg => self.on_msg(msg),
                     }
                 }
                 () = sleep => {}
@@ -409,7 +438,7 @@ impl<H: Host> Runner<H> {
         self.host
     }
 
-    fn on_msg(&mut self, msg: Msg<H>) -> bool {
+    fn on_msg(&mut self, msg: Msg<H>) {
         let now = self.clock.now();
         match msg {
             Msg::Incoming(peer, stream) => self.link(now, peer, stream),
@@ -427,9 +456,8 @@ impl<H: Host> Runner<H> {
             }
             Msg::Down(link) => self.drop_link(now, link),
             Msg::Call(f) => f(&mut self.host, now),
-            Msg::Stop => return false,
+            Msg::Stop | Msg::Shutdown => {}
         }
-        true
     }
 
     fn link(&mut self, now: Time, peer: ServerId, stream: BoxStream) {
@@ -452,17 +480,34 @@ impl<H: Host> Runner<H> {
             }
             let _ = tx.send(Msg::Down(link));
         });
-        tokio::spawn(async move {
+        self.writers.retain(|w| !w.is_finished());
+        self.writers.push(tokio::spawn(async move {
             while let Some(data) = wrx.recv().await {
                 if write.write_all(&data).await.is_err() {
                     break;
                 }
             }
             let _ = write.shutdown().await;
-        });
+        }));
         self.links.insert(link, (peer, wtx));
         self.dialling.insert(peer);
         self.host.link_up(now, link, peer);
+    }
+
+    /// [`RunnerHandle::shutdown`]: the host's goodbye is queued on every link, the writers are closed and get
+    /// [`SHUTDOWN_FLUSH`] to send what they hold.
+    async fn say_goodbye(&mut self, on_event: &mut impl FnMut(&mut H, Time, Event)) {
+        let now = self.clock.now();
+        self.host.shutdown(now);
+        self.carry_out(on_event);
+        self.links.clear();
+        let writers = std::mem::take(&mut self.writers);
+        let _ = tokio::time::timeout(SHUTDOWN_FLUSH, async {
+            for w in writers {
+                let _ = w.await;
+            }
+        })
+        .await;
     }
 
     fn drop_link(&mut self, now: Time, link: LinkId) {

@@ -816,6 +816,11 @@ impl ServiceCore {
         }
     }
 
+    /// The member is stopping: `Frame::Bye` on every link, as an ircd says at shutdown.
+    pub(crate) fn shutdown(&mut self, now: Time) {
+        self.input(now, ServerInput::Node(Input::Shutdown));
+    }
+
     fn input(&mut self, now: Time, input: ServerInput) {
         let out = self.server.handle(now, input);
         self.absorb(out, None);
