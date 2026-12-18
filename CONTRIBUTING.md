@@ -14,7 +14,7 @@ packages and the Docker image alternative are described in [INSTALL.md](INSTALL.
 just fmt              # cargo fmt --all
 just lint             # cargo clippy --workspace --all-targets -- -D warnings
 just test             # unit, property, simulator and scenario suites
-just test-full        # the same with 1000 seeds per simulator test (what CI runs)
+just test-full        # the same, then simulator and scenario suites in release with 1000 seeds (CI)
 just test-control     # the runtime and ircd suites with the test-control endpoints
 just docker-build     # the server images, then the Docker scenarios: just docker-test-quick
 ```

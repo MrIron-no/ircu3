@@ -10,9 +10,11 @@ lint:
 test:
     cargo nextest run --workspace
 
-# The same suites with 1,000 seeds per simulator test and scenario (CI).
+# The workspace suites, then the simulator and scenario suites in release with 1,000 seeds per test (CI). Release
+# keeps the long seed runs inside the per-test timeout.
 test-full:
-    SIM_SEEDS=1000 cargo nextest run --workspace
+    cargo nextest run --workspace
+    SIM_SEEDS=1000 cargo nextest run --release -p ircu3-sim -p ircu3-scenarios
 
 # Run the server runtime and ircd suites with the test-control endpoints (admin /inject, /clock, /audit).
 test-control:

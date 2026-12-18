@@ -85,7 +85,7 @@ needed: [`just`](https://github.com/casey/just) and [`cargo-nextest`](https://ne
 just fmt              # cargo fmt --all
 just lint             # clippy, warnings are errors
 just test             # unit, property, simulator and scenario suites (default seed counts)
-just test-full        # the same with SIM_SEEDS=1000 (what CI runs)
+just test-full        # the same, then the simulator and scenario suites in release with SIM_SEEDS=1000 (CI)
 just test-control     # host and ircd suites with the test-control admin endpoints
 just test-linux       # the workspace and test-control suites on Linux in a container (kTLS)
 just sim-nightly      # SIM_SEEDS=10000 with a time-based seed base

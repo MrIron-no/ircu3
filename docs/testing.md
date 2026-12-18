@@ -32,7 +32,7 @@ version (or handover format) instead of updating the golden.
 
 ```sh
 just test                # everything on the sim backend, default seed counts
-just test-full           # SIM_SEEDS=1000 (CI)
+just test-full           # then sim + scenarios in release, SIM_SEEDS=1000 (CI)
 just test-control        # host and ircd suites built with the test-control feature
 just sim-nightly         # SIM_SEEDS=10000, SIM_SEED_BASE from the clock
 just docker-test-quick   # scenarios on Docker, 3 hubs + 2 leaves
