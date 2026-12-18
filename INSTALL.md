@@ -54,7 +54,7 @@ The same requirements, with the reason for each, are in
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # once; then open a new shell
 git clone <repository URL> ircu3 && cd ircu3
-cargo build --release -p ircd -p ircu3-gateway
+cargo build --release -p ircd -p ircu3-gateway      # or: just build
 ```
 
 This produces `target/release/ircd` and `target/release/ircu3-gateway`. Build on the architecture you deploy to, or
@@ -90,6 +90,11 @@ A hot reload inside a container only swaps to another binary in the same contain
 the container: its connections drop.
 
 ## Install
+
+`just install` does all of this section and the next (the user, the directories with their owners and modes, the
+binaries and the systemd units) and is safe to run again after every build: it never overwrites a config or a unit you
+edited (a changed unit is put next to yours as `.service.new`). See `contrib/scripts/install --help`. The manual steps
+follow.
 
 The steps below put the binaries in `/usr/local/bin`, run the server as an unprivileged user and keep its configuration
 in `/etc/ircu3`.
@@ -441,7 +446,8 @@ their state. Both lists should show every member you started.
 
 ### Hot reload
 
-Build the new release, put the binary in place, and ask the running server to switch to it:
+Build the new release, put the binary in place, and ask the running server to switch to it. `just build && just
+install` does the first two steps for both binaries; by hand:
 
 ```sh
 sudo install -m 0755 target/release/ircd /usr/local/bin/ircd.new
@@ -480,6 +486,16 @@ An upgrade of a server with TLS connections needs kTLS: with `[upgrade] enabled 
 - **Network config changes** (members, links, network-wide settings) are signed by the admin and posted to any
   server, independently of a binary upgrade; see
   [Network config and membership changes](docs/operating.md#network-config-and-membership-changes-networktoml).
+  `just netconfig-deploy` does it in one step: it fetches the running chain from a member, signs `network.toml`
+  against it, posts it, waits until the member serves it, and can copy the file to the members' `/etc/ircu3`:
+
+  ```sh
+  just netconfig-deploy --key admin.key --ssh hub1.example.net --token-file hub1.token \
+      --copy root@hub1.example.net:/etc/ircu3/network.toml network.toml
+  ```
+
+  `--ssh` reaches the member's admin API (which listens on 127.0.0.1) through an SSH tunnel; `--dry-run` signs
+  without posting. See `contrib/scripts/netconfig-deploy --help`.
 - The order of a rolling upgrade, and how builds of different releases link, are in
   [Upgrading](docs/operating.md#upgrading); the mechanism, its limits and the Docker test builds are in
   [Hot reload](docs/operating.md#hot-reload).

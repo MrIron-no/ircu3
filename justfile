@@ -1,3 +1,18 @@
+# Build the release binaries: target/release/ircd and target/release/ircu3-gateway.
+build:
+    cargo build --release --locked -p ircd -p ircu3-gateway
+
+# Install the release binaries into PREFIX/bin (default /usr/local) and, on Linux, the ircu3 user, /etc/ircu3,
+# /var/lib/ircu3, /var/log/ircu3, /run/ircu3 and the systemd units (INSTALL.md). Uses sudo; never overwrites your
+# configs or edited units. Options: --prefix DIR, --no-system (binaries only).
+install *args:
+    contrib/scripts/install {{args}}
+
+# Sign network.toml against the running chain and post it to a member (contrib/scripts/netconfig-deploy --help):
+# just netconfig-deploy --key admin.key --url http://127.0.0.1:8080 --token-file token network.toml
+netconfig-deploy *args:
+    contrib/scripts/netconfig-deploy {{args}}
+
 # Format all crates.
 fmt:
     cargo fmt --all

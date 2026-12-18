@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Sign network.toml as the next version of the running network's config chain and post it to a member.
+#
+#   netconfig-deploy [options] [network.toml]
+#
+# Steps: fetch the running chain from a member's admin API, sign the file against it (`ircd network sign --current`,
+# so the new version is newer than the running one whatever this machine's clock says), post it, wait until the
+# member reports it as the chain's head, and optionally copy the file to the members' /etc/ircu3/network.toml so a
+# member that starts from disk starts from it.
+#
+# Options (environment variable in brackets):
+#   --key FILE         the network admin key            [IRCU3_ADMIN_KEY, default ./admin.key]
+#   --url URL          a member's admin API             [IRCU3_ADMIN_URL, default http://127.0.0.1:8080]
+#   --token-file FILE  file holding the admin_token     [IRCU3_ADMIN_TOKEN_FILE; or IRCU3_ADMIN_TOKEN itself]
+#   --ssh HOST         reach the admin API through an SSH tunnel to HOST (the URL is then as seen from HOST)
+#   --copy DEST        after it is accepted, copy the file to DEST (scp syntax, e.g. root@hub1:/etc/ircu3/network.toml);
+#                      repeatable
+#   --out DIR          where the fetched chain and the signed file are kept  [default ./netconfig-history]
+#   --dry-run          fetch and sign, but do not post
+#   --yes              do not ask before posting
+#
+# Needs: ircd (on PATH or IRCD=/path/to/ircd), curl, and ssh/scp for --ssh/--copy. The token is never printed.
+set -euo pipefail
+
+die() { echo "netconfig-deploy: $*" >&2; exit 1; }
+
+key="${IRCU3_ADMIN_KEY:-./admin.key}"
+url="${IRCU3_ADMIN_URL:-http://127.0.0.1:8080}"
+token_file="${IRCU3_ADMIN_TOKEN_FILE:-}"
+ssh_host=""
+copies=()
+out="./netconfig-history"
+dry_run=0
+yes=0
+input=""
+ircd="${IRCD:-ircd}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --key) key="$2"; shift 2;;
+        --url) url="$2"; shift 2;;
+        --token-file) token_file="$2"; shift 2;;
+        --ssh) ssh_host="$2"; shift 2;;
+        --copy) copies+=("$2"); shift 2;;
+        --out) out="$2"; shift 2;;
+        --dry-run) dry_run=1; shift;;
+        --yes|-y) yes=1; shift;;
+        -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
+        -*) die "unknown option $1 (see --help)";;
+        *) [ -z "$input" ] || die "one network.toml only"; input="$1"; shift;;
+    esac
+done
+input="${input:-./network.toml}"
+
+command -v "$ircd" >/dev/null || die "ircd not found (put it on PATH or set IRCD=)"
+command -v curl >/dev/null || die "curl not found"
+[ -r "$input" ] || die "cannot read $input"
+[ -r "$key" ] || die "cannot read the admin key $key (--key)"
+
+token="${IRCU3_ADMIN_TOKEN:-}"
+if [ -n "$token_file" ]; then
+    [ -r "$token_file" ] || die "cannot read $token_file"
+    token="$(tr -d '[:space:]' < "$token_file")"
+fi
+auth=()
+[ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+
+# An SSH tunnel to the member's admin API: a free local port forwarded to the URL's host:port as seen from --ssh.
+tunnel_pid=""
+cleanup() { [ -n "$tunnel_pid" ] && kill "$tunnel_pid" 2>/dev/null || true; }
+trap cleanup EXIT
+if [ -n "$ssh_host" ]; then
+    hostport="${url#*://}"; hostport="${hostport%%/*}"
+    scheme="${url%%://*}"
+    lport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+    ssh -N -o ExitOnForwardFailure=yes -L "127.0.0.1:$lport:$hostport" "$ssh_host" &
+    tunnel_pid=$!
+    for _ in $(seq 50); do
+        (exec 3<>"/dev/tcp/127.0.0.1/$lport") 2>/dev/null && break
+        kill -0 "$tunnel_pid" 2>/dev/null || die "the SSH tunnel to $ssh_host failed"
+        sleep 0.1
+    done
+    url="$scheme://127.0.0.1:$lport"
+fi
+
+api() { curl -fsS "${auth[@]}" "$@"; }
+
+mkdir -p "$out"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+chain="$out/chain-$stamp.json"
+signed="$out/signed-$stamp.json"
+
+echo "fetching the running chain from the member ..."
+api "$url/network-chain" > "$chain" || die "GET /network-chain failed (URL, token, or the member is down)"
+"$ircd" network sign --key "$key" --current "$chain" --out "$signed" "$input"
+echo "signed $input -> $signed"
+
+if [ "$dry_run" = 1 ]; then
+    echo "dry run: not posted"
+    exit 0
+fi
+if [ "$yes" != 1 ]; then
+    read -r -p "post it to the network now? [y/N] " answer
+    case "$answer" in y|Y|yes) ;; *) die "not posted";; esac
+fi
+
+echo "posting ..."
+reply="$(curl -sS -w '\n%{http_code}' "${auth[@]}" -H 'content-type: application/json' \
+    --data-binary @"$signed" "$url/network-config")"
+code="${reply##*$'\n'}"
+body="${reply%$'\n'*}"
+echo "$body"
+[ "$code" = 200 ] || die "the member refused it (HTTP $code)"
+case "$body" in *'"accepted":true'*) ;; *) die "not accepted";; esac
+
+# The head of the chain the member serves must be what was signed: the highest version of any config in it.
+head_version='
+import json, sys
+def configs(x):
+    if isinstance(x, dict):
+        if "members" in x and "version" in x:
+            yield x["version"]
+        for v in x.values():
+            yield from configs(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from configs(v)
+print(max(configs(json.load(sys.stdin)), default=""))
+'
+
+want="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config"]["version"])' "$signed" 2>/dev/null || true)"
+if [ -n "$want" ]; then
+    for _ in $(seq 30); do
+        head="$(api "$url/network-chain" | python3 -c "$head_version" 2>/dev/null || true)"
+        [ "$head" = "$want" ] && { echo "the member serves version $want"; break; }
+        sleep 1
+    done
+    [ "$head" = "$want" ] || echo "warning: the member does not serve version $want yet (it may still be confirming)" >&2
+fi
+
+for dest in "${copies[@]}"; do
+    echo "copying $input to $dest"
+    scp -q "$input" "$dest" || echo "warning: copying to $dest failed" >&2
+done
+echo "done"

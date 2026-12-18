@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Install the release binaries (`just build` first) and, on Linux, the layout they run in. Idempotent: run it again
+# after every build; it never overwrites a config file or a unit file you edited.
+#
+#   install [--prefix DIR] [--no-system]
+#
+# Binaries: ircd and ircu3-gateway into PREFIX/bin (default /usr/local), replaced atomically, so a running server can
+# then hot reload onto them (`ircd upgrade`). With --no-system, or on a system other than Linux, that is all.
+#
+# Linux layout (as INSTALL.md describes it):
+#   user and group  ircu3 (system account, no home, no login shell)
+#   /etc/ircu3        0755 root:root     configs go here: node.toml / gateway.toml 0600 ircu3, network.toml
+#   /etc/ircu3/certs  0750 root:ircu3    mesh certificates and keys (keys 0600 ircu3)
+#   /var/lib/ircu3    0750 ircu3:ircu3   network_cache and other state
+#   /var/log/ircu3    0750 ircu3:ircu3   for servers started from a shell with their output redirected; under
+#                                        systemd the logs go to the journal (journalctl -u ircd)
+#   /run/ircu3        0755 ircu3:ircu3   pidfiles; created now and at every boot (tmpfiles.d), systemd also creates it
+#   /etc/ircu3/examples                  the example configs, refreshed every time
+#   /etc/systemd/system/ircd.service, ircu3-gateway.service   installed if absent; if you changed yours, the new
+#                                        one is put next to it as .service.new. Not enabled or started.
+#
+# Runs the privileged steps with sudo unless already root.
+set -euo pipefail
+
+die() { echo "install: $*" >&2; exit 1; }
+
+prefix=/usr/local
+system=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix) prefix="$2"; shift 2;;
+        --no-system) system=0; shift;;
+        -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
+        *) die "unknown argument $1 (see --help)";;
+    esac
+done
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+sudo=""
+[ "$(id -u)" = 0 ] || sudo="sudo"
+
+for bin in ircd ircu3-gateway; do
+    [ -x "$root/target/release/$bin" ] || die "target/release/$bin is missing: run 'just build' first"
+done
+
+# Binaries: copy next to the target, then rename over it (a plain copy onto a running binary fails: text file busy).
+$sudo install -d -m 0755 "$prefix/bin"
+for bin in ircd ircu3-gateway; do
+    $sudo install -m 0755 "$root/target/release/$bin" "$prefix/bin/$bin.new"
+    $sudo mv -f "$prefix/bin/$bin.new" "$prefix/bin/$bin"
+    echo "installed $prefix/bin/$bin"
+done
+
+if [ "$system" = 0 ] || [ "$(uname -s)" != Linux ]; then
+    [ "$(uname -s)" = Linux ] || echo "not Linux: binaries only (no user, directories or systemd units)"
+    exit 0
+fi
+
+if ! getent passwd ircu3 >/dev/null; then
+    nologin="$(command -v nologin || echo /usr/sbin/nologin)"
+    $sudo useradd --system --no-create-home --home-dir /var/lib/ircu3 --shell "$nologin" ircu3
+    echo "created the system user ircu3"
+fi
+
+$sudo install -d -m 0755 -o root -g root /etc/ircu3
+$sudo install -d -m 0750 -o root -g ircu3 /etc/ircu3/certs
+$sudo install -d -m 0750 -o ircu3 -g ircu3 /var/lib/ircu3 /var/log/ircu3
+$sudo install -d -m 0755 -o ircu3 -g ircu3 /run/ircu3
+if [ -d /etc/tmpfiles.d ]; then
+    echo 'd /run/ircu3 0755 ircu3 ircu3 -' | $sudo tee /etc/tmpfiles.d/ircu3.conf >/dev/null
+fi
+
+$sudo install -d -m 0755 /etc/ircu3/examples
+for f in "$root"/examples/*.toml; do
+    $sudo install -m 0644 "$f" /etc/ircu3/examples/
+done
+
+# Configs that exist must be readable by ircu3 only (they hold passwords and tokens).
+for f in /etc/ircu3/node.toml /etc/ircu3/gateway.toml; do
+    if [ -e "$f" ]; then
+        $sudo chown ircu3:ircu3 "$f"
+        $sudo chmod 0600 "$f"
+    fi
+done
+for f in /etc/ircu3/certs/*.key; do
+    if [ -e "$f" ]; then
+        $sudo chown ircu3:ircu3 "$f"
+        $sudo chmod 0600 "$f"
+    fi
+done
+
+if [ -d /etc/systemd/system ]; then
+    for unit in ircd.service ircu3-gateway.service; do
+        src="$root/contrib/systemd/$unit"
+        dst="/etc/systemd/system/$unit"
+        # The units name /usr/local/bin; another prefix is written into the installed copy.
+        tmp="$(mktemp)"
+        sed "s|/usr/local/bin/|$prefix/bin/|g" "$src" > "$tmp"
+        if [ ! -e "$dst" ]; then
+            $sudo install -m 0644 "$tmp" "$dst"
+            echo "installed $dst"
+        elif ! cmp -s "$tmp" "$dst"; then
+            $sudo install -m 0644 "$tmp" "$dst.new"
+            echo "kept your $dst; the new one is $dst.new (diff them)"
+        fi
+        rm -f "$tmp"
+    done
+    $sudo systemctl daemon-reload
+fi
+
+cat <<'EOF'
+done. Next:
+  - configs: /etc/ircu3/node.toml (or gateway.toml), owner ircu3, mode 0600 (examples in /etc/ircu3/examples)
+  - first start:    sudo systemctl enable --now ircd       (or ircu3-gateway)
+  - after a build:  just build && just install, then hot reload:  sudo -u ircu3 ircd upgrade --config /etc/ircu3/node.toml
+EOF
