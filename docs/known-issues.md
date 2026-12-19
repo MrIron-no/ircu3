@@ -33,6 +33,29 @@ local rebuild, with no adoption and no snapshot load.
 - The lost servers could stay in W until the cutting `Partition` is final. That is correct, but finality, compaction
   and checkpoints would stop for the length of every split, and the history would grow until the heal.
 
+## Changes that cross on the P10 link
+
+**What happens.** Two changes to one channel, one made on the mesh and one on the P10 side, can be on the link at
+the same time, each sent before its server saw the other. Each end then applies them in a different order, and some
+pairs end differently on the two ends:
+
+- a `TOPIC` of the same second from both sides (`ms_topic` takes either, `ircd/m_topic.c` 207);
+- a `MODE` crossing a `CLEARMODE`, or a `CREATE` crossing a `KILL` of the creator;
+- a net burst (a relink, or a member back from a split) crossing a `CREATE`, `JOIN` or `MODE` of the P10 side, and a
+  netsplit or a crash removing the last mesh member of a channel while a P10 user parts and rejoins it.
+
+Two real ircu2 servers linked to each other end the same way: neither line carries what its sender had seen, so the
+receiving server cannot tell a crossing from an ordinary change. ircu3 keeps ircu2's behaviour here; the gateway
+does not detect crossings.
+
+**What a network sees.** Rarely, after such a crossing, one channel differs between a mesh client's view and a P10
+client's (a mode, a topic time, an op). The next change to that channel from either side sets it right on both.
+
+**How it is tested.** The P10 border fuzz (`p10_fuzz`) checks that both sides hold exactly the same state after
+every settle point. It spaces a channel change from the other side's last change of that channel by the link lag
+plus 3 s, and treats a split, heal, crash or relink as a change of every channel once its effects can have landed, so
+that what it finds is a divergence of ours, not one of these races.
+
 ## Heavy packet loss on two of three hubs
 
 `just lag-full` (the lag suites with 50 seeds) has two known failures under loss far beyond a working network:

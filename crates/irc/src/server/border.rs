@@ -569,6 +569,9 @@ impl Server {
     /// Sends `m` rendered for the peer.
     fn p10_send(&mut self, link: P10LinkId, m: &Message) {
         if let Ok(line) = ircu3_p10::render::to_wire(m) {
+            if let Some(l) = self.border.links.get_mut(&link) {
+                l.proto.translator.note_sent(&l.proto.mirror, m);
+            }
             self.p10_replay_note(link, &line, false);
             self.p10_send_raw(link, line);
         }
@@ -1370,7 +1373,13 @@ impl Server {
                     &format!("Received SQUIT {server} from {from} :"),
                 );
             }
-            LinkEvent::Pong(params) => self.p10_pong(link, &params),
+            LinkEvent::Pong(params) => {
+                // `Z <server> <origin> …`: the answer to a fence `PING` of ours (`ms_ping`, `ircd/m_ping.c`).
+                if let (Some(origin), Some(l)) = (params.get(1), self.border.links.get_mut(&link)) {
+                    l.proto.translator.fence_pong(origin);
+                }
+                self.p10_pong(link, &params);
+            }
             LinkEvent::Pass(_) => {}
         }
     }
@@ -2205,6 +2214,30 @@ impl Server {
         }
         self.p10_drain_all();
         self.p10_outbound();
+        self.p10_fences();
+    }
+
+    /// A `PING` after our lines that put our users on channels, while none is in flight (`JoinFence` of the
+    /// translator): its answer shows the peer took them. In the AsLL form of the link's own pings (`check_pings`),
+    /// which `ms_ping` answers at once (`ircd/m_ping.c`).
+    fn p10_fences(&mut self) {
+        let wall = self.now.wall_ms;
+        let mut pings = Vec::new();
+        for (id, l) in &mut self.border.links {
+            if l.proto.phase != Phase::Registered {
+                continue;
+            }
+            if let Some(token) = l.proto.translator.fence_ping(wall) {
+                let ours = l.proto.mirror.our;
+                pings.push((
+                    *id,
+                    format!("{ours} G {token} {} {}", l.info.name, militime(wall)),
+                ));
+            }
+        }
+        for (link, line) in pings {
+            self.p10_send_raw(link, line);
+        }
     }
 
     fn p10_outbound(&mut self) {

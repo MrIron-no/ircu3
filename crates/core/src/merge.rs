@@ -443,7 +443,11 @@ pub fn merge_sides_at(sides: &[SideState], at: Option<Stamp>) -> MergeOutcome {
                 }
                 chan.map(|chan| Instance { chan, base, soft })
             })
-            .filter(|i| !i.shadow(&settled))
+            .collect();
+        let instances: Vec<Instance> = instances
+            .iter()
+            .filter(|i| !i.shadow(&settled, &instances))
+            .copied()
             .collect();
         let (chan, riders) = merge_channel(&instances, &users, &settled, &kicks);
         net_riders.extend(riders.into_iter().map(|sid| (key.clone(), sid)));
@@ -722,16 +726,31 @@ impl Instance<'_> {
 
     /// The instance exists on its side only for soft members whose own side merges too (`settled`), and that side
     /// changed nothing in it since the fork: the other sides' instances decide alone, as if the soft members' own
-    /// side had been the only one to keep the channel.
-    fn shadow(&self, settled: &BTreeSet<SessionId>) -> bool {
+    /// side had been the only one to keep the channel. Not when another instance of the same channel forked from a
+    /// different state (`others`): each side records its fork at its own `Partition`, and a change this side took
+    /// before its own but after the other side's (a P10 `TOPIC` from the gateway's side, say) is in this side's base
+    /// only; the other side never saw it, so this instance is no copy of the other's.
+    fn shadow(&self, settled: &BTreeSet<SessionId>, others: &[Instance]) -> bool {
         let Some(base) = self.own_base() else {
             return false;
         };
         let now = ChannelBase::of(self.chan);
-        self.chan
-            .members
-            .keys()
-            .all(|sid| self.soft.contains(sid) && settled.contains(sid))
+        let same_fork = others
+            .iter()
+            .filter(|o| o.chan.created == self.chan.created)
+            .filter_map(Instance::own_base)
+            .all(|o| {
+                o.modes == base.modes
+                    && o.topic == base.topic
+                    && o.bans == base.bans
+                    && o.excepts == base.excepts
+            });
+        same_fork
+            && self
+                .chan
+                .members
+                .keys()
+                .all(|sid| self.soft.contains(sid) && settled.contains(sid))
             && self.chan.members == base.soft_members
             && now.modes == base.modes
             && now.topic == base.topic

@@ -128,6 +128,16 @@ pub struct Outcome {
 /// each change through `apply_ban`, then additions past [`rules::MAX_SILENCE`] entries or [`MAX_SILENCE_LENGTH`]
 /// bytes are refused. Empty masks are ignored.
 pub fn update(list: &[String], changes: &[SilenceChange]) -> Outcome {
+    update_with(list, changes, true)
+}
+
+/// [`update`] for a user of another server: `forward_silences` checks the list's limits only for its own users
+/// (`MyUser(sptr)`, `m_silence.c` 128-170), so every change that applies is kept.
+pub fn update_remote(list: &[String], changes: &[SilenceChange]) -> Outcome {
+    update_with(list, changes, false)
+}
+
+fn update_with(list: &[String], changes: &[SilenceChange], limited: bool) -> Outcome {
     let mut work: Vec<Work> = list
         .iter()
         .map(|e| {
@@ -155,7 +165,7 @@ pub fn update(list: &[String], changes: &[SilenceChange]) -> Outcome {
         if w.del {
             continue;
         }
-        if count >= rules::MAX_SILENCE || length + w.mask.len() >= MAX_SILENCE_LENGTH {
+        if limited && (count >= rules::MAX_SILENCE || length + w.mask.len() >= MAX_SILENCE_LENGTH) {
             w.refused = true;
             full.push(w.mask.clone());
             continue;
@@ -270,6 +280,20 @@ mod tests {
         assert!(o.full.is_empty());
         assert_eq!(o.list.len(), rules::MAX_SILENCE);
         assert_eq!(o.echo, list(&["-*!*@h0", "+*!*@new"]));
+    }
+
+    /// A remote user's list (`update_remote`): no count or byte limit, as `forward_silences` checks them only for
+    /// `MyUser` (`m_silence.c` 128).
+    #[test]
+    fn remote_lists_have_no_limits() {
+        let base: Vec<String> = (0..rules::MAX_SILENCE)
+            .map(|i| format!("*!*@h{i}"))
+            .collect();
+        let o = update_remote(&base, &[ch("*!*@new", true)]);
+        assert!(o.full.is_empty());
+        assert_eq!(o.list.len(), rules::MAX_SILENCE + 1);
+        let long = format!("*!*@{}", "x".repeat(MAX_SILENCE_LENGTH));
+        assert_eq!(update_remote(&[], &[ch(&long, true)]).list, vec![long]);
     }
 
     #[test]

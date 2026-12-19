@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use ircu3_core::event::{ChanFlag, ModeChange, SilenceChange, UserModeChange};
+use ircu3_core::event::{ChanFlag, ModeChange, UserModeChange};
 use ircu3_core::ids::SessionId;
 use ircu3_core::oper::OperGrant;
 use ircu3_core::p10::{self as core_p10, BurstMember, P10State};
@@ -170,6 +170,35 @@ pub struct Translator {
     /// The peer sent its end of burst and has not acknowledged ours yet (ircu2's `FLAG_BURST_ACK` on the link).
     #[serde(default)]
     peer_awaits_ack: bool,
+    /// Which of our lines that put our users on channels the peer has certainly taken ([`JoinFence`]).
+    #[serde(default)]
+    fence: JoinFence,
+}
+
+/// Our lines that put our users on a channel (`JOIN`, `CREATE`, `BURST`), numbered as sent, and the last of them the
+/// peer has certainly taken: P10 links are FIFO both ways, so once the peer answers a `PING` we sent after a line
+/// (`ms_ping` answers at once, `ircd/m_ping.c`), every line it sends from then on was sent after it took that line.
+/// [`left_to_ours`] uses it to tell a channel the peer certainly kept from one it may have destroyed before our
+/// members' lines reached it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinFence {
+    /// Lines sent on the link so far.
+    sent: u64,
+    /// Per casefolded channel, the number of the last line of ours that put our users on it, while the peer may not
+    /// have taken it (entries at or below `taken` go).
+    joined: BTreeMap<String, u64>,
+    /// Every line up to this number is taken.
+    taken: u64,
+    /// The `PING` in flight: its origin token and the number of the last line sent before it.
+    ping: Option<(String, u64)>,
+}
+
+impl JoinFence {
+    /// Whether the peer may not have taken all our lines that put our users on `key` when it sent the line being
+    /// read. A channel without such a line on this link (its members came before a handover, say) counts as taken.
+    fn may_lack_ours(&self, key: &str) -> bool {
+        self.joined.get(key).is_some_and(|n| *n > self.taken)
+    }
 }
 
 impl ForeignSessions for Translator {
@@ -286,6 +315,54 @@ impl Translator {
         let s = self.by_numeric.remove(&n)?;
         self.by_session.remove(&s);
         Some(s)
+    }
+
+    /// Records a line we send the peer ([`JoinFence`]): one that puts our users on a channel is numbered against it.
+    pub fn note_sent(&mut self, mirror: &Mirror, m: &Message) {
+        let f = &mut self.fence;
+        f.sent += 1;
+        let ours_from = |s: Option<Source>| matches!(s, Some(Source::User(u)) if mirror.is_ours(u));
+        let keys: Vec<String> = match &m.body {
+            Body::Join { channels, .. } | Body::Create { channels, .. } if ours_from(m.source) => {
+                channels
+                    .iter()
+                    .filter(|c| c.as_str() != "0")
+                    .map(|c| ircu3_core::rules::casefold_rfc1459(c))
+                    .collect()
+            }
+            Body::Burst(b) if b.members.iter().any(|x| mirror.is_ours(x.numeric)) => {
+                vec![ircu3_core::rules::casefold_rfc1459(&b.channel)]
+            }
+            _ => Vec::new(),
+        };
+        for k in keys {
+            f.joined.insert(k, f.sent);
+        }
+    }
+
+    /// The origin token of a fence `PING` to send now, if one is wanted: lines of ours that put our users on
+    /// channels are not known to be taken and no fence is in flight. `now_ms` makes the token unique per link.
+    pub fn fence_ping(&mut self, now_ms: u64) -> Option<String> {
+        let f = &mut self.fence;
+        if f.ping.is_some() || f.joined.values().all(|n| *n <= f.taken) {
+            return None;
+        }
+        let token = format!("!{now_ms}.{}", f.sent);
+        f.ping = Some((token.clone(), f.sent));
+        Some(token)
+    }
+
+    /// The peer's `PONG` with `origin`: the fence `PING` of that token is answered, so every line before it is taken.
+    pub fn fence_pong(&mut self, origin: &str) {
+        let f = &mut self.fence;
+        if let Some((token, upto)) = &f.ping
+            && token == origin
+        {
+            f.taken = f.taken.max(*upto);
+            f.ping = None;
+            let taken = f.taken;
+            f.joined.retain(|_, n| *n > taken);
+        }
     }
 
     /// Number of foreign users mapped.
@@ -440,7 +517,10 @@ impl Translator {
             source,
             body: m.body.clone(),
         };
-        let mixed = mixed_channels(mirror);
+        let mixed: Vec<String> = mixed_channels(mirror)
+            .into_iter()
+            .filter(|k| self.fence.may_lack_ours(k))
+            .collect();
         let fx = mirror.apply(&me, now);
         left_to_ours(mirror, &mixed);
         if let Some(c) = collision {
@@ -875,19 +955,7 @@ impl Translator {
             // mesh's (`silence::update`).
             Body::Silence { masks, .. } => {
                 if let Some(session) = user_session(self) {
-                    let changes: Vec<SilenceChange> = masks
-                        .split(',')
-                        .filter_map(|m| {
-                            let (on, mask) = match m.strip_prefix('-') {
-                                Some(rest) => (false, rest),
-                                None => (true, m.strip_prefix('+').unwrap_or(m)),
-                            };
-                            (!mask.is_empty() && mask != "~").then(|| SilenceChange {
-                                mask: mask.to_string(),
-                                on,
-                            })
-                        })
-                        .collect();
+                    let changes = crate::mirror::silence_changes(masks);
                     if !changes.is_empty() {
                         out.ops.push(P10Op::Silence { session, changes });
                     }
@@ -1156,14 +1224,18 @@ fn mixed_channels(mirror: &Mirror) -> Vec<String> {
 }
 
 /// A line of the peer took the last of its own members out of a channel of `mixed` ([`mixed_channels`], before the
-/// line) and left only ours. The peer may have applied it before our `JOIN`s that made them members: our lines and
-/// its own cross, and which of ours it had then is unknowable. If it had none of them, it destroyed the channel
+/// line) and left only ours. The peer may have applied it before our `JOIN`s that made them members, unless it
+/// answered a `PING` sent after them first ([`JoinFence`]): our lines and its own cross, and which of ours it had then
+/// is unknown. If it had none of them, it destroyed the channel
 /// (`channel.c` `sub1_from_channel`) and our `JOIN` created it again with our timestamp and nothing else: no modes,
 /// bans, topic or ops (`m_join.c` `ms_join` 360-372). ircu2 desyncs like this between two of its own servers; the
 /// mirror takes the channel as so created (ops and voices of ours gone too), so the diff puts the mesh's modes, bans,
 /// topic and ops on it again: lines that change nothing if the peer kept the channel, and that no P10 user sees, as
 /// none is left in it (P10 one-pool run). Not for a channel with an admin pass (`+A`), which ircu2 keeps
-/// when empty.
+/// when empty, nor for one the fence shows the peer kept: there the lines put back what the peer still had, and could
+/// cross a later change of its own (a `CLEARMODE` that took the ops again).
+///
+/// [`JoinFence`]: crate::translate::JoinFence
 fn left_to_ours(mirror: &mut Mirror, mixed: &[String]) {
     for key in mixed {
         let ours_only = mirror.channels.get(key).is_some_and(|c| {

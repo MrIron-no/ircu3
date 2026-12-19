@@ -3,8 +3,9 @@
 //! and a U:lined services server with its bot `X`). A seeded list of operations drives both sides at once, interleaved
 //! and concurrent: clients of the mesh and users of the tree connect, quit, change nicks (colliding across the border),
 //! join, create, part, part all, kick, set every channel mode (`+o +v +b +k +l +i +m +n +t +s +p +r`, several per
-//! line), topics, invites, away, user modes, accounts (`AC` from the services server), kills, G-lines and jupes, and
-//! `OPMODE`/`CLEARMODE` from operators and from the services server; the service member's pseudo-users burst-join
+//! line), topics, invites, away, user modes, SILENCE lists, accounts (`AC` from the services server), kills, G-lines
+//! and jupes, and `OPMODE`/`CLEARMODE` from operators and from the services server; only an operator of the tree
+//! kicks or sets modes there, as its server refuses a non-op's; the service member's pseudo-users burst-join
 //! (equal, older and newer TS, with net-ride modes) and its server kicks, sets modes and topics, kills and G-lines.
 //! Faults come between them: mesh partitions healed in stage 1 or after stage 2, member crashes and restarts within and
 //! after stage 1, the gateway's P10 link dropped and relinked (a full reburst), a P10 leaf squit and linked again, the
@@ -16,7 +17,9 @@
 //! shrunk to what still fails, and the differences.
 //!
 //! `SIM_SEEDS` seeds (default [`DEFAULT_SEEDS`]); `SIM_SEED_BASE` the first. To look into one seed:
-//! `SIM_SEEDS=1 SIM_SEED_BASE=<seed> cargo nextest run --release -p ircu3-sim --test p10_fuzz`.
+//! `SIM_SEEDS=1 SIM_SEED_BASE=<seed> cargo nextest run --release -p ircu3-sim --test p10_fuzz`. `P10_FUZZ_NO_SHRINK`
+//! skips the shrinking, `P10_FUZZ_WIRE=<n>` shows the last `n` link lines, `P10_FUZZ_EVENTS` the events the gateway
+//! applied.
 
 use std::collections::BTreeMap;
 
@@ -366,6 +369,11 @@ enum Op {
         mask: u8,
         active: bool,
     },
+    /// A `SILENCE` update of a user of the tree ([`SILENCES`]).
+    P10Silence {
+        user: u8,
+        change: u8,
+    },
     P10Jupe {
         active: bool,
     },
@@ -413,17 +421,56 @@ enum MeshLine {
     Join(u8),
     Part(u8),
     PartAll,
-    Kick { chan: u8, member: u8 },
-    Mode { chan: u8, modes: Vec<DrawnMode> },
-    Topic { chan: u8, text: u8 },
-    Invite { chan: u8, target: u8 },
+    Kick {
+        chan: u8,
+        member: u8,
+    },
+    Mode {
+        chan: u8,
+        modes: Vec<DrawnMode>,
+    },
+    Topic {
+        chan: u8,
+        text: u8,
+    },
+    Invite {
+        chan: u8,
+        target: u8,
+    },
     Away(bool),
     Umode(u8),
     Oper,
     Kill(u8),
-    Gline { mask: u8, active: bool },
-    Opmode { chan: u8, modes: Vec<DrawnMode> },
-    Clearmode { chan: u8, letters: u8 },
+    Gline {
+        mask: u8,
+        active: bool,
+    },
+    Opmode {
+        chan: u8,
+        modes: Vec<DrawnMode>,
+    },
+    Clearmode {
+        chan: u8,
+        letters: u8,
+    },
+    /// `SILENCE` with one of [`SILENCES`].
+    Silence(u8),
+}
+
+/// The SILENCE updates drawn, for both sides: bans, a ban covering another, exceptions, removals.
+const SILENCES: [&str; 8] = [
+    "+*!*@sil0.example",
+    "+*!*@sil1.example",
+    "-*!*@sil0.example",
+    "+*!*@*.example",
+    "-*!*@*.example",
+    "+~*!*@sil1.example",
+    "-~*!*@sil1.example",
+    "+bob!*@*",
+];
+
+fn silence_of(i: u8) -> &'static str {
+    SILENCES[usize::from(i) % SILENCES.len()]
 }
 
 fn draw_modes(rng: &mut ChaCha8Rng) -> Vec<DrawnMode> {
@@ -448,6 +495,9 @@ fn draw_ts(rng: &mut ChaCha8Rng) -> TsChoice {
 /// The operations of `seed`.
 fn generate(seed: u64) -> Vec<Op> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xb0d3_f022);
+    // SILENCE updates come from a stream of their own, between the others, so the rest of a seed's draws stay as
+    // they were before them.
+    let mut silences = ChaCha8Rng::seed_from_u64(seed ^ 0x5113_7ce0);
     let mut ops = Vec::new();
     // Something on both sides first.
     for i in 0..4u8 {
@@ -623,6 +673,17 @@ fn generate(seed: u64) -> Vec<Op> {
         };
         let settle = op == Op::Settle;
         ops.push(op);
+        if silences.random_range(0..100u32) < 4 {
+            let (who, change): (u8, u8) = (silences.random(), silences.random());
+            ops.push(if silences.random_bool(0.5) {
+                Op::Line {
+                    client: who,
+                    line: MeshLine::Silence(change),
+                }
+            } else {
+                Op::P10Silence { user: who, change }
+            });
+        }
         ops.push(Op::Wait(rng.random_range(0..300)));
         since_settle += 1;
         if !settle && since_settle >= 30 {
@@ -664,6 +725,12 @@ enum Side {
 /// to the border and the border's diff window.
 const CROSSING_MS: u64 = 3_000;
 
+/// How long after a split, heal, crash or relink its effects can still come: the stage 2 netsplit
+/// ([`NETSPLIT_DELAY_MS`]), a merge, or the net bursts of a P10 link dropped and dialled again (the squit under lag,
+/// the gateway's hold before it relinks, the bursts both ways). The crossing guard counts such a fault as a change of
+/// every channel at the end of this.
+const FAULT_EFFECT_MS: u64 = NETSPLIT_DELAY_MS + 18_000;
+
 fn channel_of(i: u8) -> &'static str {
     CHANNELS[usize::from(i) % CHANNELS.len()]
 }
@@ -699,8 +766,34 @@ fn channel_change(op: &Op) -> Option<(Side, Option<&'static str>)> {
         Op::P10Quit { .. } | Op::P10PartAll { .. } | Op::P10Kill { .. } | Op::P10SquitLeaf => {
             (Side::P10, None)
         }
+        // Splits, heals, crashes and relinks change every channel at once (netsplit QUITs, a restarted member's users
+        // gone, a net burst). Crossing a channel change of the tree, they end differently on two ircu2 servers too
+        // (docs/known-issues.md, "Changes that cross on the P10 link"), so they are spaced like the rest.
+        Op::Partition { .. }
+        | Op::Heal
+        | Op::Crash { .. }
+        | Op::Restart
+        | Op::LinkDown
+        | Op::LinkUp
+        | Op::P10SquitMesh => (Side::Mesh, None),
+        Op::P10LinkLeaf => (Side::P10, None),
         _ => return None,
     })
+}
+
+/// A split, heal, crash or relink: its channel changes come later ([`FAULT_EFFECT_MS`]).
+fn is_fault(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Partition { .. }
+            | Op::Heal
+            | Op::Crash { .. }
+            | Op::Restart
+            | Op::LinkDown
+            | Op::LinkUp
+            | Op::P10SquitMesh
+            | Op::P10LinkLeaf
+    )
 }
 
 /// A failure: the index of the operation (the settle point) and what was wrong.
@@ -816,6 +909,23 @@ impl Run {
             .p10_peer()
             .and_then(|p| p.mirror.channel(chan))
             .map(|c| c.members.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The tree's users opped on `chan` in the tree: only they kick or set modes there (a server refuses a
+    /// non-op's, [`SimP10Peer::kick`]).
+    fn tree_ops(&self, chan: &str) -> Vec<ClientNumeric> {
+        self.w
+            .p10_peer()
+            .and_then(|p| {
+                p.mirror.channel(chan).map(|c| {
+                    c.members
+                        .iter()
+                        .filter(|(n, m)| m.op.is_some() && !p.mirror.is_ours(**n))
+                        .map(|(n, _)| *n)
+                        .collect()
+                })
+            })
             .unwrap_or_default()
     }
 
@@ -1000,13 +1110,20 @@ impl Run {
             self.w.run_for_ms(at + window - now);
         }
         let now = self.w.now().mono_ns / 1_000_000;
+        // A fault changes channels when its effects land, not when it is made.
+        let mark = if is_fault(op) {
+            now + FAULT_EFFECT_MS
+        } else {
+            now
+        };
         match chan {
             Some(c) => {
-                self.touched.insert((side, c), now);
+                self.touched.insert((side, c), mark);
             }
             None => {
                 for c in CHANNELS {
-                    self.touched.insert((side, c), now);
+                    let t = self.touched.entry((side, c)).or_insert(mark);
+                    *t = (*t).max(mark);
                 }
             }
         }
@@ -1101,6 +1218,7 @@ impl Run {
                         let l = ["ovbkl", "imnt", "bk", "o"][usize::from(*letters) % 4];
                         format!("CLEARMODE {} {l}", chan(*ch))
                     }
+                    MeshLine::Silence(change) => format!("SILENCE {}", silence_of(*change)),
                 };
                 self.send(c, &text);
             }
@@ -1305,7 +1423,8 @@ impl Run {
                 member,
             } if p10 && self.tree_has(chan(*ch)) => {
                 let members = self.tree_members(chan(*ch));
-                if let (Some(who), Some(t)) = (pick(&users, *user), pick(&members, *member)) {
+                let ops = self.tree_ops(chan(*ch));
+                if let (Some(who), Some(t)) = (pick(&ops, *user), pick(&members, *member)) {
                     self.w.with_p10_peer(|p, now| {
                         p.kick(Source::User(who), chan(*ch), t, "p10 kick", now);
                     });
@@ -1317,7 +1436,7 @@ impl Run {
                 modes,
             } if p10 && self.tree_has(chan(*ch)) => {
                 let changes = self.p10_modes(chan(*ch), modes);
-                if let Some(who) = pick(&users, *user)
+                if let Some(who) = pick(&self.tree_ops(chan(*ch)), *user)
                     && !changes.is_empty()
                 {
                     self.w
@@ -1431,6 +1550,12 @@ impl Run {
                         now,
                     );
                 });
+            }
+            Op::P10Silence { user, change } if p10 => {
+                if let Some(who) = pick(&users, *user) {
+                    self.w
+                        .with_p10_peer(|p, now| p.silence(who, silence_of(*change), now));
+                }
             }
             Op::P10Jupe { active } if p10 => {
                 let active = *active;
@@ -1628,6 +1753,15 @@ impl Run {
                 ));
             }
         }
+        // With `P10_FUZZ_EVENTS`, the events the border node applied (in order), to follow the differences.
+        if std::env::var_os("P10_FUZZ_EVENTS").is_some() {
+            last.extend(
+                self.w
+                    .take_inserted("h1")
+                    .iter()
+                    .map(|e| format!("h1 event {} {:?}", e.stamp.wall_ms, e.payload)),
+            );
+        }
         // The border's link, newest last, to follow the differences.
         if let Some(p) = self.w.p10_peer() {
             let from = p.wire.len().saturating_sub(*WIRE_TAIL_CELL);
@@ -1785,6 +1919,244 @@ fn p10_border_fuzz_is_deterministic() {
         let b = run_caught(seed, &ops).map_err(|f| f.report);
         assert_eq!(a, b, "seed {seed}: the trace");
     }
+}
+
+/// Runs a fixed operation list on `seed`'s world and requires every settle point to hold.
+#[track_caller]
+fn regression(seed: u64, ops: &[Op]) {
+    if let Err(f) = run_caught(seed, ops) {
+        panic!(
+            "seed {seed}: settle point {} fails:\n    - {}",
+            f.at,
+            f.report.join("\n    - ")
+        );
+    }
+}
+
+/// Seed 1167: the tree's last member of `#c` leaves it to ours (here `X` parts; the seed had a kick), then the
+/// services server clears its modes. The border took `#c` as possibly destroyed and created again by our member's
+/// `JOIN` and sent the member's op back, which crossed the `CLEARMODE`: the tree kept the op the mesh had lost. Our
+/// member's `JOIN` was long taken (a fence `PING` shows it, `JoinFence`), so nothing is sent now.
+#[test]
+fn p10_fuzz_seed_1167_left_to_ours_crossing_a_clearmode() {
+    let s = |add| DrawnMode {
+        add,
+        letter: 's',
+        arg: 2,
+    };
+    regression(
+        1167,
+        &[
+            Op::Connect { node: 3, nick: 4 },
+            Op::Line {
+                client: 0,
+                line: MeshLine::Join(149),
+            },
+            Op::P10Burst {
+                chan: 83,
+                ts: TsChoice::Newer(14),
+                modes: vec![s(true)],
+            },
+            Op::P10Part { user: 0, chan: 83 },
+            Op::P10Clearmode {
+                chan: 38,
+                letters: 232,
+            },
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 1856: the tree relayed a `MODE` of `X`, not on the channel, which ircu2's hub bounces instead of relaying
+/// (`ms_mode`, `ircd/m_mode.c` 232-242: no channel service exception); the mesh bounced it with the channel's old
+/// timestamp, which the tree, having destroyed and created the channel again meanwhile, adopted. The tree no longer
+/// sends a non-op's `MODE` or `KICK` (a model fix); the mirror's side is
+/// `ircu3_p10::mirror` `the_peers_kicks_and_modes_apply_as_the_peer_applied_them`.
+#[test]
+fn p10_fuzz_seed_1856_relayed_mode_of_a_non_member() {
+    regression(
+        1856,
+        &[
+            Op::Connect { node: 1, nick: 9 },
+            Op::Line {
+                client: 137,
+                line: MeshLine::Join(56),
+            },
+            Op::P10Mode {
+                user: 58,
+                chan: 23,
+                modes: vec![
+                    DrawnMode {
+                        add: true,
+                        letter: 'b',
+                        arg: 0,
+                    },
+                    DrawnMode {
+                        add: false,
+                        letter: 'k',
+                        arg: 3,
+                    },
+                ],
+            },
+            Op::P10User {
+                leaf: true,
+                nick: 151,
+                older: 267,
+                account: true,
+                umodes: 214,
+            },
+            Op::P10Join { user: 28, chan: 17 },
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 1402, kept for a decision, not a fix: a crossing two ircu2 servers end differently on too. The mesh's
+/// stage-2 split takes `svc3` (the last mesh member of `#a`, `+str`) off the tree while the tree's `X` parts all
+/// (`J 0`) and joins `#a` again. The tree took `X`'s `JOIN` while `svc3` still held `#a`, so it keeps `+str`; the mesh
+/// took the `SQUIT` first, so `X`'s `J 0` emptied and destroyed `#a`, and its `JOIN` created it again without modes
+/// (`ms_join` on a channel it lacks, `ircd/m_join.c`). The fuzz's crossing guard (`Run::uncross`) does not see a
+/// split as a change of the mesh's channels.
+#[test]
+#[ignore = "an ircu2 crossing race; see the comment"]
+fn p10_fuzz_seed_1402_split_crossing_part_all_and_join() {
+    regression(
+        1402,
+        &[
+            Op::PseudoIntro { which: 158 },
+            Op::Settle,
+            Op::BurstJoin {
+                which: 43,
+                chan: 6,
+                ts: TsChoice::Same,
+                modes: ['s', 't', 'r']
+                    .map(|letter| DrawnMode {
+                        add: true,
+                        letter,
+                        arg: 3,
+                    })
+                    .to_vec(),
+                op: true,
+            },
+            Op::Wait(248),
+            Op::Partition { side: 98 },
+            Op::P10Lag { ms: 4000 },
+            Op::P10PartAll { user: 245 },
+            Op::NodeDelay {
+                node: 243,
+                ms: 2000,
+            },
+            Op::Wait(439),
+            Op::P10Join {
+                user: 158,
+                chan: 219,
+            },
+            Op::Wait(160),
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 3668, kept for a decision, not a fix: a crossing two ircu2 servers end differently on too. After the hub
+/// squit the mesh, the mesh's net burst (`B #b <608> ann:o`) crosses the tree's `C #b <429>`. The tree created `#b`
+/// first, so the newer `BURST` joins `ann` without op (`ms_burst`, `ircd/m_burst.c` 281-365); the mesh had `#b` when
+/// the `CREATE` came, which lowers the timestamp and keeps `ann`'s op (`ms_create`, `ircd/m_create.c` 160-230). The
+/// crossing guard does not see a relink's burst as a change of the mesh's channels.
+#[test]
+#[ignore = "an ircu2 crossing race; see the comment"]
+fn p10_fuzz_seed_3668_relink_burst_crossing_a_create() {
+    regression(
+        3668,
+        &[
+            Op::Connect { node: 3, nick: 4 },
+            Op::P10Lag { ms: 4000 },
+            Op::Line {
+                client: 202,
+                line: MeshLine::Join(106),
+            },
+            Op::P10SquitMesh,
+            Op::P10Kill { target: 149 },
+            Op::Line {
+                client: 249,
+                line: MeshLine::Join(36),
+            },
+            Op::P10Create {
+                user: 169,
+                chan: 241,
+                older: 193,
+            },
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 4811: the service member, cut off by a partition, sets `#c` (held only by its pseudo-user) a topic, and the
+/// tree sets another a few seconds later, which the gateway's side takes before its own `Partition`. At the heal the
+/// gateway's instance of `#c` counted as a shadow of the service member's side (unchanged since its fork), so the
+/// mesh kept the service's older topic; the border cannot give the tree a topic older than its own (`ms_topic`,
+/// `ircd/m_topic.c` 207-208) and sent the mesh's text with the tree's time: the topic times differed. The merge no
+/// longer takes an instance whose fork base differs from the other side's for a shadow (`merge.rs`, `shadow`; core
+/// test `a_change_after_the_other_sides_fork_is_no_shadow`), and the newer topic stays, as in IRCu.
+#[test]
+fn p10_fuzz_seed_4811_merged_topic_older_than_the_trees() {
+    regression(
+        4811,
+        &[
+            Op::PseudoIntro { which: 0 },
+            Op::Wait(322),
+            Op::P10Lag { ms: 200 },
+            Op::Wait(203),
+            Op::P10Quit { user: 169 },
+            Op::Line {
+                client: 61,
+                line: MeshLine::Mode {
+                    chan: 2,
+                    modes: vec![
+                        DrawnMode {
+                            add: true,
+                            letter: 'l',
+                            arg: 7,
+                        },
+                        DrawnMode {
+                            add: true,
+                            letter: 't',
+                            arg: 1,
+                        },
+                    ],
+                },
+            },
+            Op::Wait(46),
+            Op::P10SquitMesh,
+            Op::Wait(42),
+            Op::BurstJoin {
+                which: 46,
+                chan: 185,
+                ts: TsChoice::Same,
+                modes: [('t', 0), ('n', 3), ('i', 5)]
+                    .map(|(letter, arg)| DrawnMode {
+                        add: true,
+                        letter,
+                        arg,
+                    })
+                    .to_vec(),
+                op: true,
+            },
+            Op::Wait(207),
+            Op::Partition { side: 29 },
+            Op::Wait(358),
+            Op::SvcTopic {
+                chan: 116,
+                text: 32,
+            },
+            Op::P10Topic {
+                user: None,
+                chan: 161,
+                text: 222,
+            },
+            Op::Wait(291),
+            Op::Settle,
+        ],
+    );
 }
 
 fn flag_of(c: char) -> Option<ChanFlag> {

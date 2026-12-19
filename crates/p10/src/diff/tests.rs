@@ -51,6 +51,7 @@ fn muser(nick: &str, ts: u64) -> MUser {
         realname: "real".into(),
         away: None,
         channels: BTreeSet::new(),
+        silence: Vec::new(),
     }
 }
 
@@ -68,6 +69,7 @@ fn chan(name: &str, ts: u64, members: &[(ClientNumeric, MMember)]) -> MChannel {
         modes: MModes::default(),
         members: members.iter().copied().collect(),
         zombies: Default::default(),
+        zombie_ops: Default::default(),
         bans: vec![],
         topic: None,
     }
@@ -404,6 +406,64 @@ fn modes_account_and_away() {
     assert_eq!(
         run_diff(&mut m, &t2, &Hints::default()),
         Vec::<String>::new()
+    );
+}
+
+/// A mesh user's SILENCE list goes to the peer in full (`<user> U * <updates>`, removals first), each change once,
+/// and the peer's copy (the mirror, `forward_silences` for a remote user) ends equal to the mesh's.
+#[test]
+fn silence_lists_follow_the_mesh() {
+    let mut m = mirror();
+    let mut u = muser("Alice", 1000);
+    u.silence = vec!["*!*@a.example".into(), "~*!*@friend.example".into()];
+    let t = target(&[("ABAAA", u.clone())], &[], &[]);
+    let lines = run_diff(&mut m, &t, &Hints::default());
+    assert_eq!(
+        lines[1..],
+        ["ABAAA U * +*!*@a.example,+~*!*@friend.example"]
+    );
+    assert_eq!(m.users[&cn("ABAAA")].silence, u.silence);
+    assert_eq!(
+        run_diff(&mut m, &t, &Hints::default()),
+        Vec::<String>::new()
+    );
+    // A covering ban replaces the one it covers; the exception goes.
+    u.silence = vec!["*!*@*.example".into()];
+    let t = target(&[("ABAAA", u.clone())], &[], &[]);
+    assert_eq!(
+        run_diff(&mut m, &t, &Hints::default()),
+        ["ABAAA U * -*!*@a.example,-~*!*@friend.example,+*!*@*.example"]
+    );
+    assert_eq!(m.users[&cn("ABAAA")].silence, u.silence);
+    // The net burst carries the list after the user.
+    let mut fresh = mirror();
+    let b = wires(&burst(&mut fresh, &t, NOW));
+    assert!(b.contains(&"ABAAA U * +*!*@*.example".to_string()), "{b:?}");
+    assert_eq!(fresh.users[&cn("ABAAA")].silence, u.silence);
+}
+
+/// The peer's `U` updates its user's list as `forward_silences` does for a remote user: no limits, `+` by default.
+#[test]
+fn silence_from_the_peer_updates_its_user() {
+    let mut m = mirror();
+    run(&mut m, "AF N Xavier 1 900 x x.example B]AAAB AFAAA :x");
+    run(&mut m, "AFAAA U * *!*@a.example,+~*!*@b.example");
+    assert_eq!(
+        m.users[&cn("AFAAA")].silence,
+        vec!["*!*@a.example".to_string(), "~*!*@b.example".to_string()]
+    );
+    run(&mut m, "AFAAA U ABAAA -*!*@a.example");
+    assert_eq!(
+        m.users[&cn("AFAAA")].silence,
+        vec!["~*!*@b.example".to_string()]
+    );
+    for i in 0..40 {
+        run(&mut m, &format!("AFAAA U * +*!*@x{i}.example"));
+    }
+    assert_eq!(
+        m.users[&cn("AFAAA")].silence.len(),
+        41,
+        "no limit for a remote user"
     );
 }
 
@@ -755,6 +815,7 @@ fn arb_target() -> impl Strategy<Value = Target> {
                     },
                     members,
                     zombies: Default::default(),
+                    zombie_ops: Default::default(),
                     bans,
                     topic: None,
                 },

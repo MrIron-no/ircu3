@@ -325,6 +325,31 @@ fn netsplit_after_the_merge_is_ignored() {
 // ---- Merge ----
 
 /// A soft copy gives way to the user's own side: a nick change and a part there win, nobody is killed.
+/// The sides record their fork at their own `Partition`, which the side that loses sight of the other first records
+/// earlier: a change the later side took in between (here a topic of `#b`, held only by the other side's soft users;
+/// a P10 `TOPIC` from the gateway's side, say) is in its fork base but never reached the other side. Its instance is
+/// then no shadow of the soft users' own side (that side's base differs), and the topic stays as IRCu's burst keeps
+/// the newer topic (`ms_topic`, `ircd/m_topic.c` 207-208). Before, the instance counted as unchanged since its fork
+/// and the soft users' side decided alone: the topic was lost.
+#[test]
+fn a_change_after_the_other_sides_fork_is_no_shadow() {
+    let (mut a, b) = sides();
+    let topic = ircu3_core::state::Topic {
+        text: "seen by side A only".into(),
+        set_by: "p10.example".into(),
+        set_at: st(1, 90),
+    };
+    a.channels.get_mut("#b").expect("#b").topic = Some(topic.clone());
+    a.fork_base[0]
+        .channels
+        .get_mut("#b")
+        .expect("base of #b")
+        .topic = Some(topic.clone());
+    let out = merged(vec![a, b]);
+    assert_eq!(out.state.channels["#b"].topic, Some(topic));
+    assert_eq!(members(&out.state, "#b"), [(BOB, OP), (BEA, PLAIN)]);
+}
+
 #[test]
 fn merge_takes_soft_users_from_their_own_side() {
     let (a, b) = sides();

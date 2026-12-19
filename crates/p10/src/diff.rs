@@ -232,6 +232,9 @@ pub fn burst_with(
                 },
             ));
         }
+        for m in silence_msgs(*n, &[], &u.silence) {
+            out.emit(m);
+        }
     }
     for c in target.channels.values() {
         let ours: Vec<BurstMember> = c
@@ -591,7 +594,73 @@ fn diff_user_attributes(out: &mut Out, target: &Target) {
                 },
             ));
         }
+        for msg in silence_msgs(*n, &m.silence, &t.silence) {
+            out.emit(msg);
+        }
     }
+}
+
+/// Most bytes of the update list of one `U` line (`forward_silences` flushes before 400, `m_silence.c` 214-226).
+const SILENCE_LINE_BYTES: usize = 400;
+
+/// The `U` lines that take the peer's copy `have` of user `n`'s SILENCE list to `want` (the mesh's): `<n> U *
+/// <updates>`, removals first, then additions, as `forward_silences` broadcasts a user's updates (`m_silence.c`
+/// 203-244). ircu2 broadcasts only removals and exceptions and sends a positive silence back lazily, toward the
+/// server of a sender it silenced (`is_silenced`, `s_user.c` 1597-1636); the border sends every change, so the peer
+/// holds the mesh's list (a remote user's list takes any update, `MyUser` limits aside, `m_silence.c` 128). Both
+/// lists are kept by `silence::update`'s rules, so the removals and additions give `want` exactly; should they not,
+/// the whole list is replaced.
+fn silence_msgs(n: ClientNumeric, have: &[String], want: &[String]) -> Vec<Message> {
+    if have == want {
+        return Vec::new();
+    }
+    let updates = |have: &[String]| -> Vec<String> {
+        have.iter()
+            .filter(|e| !want.contains(e))
+            .map(|e| format!("-{e}"))
+            .chain(
+                want.iter()
+                    .filter(|e| !have.contains(e))
+                    .map(|e| format!("+{e}")),
+            )
+            .collect()
+    };
+    let mut list = updates(have);
+    let applied =
+        ircu3_core::silence::update_remote(have, &crate::mirror::silence_changes(&list.join(",")));
+    if applied.list != want {
+        list = have
+            .iter()
+            .map(|e| format!("-{e}"))
+            .chain(want.iter().map(|e| format!("+{e}")))
+            .collect();
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for u in list {
+        if !cur.is_empty() && cur.len() + u.len() + 1 > SILENCE_LINE_BYTES {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(',');
+        }
+        cur.push_str(&u);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+        .into_iter()
+        .map(|masks| {
+            Message::new(
+                Source::User(n),
+                Body::Silence {
+                    target: "*".into(),
+                    masks,
+                },
+            )
+        })
+        .collect()
 }
 
 /// One channel: timestamp, departures, arrivals, modes, topic.

@@ -4,6 +4,7 @@ use crate::mirror::{MChannel, MMember};
 use crate::parse::{parse_server, parse_unregistered};
 use crate::project::Foreign;
 use crate::render::to_wire;
+use ircu3_core::event::SilenceChange;
 use ircu3_core::p10::ClientNumeric as CoreClient;
 
 const NOW: u64 = 1_800_000_000;
@@ -746,6 +747,7 @@ fn a_channel_the_peer_holds_older_is_taken_by_the_mesh() {
                     },
                 )]),
                 zombies: Default::default(),
+                zombie_ops: Default::default(),
                 bans: Vec::new(),
                 topic: None,
             },
@@ -790,6 +792,7 @@ fn a_channel_left_to_our_members_is_taken_as_created_by_their_join() {
     l.run("AFAAA T #c 1000 1001 :hello");
     let join = parse_server(b"ABAAA J #c 1000").expect("join");
     l.mirror.apply(&join, NOW);
+    l.tr.note_sent(&l.mirror, &join);
     l.run("AFAAA M #c +o ABAAA 1000");
     l.run("AFAAA L #c");
     let c = l.mirror.channel("#c").expect("#c").clone();
@@ -805,4 +808,41 @@ fn a_channel_left_to_our_members_is_taken_as_created_by_their_join() {
         vec![cn("ABAAA")]
     );
     assert_eq!(c.members[&cn("ABAAA")], MMember::default());
+}
+
+/// The same, but the peer answered a `PING` sent after Alice's `JOIN` before its members left ([`JoinFence`]): it
+/// kept `#c` with Alice in it, so the mirror keeps the channel as it was. Taken as created again, the diff sent Alice's
+/// op back, which could cross a later change of the peer's (a `CLEARMODE` that took it again) and leave the peer with
+/// the op the mesh had lost.
+#[test]
+fn a_channel_left_to_members_the_peer_had_keeps_its_modes() {
+    let mut l = Link::new();
+    l.run("AF N Xavier 1 900 x x.example B]AAAC AFAAA :x");
+    l.run("AFAAA C #c 1000");
+    l.run("AFAAA M #c +n 1000");
+    let join = parse_server(b"ABAAA J #c 1000").expect("join");
+    l.mirror.apply(&join, NOW);
+    l.tr.note_sent(&l.mirror, &join);
+    let op = parse_server(b"AB M #c +o ABAAA 1000").expect("op");
+    l.mirror.apply(&op, NOW);
+    l.tr.note_sent(&l.mirror, &op);
+    let token = l.tr.fence_ping(1).expect("a fence for the join");
+    assert_eq!(l.tr.fence_ping(2), None, "one fence at a time");
+    // Another token answers nothing.
+    l.tr.fence_pong("!0.0");
+    assert_eq!(l.tr.fence_ping(3), None);
+    l.tr.fence_pong(&token);
+    assert_eq!(l.tr.fence_ping(4), None, "nothing left to fence");
+    l.run("AFAAA L #c");
+    let c = l.mirror.channel("#c").expect("#c");
+    assert!(c.modes.flags.contains(&'n'));
+    assert!(c.members[&cn("ABAAA")].op.is_some());
+    // A JOIN after the fence is in flight again.
+    let part = parse_server(b"ABAAA L #c").expect("part");
+    l.mirror.apply(&part, NOW);
+    l.tr.note_sent(&l.mirror, &part);
+    l.run("AFAAA J #c 1000");
+    l.mirror.apply(&join, NOW);
+    l.tr.note_sent(&l.mirror, &join);
+    assert!(l.tr.fence_ping(5).is_some());
 }

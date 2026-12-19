@@ -285,6 +285,7 @@ pub fn project_user(state: &State, u: &User) -> MUser {
         realname: truncate_bytes(&u.realname, REALLEN).to_string(),
         away: u.away.clone(),
         channels: BTreeSet::new(),
+        silence: u.silence.clone(),
     }
 }
 
@@ -344,6 +345,7 @@ fn project_channel(
         },
         members,
         zombies: Default::default(),
+        zombie_ops: Default::default(),
         bans: c.bans.values().map(|b| b.mask.clone()).collect(),
         topic: c.topic.as_ref().map(|t| MTopic {
             text: t.text.clone(),

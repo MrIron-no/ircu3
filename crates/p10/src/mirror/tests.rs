@@ -458,7 +458,8 @@ fn kicks_by_non_ops_are_bounced() {
     let mut m = mirror();
     chan_with_ops(&mut m);
     run(&mut m, "AFAAA J #c 2000");
-    let fx = run(&mut m, "AFAAA K #c ABAAA :no");
+    // Theirs, from our non-op: the peer bounces it (`ms_kick`, `m_kick.c` 236-260).
+    let fx = run(&mut m, "ABAAB K #c AFAAA :no");
     assert_eq!(fx, vec![Effect::Ignored("kick by a non-op is bounced")]);
     run(&mut m, "ABAAA K #c AFAAA :yes");
     assert!(
@@ -488,9 +489,47 @@ fn a_non_ops_kick_of_a_user_behind_its_own_link_goes() {
         !m.channel("#c")
             .is_some_and(|c| c.members.contains_key(&cn("AFAAB")))
     );
-    // Ours, from the peer's non-op: bounced as before.
-    let fx = run(&mut m, "AFAAA K #c ABAAA :no");
-    assert_eq!(fx, vec![Effect::Ignored("kick by a non-op is bounced")]);
+}
+
+/// A line of the peer's own is what the peer applied before it sent it: its server relays a user's `KICK` or `MODE`
+/// only once it took it (`ms_kick` and `ms_mode` bounce one by a non-op instead of relaying it, `m_kick.c` 236-260,
+/// `m_mode.c` 232-242), so the user was an operator there, whatever our lines on the way changed since. The peer's
+/// state has the change, and a refusal by the mesh is bounced by the diff, as ircu2 bounces it (the kicked member
+/// back with a `JOIN`, the mode reversed). Before, the mirror refused it as our own server would, the mesh refused
+/// it too, and nothing went back: the peer kept the change.
+#[test]
+fn the_peers_kicks_and_modes_apply_as_the_peer_applied_them() {
+    let mut m = mirror();
+    chan_with_ops(&mut m);
+    run(&mut m, "AFAAA J #c 2000");
+    // A kick of ours by the peer's user, deopped by a line of ours it had not seen: our member is a zombie there.
+    let fx = run(&mut m, "AFAAA K #c ABAAA :crossed");
+    assert!(fx.is_empty(), "{fx:?}");
+    let c = m.channel("#c").expect("c");
+    assert!(!c.members.contains_key(&cn("ABAAA")));
+    assert!(c.zombies.contains(&cn("ABAAA")));
+    // The zombie keeps its op for its own lines: its mode crossing the kick is taken, not bounced.
+    let fx = run(&mut m, "ABAAA M #c +v ABAAB 2000");
+    assert!(fx.is_empty(), "{fx:?}");
+    assert!(
+        m.channel("#c")
+            .is_some_and(|c| c.members[&cn("ABAAB")].voice)
+    );
+    // Its mode likewise, also from a user not on the channel (a channel service or not: ircu2 checks neither).
+    let fx = run(&mut m, "AFAAA M #c +m 2000");
+    assert!(fx.is_empty(), "{fx:?}");
+    let fx = run(&mut m, "AFAAB M #c +i 2000");
+    assert!(fx.is_empty(), "{fx:?}");
+    let c = m.channel("#c").expect("c");
+    assert!(c.modes.flags.contains(&'m') && c.modes.flags.contains(&'i'));
+    // A newer channel timestamp still loses: the peer's change is wiped by our older channel.
+    let fx = run(&mut m, "AFAAA M #c +s 2500");
+    assert_eq!(
+        fx,
+        vec![Effect::Ignored(
+            "mode with a newer channel timestamp is bounced"
+        )]
+    );
 }
 
 #[test]

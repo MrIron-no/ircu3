@@ -156,6 +156,21 @@ Rules per op:
 
   P10 servers end at the mesh's merged state. P10 bursts and joins entering the mesh stay strict (4.1). Cost: HACK(3)/(4) notices for P10 opers on these corrections.
 - **Rewinds and refused P10 ops:** the mirror differs from the projection, so the diff sends the reverse (`YY M #c -m <ts>`, a re-JOIN after a voided KICK, a re-NICK after a voided KILL). This is ircu2's bounce behaviour.
+  - The peer's own `MODE` and `KICK` are applied to the mirror as they are: its server relays a user's only after
+    taking it (`ms_mode`, `m_mode.c` 232-251; `ms_kick`, `m_kick.c` 236-260), so the user was an operator there even
+    when a deop of ours was on the way. The mesh refuses it, and the diff bounces it as ircu2's receiving server does.
+    A zombie (one of our members the peer kicked, until its `PART`) keeps its op for its own lines, as ircu2's does.
+  - A channel the peer's line left to our members alone may have been destroyed there before our members' `JOIN`s
+    arrived; the mirror then takes it as created again by those `JOIN`s, and the diff puts the modes and ops back.
+    It does so only while the peer may not have taken those lines: the border sends a `PING` (AsLL form) after lines
+    that put our users on channels, and the peer's answer shows it took everything before it (the link is FIFO both
+    ways). Put back without need, the ops could cross a later change of the peer's (a `CLEARMODE`).
+- **SILENCE:** a mesh user's list goes to the peer in full, as `<user> U * <updates>` (removals, then additions), with
+  the net burst and at every change. ircu2 broadcasts only removals and exceptions (`forward_silences`,
+  `m_silence.c` 203-244) and sends a positive silence back lazily, toward the server of a sender it silenced
+  (`is_silenced`, `s_user.c` 1597-1636); a remote user's list takes any update, so the peer holds the mesh's list and
+  blocks such messages itself. No burst of ircu2 carries a list. A P10 user's `U` updates the mesh's copy of its list
+  (without the limits its own server checks): what its server broadcast or sent back.
 - **Never sent to P10:** TAGMSG, client tags, `+B`, realname changes (setname), `+e` (`check()` refuses `ban_exceptions` with a P10 domain); `&` channels do not exist.
 
 ### Splits and SQUIT

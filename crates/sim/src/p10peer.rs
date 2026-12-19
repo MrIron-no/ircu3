@@ -122,6 +122,9 @@ pub struct SimP10Peer {
     pub invites: BTreeSet<(ClientNumeric, String)>,
     /// The world's monotonic time in ms when the current line or call began, for [`SimP10Peer::wire`].
     pub clock_ms: u64,
+    /// Our users' whole SILENCE lists, as their own servers keep them ([`SimP10Peer::silence`]); the mirror holds
+    /// what was broadcast.
+    pub own_silence: BTreeMap<ClientNumeric, Vec<String>>,
 }
 
 /// A service answering relayed SASL `PLAIN` as GNUWorld's `cservice::doXQSASL`: queries aimed at `server` (by numeric
@@ -252,6 +255,7 @@ impl SimP10Peer {
             sasl: None,
             invites: BTreeSet::new(),
             clock_ms: 0,
+            own_silence: BTreeMap::new(),
         }
     }
 
@@ -315,6 +319,11 @@ impl SimP10Peer {
             .collect();
         for n in ours {
             self.mirror.remove_user(n);
+        }
+        // No burst carries a SILENCE list (`server_estab`, `ircd/s_serv.c`): the mesh of the next link learns our
+        // users' lists afresh.
+        for u in self.mirror.users.values_mut() {
+            u.silence.clear();
         }
         self.mirror.ours.clear();
         self.burst_flags.clear();
@@ -1342,6 +1351,9 @@ impl SimP10Peer {
         self.emit(&m, now);
     }
 
+    /// `KICK` from `by`. A user of ours must be an operator of the channel: its server refuses it otherwise
+    /// (`m_kick`, `ERR_CHANOPRIVSNEEDED`, `ircd/m_kick.c`), and the hub would bounce rather than relay one that got
+    /// past (`ms_kick`, 236-260), so nothing is sent.
     pub fn kick(
         &mut self,
         by: Source,
@@ -1350,6 +1362,11 @@ impl SimP10Peer {
         reason: &str,
         now: u64,
     ) {
+        if let Source::User(u) = by
+            && !self.mirror.is_op(channel, u)
+        {
+            return;
+        }
         let m = Message::new(
             by,
             Body::Kick {
@@ -1361,8 +1378,46 @@ impl SimP10Peer {
         self.emit(&m, now);
     }
 
-    /// `M` with the channel's TS (the tree's view).
+    /// A `SILENCE` of our user `who` (`[+|-][~]mask,…`) on its own server (`m_silence`, `forward_silences`,
+    /// `ircd/m_silence.c` 113-279): every update applies to its whole list (with the limits of a local user), and
+    /// only those that removed an entry, and exceptions added, are broadcast (`<who> U * <updates>`, 203-244); a
+    /// positive silence stays on the user's server.
+    pub fn silence(&mut self, who: ClientNumeric, updates: &str, now: u64) {
+        let mut sent = Vec::new();
+        for change in ircu3_p10::mirror::silence_changes(updates) {
+            let list = self.own_silence.entry(who).or_default();
+            let o = ircu3_core::silence::update(list, std::slice::from_ref(&change));
+            if o.echo.is_empty() {
+                continue;
+            }
+            *list = o.list;
+            if !change.on {
+                sent.push(format!("-{}", change.mask));
+            } else if change.mask.starts_with('~') && o.full.is_empty() {
+                sent.push(format!("+{}", change.mask));
+            }
+        }
+        if sent.is_empty() {
+            return;
+        }
+        let m = Message::new(
+            Source::User(who),
+            Body::Silence {
+                target: "*".into(),
+                masks: sent.join(","),
+            },
+        );
+        self.emit(&m, now);
+    }
+
+    /// `M` with the channel's TS (the tree's view). A user of ours must be an operator of the channel, as for
+    /// [`SimP10Peer::kick`] (`m_mode`, `ms_mode`, `ircd/m_mode.c` 232-242; a channel service is no exception).
     pub fn mode(&mut self, by: Source, channel: &str, changes: Vec<ChanModeChange>, now: u64) {
+        if let Source::User(u) = by
+            && !self.mirror.is_op(channel, u)
+        {
+            return;
+        }
         let ts = self.mirror.channel(channel).map(|c| c.ts);
         let m = Message::new(
             by,
@@ -1741,7 +1796,11 @@ fn nick_msg(n: ClientNumeric, u: &MUser) -> Message {
 //   `abs_expire`, `ircd/m_gline.c` 115-116 and 299-300), so ircu2's servers differ by the propagation delay; the
 //   activity, lastmod and reason are compared. A G-line's lifetime follows: an update raises it to at least the
 //   new expiry (`gline_modify`, `ircd/gline.c` 841-852), so it too is the receiver's own.
-// - SILENCE lists: the mirror does not model them (see `ircu3_p10::mirror`).
+// - SILENCE lists of the tree's users beyond what their servers broadcast: ircu2 broadcasts a user's removals and
+//   exceptions only (`forward_silences`, `ircd/m_silence.c` 203-244) and sends a positive silence lazily, back toward
+//   the server of a sender it silenced (`is_silenced`, `ircd/s_user.c` 1597-1636), so the mesh holds the broadcast
+//   part (and what such replies added); the tree's view of a user of its own is that part too
+//   ([`SimP10Peer::silence`]).
 // - mesh users the projection leaves out (a nick longer than `NICKLEN`, P11.md §15.3), and a channel only they are
 //   on: the border cannot show them.
 
@@ -1782,6 +1841,9 @@ pub struct VUser {
     pub away: Option<String>,
     /// Name, id and flags (0: none).
     pub account: Option<(String, u64, u64)>,
+    /// The SILENCE list (`~` for an exception), sorted: for a mesh user the mesh's list, which the border sends in
+    /// full; for a user of the tree what its server broadcast (see above).
+    pub silence: Vec<String>,
 }
 
 /// A channel as both sides must see it; members by casefolded nick with (op, voice). `zombies`: kicked members the
@@ -1874,6 +1936,11 @@ fn vuser(n: ClientNumeric, u: &MUser, server: &str, p10: bool) -> VUser {
                 if id == 0 { 0 } else { a.flags.unwrap_or(0) },
             )
         }),
+        silence: {
+            let mut l = u.silence.clone();
+            l.sort();
+            l
+        },
     }
 }
 

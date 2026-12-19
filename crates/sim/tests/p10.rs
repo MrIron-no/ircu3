@@ -2562,6 +2562,110 @@ fn p10_sline_is_ignored() {
     p10_slines_ignored(14);
 }
 
+/// SILENCE across the border: a mesh user's list reaches the tree in full, change by change (and with the net burst
+/// of a new link); a tree user's broadcast updates (removals and exceptions, `forward_silences`,
+/// `ircd/m_silence.c` 203-244) reach the mesh, its positive silences stay on its server.
+fn silence_both_ways(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let alice = client(&mut w, "h2", "alice");
+    let dan = w.with_p10_peer(|p, now| p.add_user(None, &NewUser::plain("dan"), now));
+    settle(&mut w, seed, "silence: linked");
+    send(&mut w, alice, "SILENCE +*!*@a.example");
+    send(&mut w, alice, "SILENCE +~*!*@friend.example");
+    w.with_p10_peer(|p, now| p.silence(dan, "+*!*@b.example,+~*!*@c.example", now));
+    settle(&mut w, seed, "silence: added");
+    let peer_list = |w: &World, nick: &str| {
+        let p = w.p10_peer().expect("peer");
+        let n = p.mirror.find_nick(nick).expect("known");
+        p.mirror.users[&n].silence.clone()
+    };
+    let mesh_list = |w: &World, nick: &str| {
+        let s = w.node("h3").expect("h3").state();
+        s.users
+            .values()
+            .find(|u| u.nick == nick)
+            .map(|u| u.silence.clone())
+            .expect("user")
+    };
+    assert_eq!(
+        peer_list(&w, "alice"),
+        ["*!*@a.example", "~*!*@friend.example"],
+        "seed {seed}"
+    );
+    assert_eq!(mesh_list(&w, "dan"), ["~*!*@c.example"], "seed {seed}");
+    send(&mut w, alice, "SILENCE +*!*@*.example");
+    w.with_p10_peer(|p, now| p.silence(dan, "-*!*@b.example", now));
+    settle(&mut w, seed, "silence: covered and removed");
+    // The covering ban takes the ban it covers; an exception is never covered by a ban.
+    let want = ["~*!*@friend.example", "*!*@*.example"];
+    assert_eq!(peer_list(&w, "alice"), want, "seed {seed}");
+    // A new link: the list goes with the net burst.
+    w.p10_set_enabled(false);
+    w.run_for_ms(2_000);
+    w.p10_set_enabled(true);
+    settle(&mut w, seed, "silence: relinked");
+    assert_eq!(peer_list(&w, "alice"), want, "seed {seed}");
+    w.trace_hash()
+}
+
+/// A tree user's `MODE` and `KICK` cross the mesh's deop of that user: the tree applied both (its user was still an
+/// operator there) and relayed them; the mesh refuses them, and the border bounces them as ircu2's receiving server
+/// does (`ms_mode`, `ircd/m_mode.c` 232-242: the change reversed; `ms_kick`, `ircd/m_kick.c` 236-260: the victim
+/// joins again with its op). Before, the mirror refused them like the mesh, nothing went back, and the tree kept
+/// `+m` and the kick.
+fn crossing_deop_bounces(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let alice = client(&mut w, "h2", "alice");
+    send(&mut w, alice, "JOIN #c");
+    let dan = w.with_p10_peer(|p, now| p.add_user(None, &NewUser::plain("dan"), now));
+    settle(&mut w, seed, "crossing deop: linked");
+    w.with_p10_peer(|p, now| p.join(dan, "#c", now));
+    settle(&mut w, seed, "crossing deop: dan joined");
+    send(&mut w, alice, "MODE #c +o dan");
+    settle(&mut w, seed, "crossing deop: dan opped");
+    w.set_p10_lag(2_000);
+    send(&mut w, alice, "MODE #c -o dan");
+    w.run_for_ms(100);
+    let alice_n = w
+        .p10_peer()
+        .and_then(|p| p.mirror.find_nick("alice"))
+        .expect("alice");
+    w.with_p10_peer(|p, now| {
+        p.mode(Source::User(dan), "#c", vec![flag('m', true)], now);
+        p.kick(Source::User(dan), "#c", alice_n, "crossed", now);
+    });
+    w.set_p10_lag(0);
+    settle(&mut w, seed, "crossing deop: bounced");
+    let c = chan(&w, "h3", "#c").expect("#c");
+    assert!(!c.modes.moderated, "seed {seed}");
+    let members: Vec<String> = c
+        .members
+        .iter()
+        .filter(|(_, m)| m.op)
+        .filter_map(|(s, _)| {
+            w.node("h3")
+                .and_then(|n| n.state().users.get(s))
+                .map(|u| u.nick.clone())
+        })
+        .collect();
+    assert_eq!(members, ["alice"], "seed {seed}: the ops");
+    w.trace_hash()
+}
+
+#[test]
+fn p10_crossing_deop_bounces() {
+    crossing_deop_bounces(17);
+}
+
+#[test]
+fn p10_silence_both_ways() {
+    silence_both_ways(16);
+}
+
 /// The P10 link comes back while a mesh split heals: the border's new link batches follow the cut of its side's
 /// state in the `Merge` and must survive it (found by the random run).
 fn relink_during_heal(seed: u64) -> [u8; 32] {

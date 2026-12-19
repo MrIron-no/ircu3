@@ -10,10 +10,11 @@
 //!
 //! Deliberate simplifications, each corrected by the next diff rather than modelled:
 //! - Net Rider kicks are not predicted; the side that kicks sends `K` lines, which are applied.
-//! - Mode bounces of a non-op user's `MODE`/`KICK` are predicted (the change is not applied); the peer's bounce
-//!   lines are applied when they come back.
+//! - Mode bounces of a `MODE`/`KICK` of ours by a user not opped on the peer are predicted (the change is not
+//!   applied); the peer's bounce lines are applied when they come back. The peer's own `MODE`/`KICK` is applied as
+//!   it is: its server applied it before relaying it, and the diff bounces what the mesh refused.
 //! - Empty channels are dropped at once (no zannels), unless they have an admin pass (`+A`).
-//! - Hidden (`+D`) membership, op levels beyond the stored number and SILENCE are not modelled.
+//! - Hidden (`+D`) membership and op levels beyond the stored number are not modelled.
 //!
 //! Zombies are modelled for our users only ([`MChannel::zombies`]): a `KICK` of one of our members that does not come
 //! from the member's own server (or a server between it and us) leaves the member a zombie (`make_zombie`,
@@ -23,8 +24,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
+use ircu3_core::event::SilenceChange;
 use ircu3_core::p10::strict;
 use ircu3_core::rules::{casefold_rfc1459, mask_matches_folded};
+use ircu3_core::silence;
 
 /// The most bans a channel keeps: core's hard ceiling (`rules::LIST_CEILING`, a mesh deviation: ircu2 limits no
 /// server's bans), so the mirror holds what the mesh holds.
@@ -45,6 +48,24 @@ pub fn ip_text(ip: IpAddr) -> String {
     } else {
         ip.to_string()
     }
+}
+
+/// The updates of a `U` line's list (`[+|-][~]mask,…`, `apply_silence`, `m_silence.c` 62-105): `+` by default, `~`
+/// kept on the mask for an exception; empty masks are dropped.
+pub fn silence_changes(masks: &str) -> Vec<SilenceChange> {
+    masks
+        .split(',')
+        .filter_map(|m| {
+            let (on, mask) = match m.strip_prefix('-') {
+                Some(rest) => (false, rest),
+                None => (true, m.strip_prefix('+').unwrap_or(m)),
+            };
+            (!mask.is_empty() && mask != "~").then(|| SilenceChange {
+                mask: mask.to_string(),
+                on,
+            })
+        })
+        .collect()
 }
 
 /// A server the peer knows.
@@ -76,6 +97,10 @@ pub struct MUser {
     pub away: Option<String>,
     /// Casefolded names of the channels the user is on.
     pub channels: BTreeSet<String>,
+    /// The user's SILENCE list as the peer holds it (entries as `silence::update` keeps them, `~` for an
+    /// exception): what `U` lines told it, applied as `forward_silences` does for a remote user (`m_silence.c`).
+    #[serde(default)]
+    pub silence: Vec<String>,
 }
 
 /// A channel member's status.
@@ -118,6 +143,12 @@ pub struct MChannel {
     /// and do nothing on the channel), but they keep it from being empty (`make_zombie`, `ircd/channel.c`).
     #[serde(default)]
     pub zombies: BTreeSet<ClientNumeric>,
+    /// The zombies that were operators: a zombie keeps its membership's status, and a server takes a `MODE` or `KICK`
+    /// from it as from an operator (`find_member_link` returns a zombie's membership, `ircd/channel.c`; `ms_mode`,
+    /// `ircd/m_mode.c` 232; `ms_kick`, `ircd/m_kick.c` 236), until a `CLEARMODE o` (`do_clearmode` clears every
+    /// member's).
+    #[serde(default)]
+    pub zombie_ops: BTreeSet<ClientNumeric>,
     /// Ban masks in the order set.
     pub bans: Vec<String>,
     pub topic: Option<MTopic>,
@@ -262,9 +293,10 @@ impl Mirror {
 
     /// Whether a user is opped on a channel.
     pub fn is_op(&self, channel: &str, user: ClientNumeric) -> bool {
-        self.channel(channel)
-            .and_then(|c| c.members.get(&user))
-            .is_some_and(|m| m.op.is_some())
+        self.channel(channel).is_some_and(|c| {
+            c.members.get(&user).is_some_and(|m| m.op.is_some())
+                || (c.zombies.contains(&user) && c.zombie_ops.contains(&user))
+        })
     }
 
     /// Applies one message with ircu2's receive semantics. `now` is the current time in seconds (relative G-line
@@ -331,6 +363,14 @@ impl Mirror {
                     _ => fx.push(Effect::Ignored("user opmode")),
                 }
             }
+            // `ms_silence` (`m_silence.c` 321-333): the source user's list takes the updates (a server's is a
+            // protocol violation); the target (`*` or the user a silence is sent back to) only routes the line.
+            Body::Silence { masks, .. } => match m.source.and_then(|s| self.source_user(s)) {
+                Some(u) => {
+                    u.silence = silence::update_remote(&u.silence, &silence_changes(masks)).list;
+                }
+                None => fx.push(Effect::Ignored("silence from unknown user")),
+            },
             Body::Burst(b) => self.apply_burst(b),
             Body::Create { channels, ts } => match m.source {
                 Some(Source::User(u)) if self.users.contains_key(&u) => {
@@ -366,15 +406,13 @@ impl Mirror {
                 let key = casefold_rfc1459(channel);
                 let allowed = match m.source {
                     Some(Source::Server(_)) | None => true,
-                    // `ms_kick` bounces a kick by a user who is not opped here (P11.md §8.5); a channel service
-                    // (umode +k) may kick anyway. Only a victim from another direction than the kick's is bounced
-                    // (`m_kick.c:236-237`, `cli_from(who) != cptr`): one behind the kicker's own link goes, op or not.
-                    // (Before, such a kick was ignored here while the mesh applied it, and the diff kicked the victim
-                    // again;.)
+                    // The peer's own kick is applied: its server took it before relaying it (`ms_kick` relays only
+                    // what it does not bounce, `m_kick.c` 236-260), whatever our lines on the way changed since. Ours
+                    // the peer bounces when our user is not opped there (P11.md §8.5; ircu2 exempts no channel
+                    // service), but only for a victim from another direction than the kick's (`m_kick.c` 236-237,
+                    // `cli_from(who) != cptr`): one of ours goes, op or not.
                     Some(Source::User(k)) => {
-                        self.is_op(channel, k)
-                            || self.users.get(&k).is_some_and(|u| u.umodes.has('k'))
-                            || self.is_ours(k) == self.is_ours(*target)
+                        !self.is_ours(k) || self.is_op(channel, k) || self.is_ours(*target)
                     }
                 };
                 if !allowed {
@@ -509,7 +547,6 @@ impl Mirror {
             | Body::Wallops { .. }
             | Body::Wallusers { .. }
             | Body::Desynch { .. }
-            | Body::Silence { .. }
             | Body::Settime { .. }
             | Body::Numeric { .. }
             | Body::Sline(_)
@@ -762,6 +799,7 @@ impl Mirror {
                 realname: ni.realname.clone(),
                 away: None,
                 channels: BTreeSet::new(),
+                silence: Vec::new(),
             },
         );
     }
@@ -921,6 +959,7 @@ impl Mirror {
         if let Some(c) = self.channels.get_mut(key) {
             c.members.remove(&n);
             c.zombies.remove(&n);
+            c.zombie_ops.remove(&n);
             if c.is_empty() && c.modes.apass.is_none() {
                 self.channels.remove(key);
             }
@@ -956,13 +995,18 @@ impl Mirror {
         let Some(c) = self.channels.get_mut(key) else {
             return;
         };
-        if c.members.remove(&n).is_none() {
+        let Some(status) = c.members.remove(&n) else {
             return;
-        }
+        };
         if c.members.is_empty() {
             self.remove_member(key, n);
         } else {
             c.zombies.insert(n);
+            if status.op.is_some() {
+                c.zombie_ops.insert(n);
+            } else {
+                c.zombie_ops.remove(&n);
+            }
         }
     }
 
@@ -976,6 +1020,7 @@ impl Mirror {
                 modes: MModes::default(),
                 members: BTreeMap::new(),
                 zombies: BTreeSet::new(),
+                zombie_ops: BTreeSet::new(),
                 bans: Vec::new(),
                 topic: None,
             });
@@ -1024,6 +1069,7 @@ impl Mirror {
                 modes: MModes::default(),
                 members: BTreeMap::new(),
                 zombies: BTreeSet::new(),
+                zombie_ops: BTreeSet::new(),
                 bans: Vec::new(),
                 topic: None,
             });
@@ -1292,10 +1338,11 @@ impl Mirror {
         fx: &mut Vec<Effect>,
     ) {
         let key = casefold_rfc1459(channel);
+        // The peer's own mode is applied, as it took it before relaying it (`ms_mode` relays a user's mode only when
+        // it does not bounce it, `m_mode.c` 232-251); one of ours by a user not opped there is bounced (ircu2 exempts
+        // no channel service, 232-242).
         let source_ok = match source {
-            Some(Source::User(u)) => {
-                self.is_op(channel, u) || self.users.get(&u).is_some_and(|u| u.umodes.has('k'))
-            }
+            Some(Source::User(u)) => !self.is_ours(u) || self.is_op(channel, u),
             _ => true,
         };
         let Some(chan) = self.channels.get_mut(&key) else {
@@ -1328,7 +1375,10 @@ impl Mirror {
         };
         for l in letters.chars() {
             match l {
-                'o' => c.members.values_mut().for_each(|m| m.op = None),
+                'o' => {
+                    c.members.values_mut().for_each(|m| m.op = None);
+                    c.zombie_ops.clear();
+                }
                 'v' => c.members.values_mut().for_each(|m| m.voice = false),
                 'b' => c.bans.clear(),
                 'k' => c.modes.key = None,

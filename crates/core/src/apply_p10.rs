@@ -336,8 +336,11 @@ impl Cx<'_> {
                 }
             }
             P10Op::Silence { session, changes } => {
-                if is_foreign(state, *session) {
-                    apply_user::silence(state, *session, changes);
+                // A remote user's list, without the limits its own server checks (`silence::update_remote`).
+                if is_foreign(state, *session)
+                    && let Some(user) = state.users.get_mut(session)
+                {
+                    user.silence = crate::silence::update_remote(&user.silence, changes).list;
                 }
             }
             P10Op::Burst {
