@@ -383,6 +383,7 @@ fn complete_uses_the_ready_snapshot() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -771,6 +772,7 @@ fn sasl_plain_success_flow() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -855,6 +857,7 @@ fn sasl_failure_then_retry() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -992,6 +995,7 @@ fn cap_req_minus_sasl_mid_exchange_aborts() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -1036,6 +1040,7 @@ fn sasl_login_while_awaiting_server_re_emits_ready() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -1071,6 +1076,7 @@ fn complete_while_sasl_pending_aborts_without_account() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -1101,6 +1107,7 @@ fn sasl_login_while_awaiting_supersedes_with_new_generation() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -1144,6 +1151,7 @@ fn invalid_account_from_backend_is_a_failure() {
             AuthResult::Success {
                 account: bad.to_string(),
                 account_id: 0,
+                account_flags: 0,
                 oper: None,
             },
             T0,
@@ -1349,6 +1357,7 @@ fn sasl_timeout_covers_pending_backend() {
             AuthResult::Success {
                 account: "alice".into(),
                 account_id: 0,
+                account_flags: 0,
                 oper: None
             },
             T0,
@@ -1624,7 +1633,7 @@ proptest! {
             let ev = c.on_bytes(chunk, now, &CTX);
             check_events(&ev)?;
             if let Some((attempt, _)) = auth_request(&ev) {
-                let ev = c.on_auth_result(attempt, AuthResult::Success { account: "acct".into(), account_id: 0, oper: None }, now, &CTX);
+                let ev = c.on_auth_result(attempt, AuthResult::Success { account: "acct".into(), account_id: 0, account_flags: 0, oper: None }, now, &CTX);
                 check_events(&ev)?;
             }
             if complete && let Some((nick, ..)) = ready(&ev) {
@@ -1643,14 +1652,7 @@ proptest! {
 fn valid_nicks_follow_local_rules() {
     // Up to MAXNICKLEN, whatever the network's current nick length.
     let longest = "n".repeat(usize::from(MAX_NICKLEN));
-    for ok in [
-        "alice",
-        "[a]-b_c`{|}^",
-        "A",
-        &longest,
-        "Guest-0123abcd",
-        "Guest-0123456789ab",
-    ] {
+    for ok in ["alice", "[a]-b_c`{|}^", "A", &longest, "Guest-0123abcd"] {
         assert!(is_valid_nick(ok), "{ok:?}");
     }
     let too_long = "n".repeat(usize::from(MAX_NICKLEN) + 1);
@@ -1666,15 +1668,12 @@ fn valid_nicks_follow_local_rules() {
         "é",
         "#c",
         &too_long,
-        "Guest-0123456789abc",
-        "Guest-0123456789AB",
+        // Longer than MAXNICKLEN: no nick is exempt.
+        "Guest-0123456789ab",
+        "Guest-0123456789abcdeffedcba9876543210",
     ] {
         assert!(!is_valid_nick(bad), "{bad:?}");
     }
-    // Core's collision fallback is longer than MAXNICKLEN but still a nick.
-    let fallback = ircu3_core::rules::guest_nick_fallback(SessionId(u128::MAX - 7));
-    assert!(is_valid_nick(&fallback), "{fallback:?}");
-    assert!(!is_valid_nick(&format!("{fallback}0")));
 }
 
 // ---- Hydra attach (hydra.md) ----
@@ -1813,6 +1812,7 @@ fn a_hydra_connection_cannot_change_its_account() {
         AuthResult::Success {
             account: "acct".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,
@@ -1954,6 +1954,7 @@ fn hydra_attach_carries_the_sasl_account_and_completes() {
         AuthResult::Success {
             account: "acct".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
         T0,

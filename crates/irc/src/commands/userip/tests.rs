@@ -18,6 +18,7 @@ fn cmd(h: &mut H, conn: ConnId, text: &str) -> Vec<String> {
 fn introduce(h: &mut H, session: SessionId, nick: &str, ip: &str, account: Option<&str>) {
     h.host_inject(InjectOp::Introduce {
         account_id: 0,
+        account_flags: 0,
         session,
         nick: nick.into(),
         ident: "~r".into(),

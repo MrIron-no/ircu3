@@ -351,6 +351,16 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   `LUSERS`, `STATS`, `TRACE`, `WHOIS`) are answered as for another member's user. A P10 user's `WHOIS` of a mesh
   user includes the idle time and the WebIRC line, which the gateway asks of the user's own server; a server that does
   not answer within 5 s leaves them out.
+- **Nick collisions** follow ircu2's rule between servers (`m_nick.c`): nick TS in seconds, user name and IP
+  compared; of two different users the newer is killed (`overruled by older nick`), of the same user the older (`nick
+  collision from same user@host`), and both on equal TS. A P10 `NICK` onto a mesh user's nick is decided so on both
+  sides of the link. A collision inside the mesh (two members accepted the same nick at once, or a heal after a split)
+  kills its loser in the mesh, and a loser the tree already knew gets the gateway's
+  `<gateway> D <numnick> :<gateway name> (<reason>)`.
+- **Accounts** carry their id and flags (ircu2's `acc_id` and `acc_flags`) both ways: a mesh user's `N` line has
+  `+r account[:id[:flags]]` (the flags only after an id, as ircu2's `umode_str`), and the services' `AC <user>
+  <account> [<id> [<flags>]]` sets them on the mesh user; a later change goes to the tree only with
+  `network_features` (below). Clients do not see the flags; the replicated user holds them (`/state`).
 - **Invites** go both ways. A P10 user's `INVITE` (`I`) of a mesh user reaches the target and lets it join past `+i`.
   A mesh user's `INVITE` of a P10 user, or a service pseudo-user's, goes to the P10 side as ircu2 relays one toward
   the target's server, `<inviter> I <nick> <#chan> <channel ts>`, and the P10 server lets its user join past `+i`.

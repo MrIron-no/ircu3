@@ -485,7 +485,8 @@ impl ServiceCore {
     /// Whether the state holds no user of an earlier incarnation of this member that its `ServerRestarted` has not
     /// removed yet. A restarted member catches up on a state that still has its old incarnation's pseudo-users until
     /// that `ServerRestarted` applies (the member's own restart detection creates it once ready, or a hub's does), so
-    /// their nicks are taken until then: an introduction reusing one would get a `Guest-…` nick instead.
+    /// their nicks are taken until then: an introduction reusing one would be a nick collision, which kills the newer
+    /// of two users as IRCu does.
     fn previous_incarnation_gone(&self) -> bool {
         let me = self.origin();
         let state = self.state();
@@ -586,6 +587,7 @@ impl ServiceCore {
             now,
             InjectOp::Introduce {
                 account_id: 0,
+                account_flags: 0,
                 session,
                 nick: user.nick,
                 ident: user.ident,

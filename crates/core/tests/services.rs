@@ -144,6 +144,7 @@ fn introduce(server: u32, wall: u64, sid: SessionId, nick: &str, umodes: UserMod
         Some(sid),
         Payload::UserIntroduce {
             account_id: 0,
+            account_flags: 0,
             session: sid,
             nick: nick.into(),
             ident: nick.into(),

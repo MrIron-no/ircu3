@@ -5,6 +5,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::hlc::Stamp;
 use crate::ids::{Generation, Incarnation, OriginId};
+use crate::merge::KillReason;
 use crate::netconfig;
 use crate::rules;
 use crate::state::Exclusion;
@@ -12,7 +13,7 @@ use crate::state::Exclusion;
 // Session ids and their hand-written hex forms:
 // A  = 11112222333344445555666677778888
 // B  = aaaabbbbccccddddeeeeffff00001111
-// B2 = aaaabbbbcccc00000000000000000002 (same first 12 hex digits as B)
+// B2 = aaaabbbbcccc00000000000000000002
 // C  = c0c0c0c0000000000000000000000001
 // Y  = ddddeeee000000000000000000000003
 const A: SessionId = SessionId(0x1111_2222_3333_4444_5555_6666_7777_8888);
@@ -171,129 +172,246 @@ fn connect_takes_generation_from_event_session() {
     assert_eq!(st.users.get(&A).map(|u| u.generation), Some(Generation(0)));
 }
 
-#[test]
-fn earlier_claim_keeps_nick() {
-    let st = run(&[connect(A, "alice"), connect(B, "ALICE")]);
-    assert_eq!(nick_of(&st, A), "alice");
-    assert_ne!(nick_of(&st, B), "ALICE");
-    assert_eq!(st.nicks.get("alice"), Some(&A));
-}
-
-#[test]
-fn loser_gets_guest_12_hex() {
-    let st = run(&[connect(A, "alice"), connect(B, "alice")]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
-    assert_eq!(st.nicks, nicks(&[("alice", A), ("guest-aaaabbbbcccc", B)]));
-}
-
-#[test]
-fn guest_collision_falls_back_to_32_hex() {
-    let st = run(&[
-        connect(C, "Guest-AAAABBBBCCCC"),
-        connect(A, "bob"),
-        connect(B, "bob"),
-    ]);
-    assert_eq!(nick_of(&st, C), "Guest-AAAABBBBCCCC");
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbccccddddeeeeffff00001111");
-    assert_eq!(
-        st.nicks,
-        nicks(&[
-            ("bob", A),
-            ("guest-aaaabbbbcccc", C),
-            ("guest-aaaabbbbccccddddeeeeffff00001111", B),
-        ])
-    );
-}
-
-#[test]
-fn foreign_fallback_claim_gets_guest_so_owner_fallback_stays_unique() {
-    // Y asks for B's fallback before B needs it: the claim is foreign, so Y gets its own guest
-    // nick and B later falls back without overwriting anyone's mapping.
-    let st = run(&[
-        connect(C, "Guest-AAAABBBBCCCC"),
-        connect(A, "bob"),
-        connect(Y, "Guest-aaaabbbbccccddddeeeeffff00001111"),
-        connect(B, "bob"),
-    ]);
-    assert_eq!(nick_of(&st, C), "Guest-AAAABBBBCCCC");
-    assert_eq!(nick_of(&st, A), "bob");
-    assert_eq!(nick_of(&st, Y), "Guest-ddddeeee0000");
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbccccddddeeeeffff00001111");
-    assert_eq!(
-        st.nicks,
-        nicks(&[
-            ("bob", A),
-            ("guest-aaaabbbbcccc", C),
-            ("guest-aaaabbbbccccddddeeeeffff00001111", B),
-            ("guest-ddddeeee0000", Y),
-        ])
-    );
-    assert_eq!(st.users.len(), st.nicks.len());
-    for (sid, user) in &st.users {
-        assert_eq!(
-            st.nicks.get(&rules::casefold_rfc1459(&user.nick)),
-            Some(sid)
-        );
+/// A `UserIntroduce` of `sid` for `nick` by `ident` from `ip`, stamped at `wall_ms` on server `server`.
+fn intro_at(server: u32, sid: SessionId, nick: &str, ident: &str, ip: &str, wall_ms: u64) -> Event {
+    let o = origin(server, 1);
+    Event {
+        origin: o,
+        seq: wall_ms,
+        stamp: stamp_of(o, wall_ms),
+        session: Some((sid, Generation(0))),
+        payload: Payload::UserIntroduce {
+            session: sid,
+            nick: nick.into(),
+            ident: ident.into(),
+            host: "host.example".into(),
+            ip: ip.into(),
+            realname: String::new(),
+            account: None,
+            umodes: Default::default(),
+            tls: false,
+            invisible: false,
+            account_id: 0,
+            account_flags: 0,
+        },
     }
 }
 
+/// A `NickChange` of `sid` (introduced by [`intro_at`] on `server`) to `nick`, stamped at `wall_ms`.
+fn change_at(server: u32, sid: SessionId, nick: &str, wall_ms: u64) -> Event {
+    let o = origin(server, 1);
+    Event {
+        origin: o,
+        seq: wall_ms,
+        stamp: stamp_of(o, wall_ms),
+        session: Some((sid, Generation(0))),
+        payload: Payload::NickChange {
+            session: sid,
+            nick: nick.into(),
+        },
+    }
+}
+
+fn kills_of(st: &State) -> Vec<(SessionId, KillReason)> {
+    st.nick_kills
+        .iter()
+        .map(|k| (k.session, k.reason.clone()))
+        .collect()
+}
+
+// ---- Nick collisions (ircu2 `m_nick.c` 408-497) ----
+
 #[test]
-fn upper_case_foreign_fallback_claim_also_gets_guest() {
-    let st = run(&[connect(Y, "GUEST-AAAABBBBCCCCDDDDEEEEFFFF00001111")]);
-    assert_eq!(nick_of(&st, Y), "Guest-ddddeeee0000");
-    assert_eq!(st.nicks, nicks(&[("guest-ddddeeee0000", Y)]));
+fn different_user_newer_registration_is_killed() {
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "ALICE", "b", "10.0.0.2", 20_000),
+    ]);
+    assert_eq!(nick_of(&st, A), "alice");
+    assert!(!st.users.contains_key(&B));
+    assert_eq!(st.nicks, nicks(&[("alice", A)]));
+    assert_eq!(kills_of(&st), vec![(B, KillReason::OverruledByOlderNick)]);
 }
 
 #[test]
-fn nick_change_into_foreign_fallback_gets_guest() {
+fn different_user_older_claim_kills_the_holder() {
+    // The holder's nick TS is newer than the incoming claim's (an order apply does not prevent).
     let st = run(&[
-        connect(Y, "yves"),
-        nick_change(Y, "Guest-aaaabbbbccccddddeeeeffff00001111"),
+        intro_at(2, B, "alice", "b", "10.0.0.2", 20_000),
+        intro_at(1, A, "Alice", "a", "10.0.0.1", 10_000),
     ]);
-    assert_eq!(nick_of(&st, Y), "Guest-ddddeeee0000");
-    assert_eq!(st.nicks, nicks(&[("guest-ddddeeee0000", Y)]));
+    assert_eq!(nick_of(&st, A), "Alice");
+    assert!(!st.users.contains_key(&B));
+    assert_eq!(st.nicks, nicks(&[("alice", A)]));
+    assert_eq!(kills_of(&st), vec![(B, KillReason::OverruledByOlderNick)]);
 }
 
 #[test]
-fn session_may_claim_its_own_fallback() {
+fn same_user_and_ip_the_older_is_killed() {
+    // The same user name (case-insensitive, `ircd_strcmp`) from the same IP: the user reconnected, the newer wins.
     let st = run(&[
-        connect(B, "GUEST-AAAABBBBCCCCDDDDEEEEFFFF00001111"),
-        connect(Y, "yves"),
-        nick_change(Y, "Guest-ddddeeee00000000000000000003"),
+        intro_at(1, A, "alice", "al", "10.0.0.1", 10_000),
+        intro_at(2, B, "alice", "AL", "10.0.0.1", 20_000),
     ]);
-    assert_eq!(nick_of(&st, B), "GUEST-AAAABBBBCCCCDDDDEEEEFFFF00001111");
-    assert_eq!(nick_of(&st, Y), "Guest-ddddeeee00000000000000000003");
+    assert!(!st.users.contains_key(&A));
+    assert_eq!(nick_of(&st, B), "alice");
+    assert_eq!(st.nicks, nicks(&[("alice", B)]));
+    assert_eq!(kills_of(&st), vec![(A, KillReason::SameUserHost)]);
+}
+
+#[test]
+fn same_user_older_claim_is_killed() {
+    let st = run(&[
+        intro_at(2, B, "alice", "al", "10.0.0.1", 20_000),
+        intro_at(1, A, "alice", "al", "10.0.0.1", 10_000),
+    ]);
+    assert!(!st.users.contains_key(&A));
+    assert_eq!(nick_of(&st, B), "alice");
+    assert_eq!(kills_of(&st), vec![(A, KillReason::SameUserHost)]);
+}
+
+#[test]
+fn equal_ts_in_seconds_kills_both() {
+    // IRCu's nick TS is in seconds: 10.1 s and 10.9 s are the same TS.
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_100),
+        intro_at(2, B, "alice", "b", "10.0.0.2", 10_900),
+    ]);
+    assert!(st.users.is_empty());
+    assert!(st.nicks.is_empty());
     assert_eq!(
-        st.nicks,
-        nicks(&[
-            ("guest-aaaabbbbccccddddeeeeffff00001111", B),
-            ("guest-ddddeeee00000000000000000003", Y),
-        ])
+        kills_of(&st),
+        vec![
+            (A, KillReason::OverruledByOlderNick),
+            (B, KillReason::OverruledByOlderNick),
+        ]
+    );
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "alice", "a", "10.0.0.1", 10_000),
+    ]);
+    assert!(st.users.is_empty());
+    assert_eq!(
+        kills_of(&st),
+        vec![(A, KillReason::SameUserHost), (B, KillReason::SameUserHost)]
     );
 }
 
 #[test]
-fn two_losers_sharing_guest_prefix_second_falls_back() {
-    let st = run(&[connect(A, "x"), connect(B, "x"), connect(B2, "x")]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
-    assert_eq!(nick_of(&st, B2), "Guest-aaaabbbbcccc00000000000000000002");
+fn the_ip_not_the_host_decides_differ() {
+    // Same user name, same host text, different IP: different users (`m_nick.c` 416-417 compares the IP).
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "alice", "a", "10.0.0.2", 20_000),
+    ]);
+    assert_eq!(nick_of(&st, A), "alice");
+    assert_eq!(kills_of(&st), vec![(B, KillReason::OverruledByOlderNick)]);
+}
+
+#[test]
+fn unknown_ips_are_the_same_address() {
+    // `UserConnect` carries no IP: ircu2's all-zero address on both sides, so the user name decides.
+    let mut a = connect(A, "alice");
+    a.stamp.wall_ms = 10_000;
+    let mut b = connect_from(origin(2, 1), B, "alice");
+    b.stamp.wall_ms = 20_000;
+    let st = run(&[a, b]);
+    assert!(!st.users.contains_key(&A));
+    assert_eq!(nick_of(&st, B), "alice");
+    assert_eq!(kills_of(&st), vec![(A, KillReason::SameUserHost)]);
+}
+
+#[test]
+fn nick_change_onto_an_older_nick_of_another_user_kills_the_changer() {
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "bob", "b", "10.0.0.2", 11_000),
+        change_at(2, B, "ALICE", 20_000),
+    ]);
+    assert_eq!(nick_of(&st, A), "alice");
+    assert!(!st.users.contains_key(&B));
+    assert_eq!(
+        st.nicks,
+        nicks(&[("alice", A)]),
+        "the changer's old nick is free"
+    );
+    assert_eq!(kills_of(&st), vec![(B, KillReason::OverruledByOlderNick)]);
+}
+
+#[test]
+fn nick_change_of_the_same_user_kills_the_older_holder() {
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "bob", "a", "10.0.0.1", 11_000),
+        change_at(2, B, "alice", 20_000),
+    ]);
+    assert!(!st.users.contains_key(&A));
+    assert_eq!(nick_of(&st, B), "alice");
+    assert_eq!(st.users[&B].nick_ts.wall_ms, 20_000);
+    assert_eq!(st.nicks, nicks(&[("alice", B)]));
+    assert_eq!(kills_of(&st), vec![(A, KillReason::SameUserHost)]);
+}
+
+#[test]
+fn nick_change_in_the_same_second_kills_both() {
+    let st = run(&[
+        intro_at(1, A, "alice", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "bob", "b", "10.0.0.2", 10_200),
+        change_at(2, B, "alice", 10_400),
+    ]);
+    assert!(st.users.is_empty());
+    assert!(st.nicks.is_empty());
+}
+
+#[test]
+fn collision_losers_leave_their_channels() {
+    let mut st = run(&[intro_at(1, A, "alice", "a", "10.0.0.1", 10_000)]);
+    let join = Event {
+        payload: Payload::ChannelJoin {
+            session: A,
+            channel: "#c".into(),
+            key: None,
+        },
+        ..intro_at(1, A, "alice", "a", "10.0.0.1", 10_500)
+    };
+    apply(&mut st, &join);
+    assert!(st.channels.contains_key("#c"));
+    apply(&mut st, &intro_at(2, B, "alice", "b", "10.0.0.2", 10_700));
+    assert!(st.users.is_empty());
+    assert!(st.channels.is_empty(), "the killed user's channel is gone");
+}
+
+#[test]
+fn guest_like_nicks_are_ordinary_nicks() {
+    // No nick is reserved: a 32-hex `Guest-` nick is taken like any other.
+    let st = run(&[connect(Y, "Guest-aaaabbbbccccddddeeeeffff00001111")]);
+    assert_eq!(nick_of(&st, Y), "Guest-aaaabbbbccccddddeeeeffff00001111");
 }
 
 #[test]
 fn casefold_brackets_rfc1459() {
-    let st = run(&[connect(A, "[Foo]"), connect(B, "{foo}")]);
+    let st = run(&[
+        intro_at(1, A, "[Foo]", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "{foo}", "b", "10.0.0.2", 20_000),
+    ]);
     assert_eq!(nick_of(&st, A), "[Foo]");
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
+    assert!(!st.users.contains_key(&B));
     assert_eq!(st.nicks.get("{foo}"), Some(&A));
 }
 
 #[test]
 fn casefold_tilde_caret_and_backslash_pipe_collide() {
-    let st = run(&[connect(A, "a~"), connect(B, "A^")]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
+    let st = run(&[
+        intro_at(1, A, "a~", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "A^", "b", "10.0.0.2", 20_000),
+    ]);
+    assert!(!st.users.contains_key(&B));
     assert_eq!(st.nicks.get("a^"), Some(&A));
-    let st = run(&[connect(A, "x\\y"), connect(B, "X|Y")]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
+    let st = run(&[
+        intro_at(1, A, "x\\y", "a", "10.0.0.1", 10_000),
+        intro_at(2, B, "X|Y", "b", "10.0.0.2", 20_000),
+    ]);
+    assert!(!st.users.contains_key(&B));
     assert_eq!(st.nicks.get("x|y"), Some(&A));
 }
 
@@ -312,26 +430,6 @@ fn duplicate_session_connect_ignored() {
     let mut after = before.clone();
     apply(&mut after, &connect_from(origin(2, 1), A, "bob"));
     assert_eq!(after, before);
-}
-
-#[test]
-fn guest_nick_held_blocks_later_claims_of_that_nick() {
-    // B becomes Guest-aaaabbbbcccc; C then asks for that nick in another case.
-    let mut st = run(&[
-        connect(A, "x"),
-        connect(B, "x"),
-        connect(C, "guest-AAAABBBBCCCC"),
-    ]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
-    assert_eq!(nick_of(&st, C), "Guest-c0c0c0c00000");
-    // After B leaves the guest nick, C can take it.
-    apply(&mut st, &nick_change(B, "y"));
-    apply(&mut st, &nick_change(C, "Guest-aaaabbbbcccc"));
-    assert_eq!(nick_of(&st, C), "Guest-aaaabbbbcccc");
-    assert_eq!(
-        st.nicks,
-        nicks(&[("x", A), ("y", B), ("guest-aaaabbbbcccc", C)])
-    );
 }
 
 // ---- NickChange ----
@@ -363,44 +461,6 @@ fn nick_change_frees_old_nick_for_others() {
     assert_eq!(st.nicks, nicks(&[("alice", B), ("bob", A)]));
 }
 
-#[test]
-fn nick_change_to_held_nick_gives_guest_and_frees_old() {
-    let st = run(&[
-        connect(A, "alice"),
-        connect(B, "bob"),
-        nick_change(B, "ALICE"),
-    ]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
-    assert_eq!(st.nicks, nicks(&[("alice", A), ("guest-aaaabbbbcccc", B)]));
-}
-
-#[test]
-fn nick_change_guest_falls_back_when_guest_held() {
-    let st = run(&[
-        connect(A, "alice"),
-        connect(C, "GUEST-aaaabbbbcccc"),
-        connect(B, "bob"),
-        nick_change(B, "alice"),
-    ]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbccccddddeeeeffff00001111");
-    assert_eq!(
-        st.nicks,
-        nicks(&[
-            ("alice", A),
-            ("guest-aaaabbbbcccc", C),
-            ("guest-aaaabbbbccccddddeeeeffff00001111", B),
-        ])
-    );
-}
-
-#[test]
-fn guest_asking_for_held_nick_keeps_its_guest_nick() {
-    // B already holds Guest-aaaabbbbcccc; its own mapping is removed first, so it gets it back.
-    let st = run(&[connect(A, "x"), connect(B, "x"), nick_change(B, "X")]);
-    assert_eq!(nick_of(&st, B), "Guest-aaaabbbbcccc");
-    assert_eq!(st.nicks, nicks(&[("x", A), ("guest-aaaabbbbcccc", B)]));
-}
-
 // ---- UserQuit ----
 
 #[test]
@@ -417,12 +477,6 @@ fn quit_unknown_session_ignored() {
     let mut after = before.clone();
     apply(&mut after, &quit(B));
     assert_eq!(after, before);
-}
-
-#[test]
-fn quit_of_guest_frees_guest_nick() {
-    let st = run(&[connect(A, "x"), connect(B, "x"), quit(B)]);
-    assert_eq!(st.nicks, nicks(&[("x", A)]));
 }
 
 // ---- Generation fence ----
@@ -1113,27 +1167,24 @@ fn arb_nick() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => prop::sample::select(vec![
             "alice", "ALICE", "[x]", "{X}", "a~", "A^", "b\\", "B|", "Ünï", "ünï",
-            "Guest-aaaabbbbcccc", "guest-11112222", "Guest-c0c0c0c00000",
+            "Guest-aaaabbbbcccc", "guest-11112222",
         ])
         .prop_map(str::to_owned),
-        // 32-hex fallback shapes: the sessions' own fallbacks (upper and lower case) and
-        // arbitrary ones.
-        2 => (prop::sample::select(SESSIONS.to_vec()), any::<bool>()).prop_map(|(s, upper)| {
-            let f = rules::guest_nick_fallback(s);
-            if upper { f.to_uppercase() } else { f }
-        }),
-        1 => "[Gg][Uu][Ee][Ss][Tt]-[0-9a-fA-F]{32}",
         1 => ".{0,12}",
     ]
 }
 
-/// Only connects, nick changes and quits among `SESSIONS`, with an O1 origin and no generation
-/// fence, so multi-step guest/fallback collisions come up often.
+/// Only introductions, nick changes and quits among `SESSIONS`, with no generation fence, two user names, two IPs
+/// and nick TSs a few seconds apart, so every outcome of a collision (either side or both killed) comes up often.
 fn arb_nick_churn_event() -> impl Strategy<Value = Event> {
     let session = || prop::sample::select(SESSIONS.to_vec());
+    let ident = || prop::sample::select(vec!["a", "b"]);
+    let ip = || prop::sample::select(vec!["10.0.0.1", "10.0.0.2"]);
     prop_oneof![
-        4 => (session(), arb_nick()).prop_map(|(s, n)| connect(s, &n)),
-        4 => (session(), arb_nick()).prop_map(|(s, n)| nick_change(s, &n)),
+        4 => (session(), arb_nick(), ident(), ip(), 1u32..3, 10_000u64..14_000)
+            .prop_map(|(s, n, i, a, server, ms)| intro_at(server, s, &n, i, a, ms)),
+        4 => (session(), arb_nick(), 1u32..3, 10_000u64..14_000)
+            .prop_map(|(s, n, server, ms)| change_at(server, s, &n, ms)),
         1 => session().prop_map(quit),
     ]
 }
@@ -1278,8 +1329,7 @@ proptest! {
         prop_assert_eq!(once, twice);
     }
 
-    /// Guest and fallback nicks never overwrite another session's mapping, including when a
-    /// client claims another session's 32-hex fallback first.
+    /// Collisions never leave a nick held by two sessions or a mapping without its user.
     #[test]
     fn nick_index_consistent_under_nick_churn(
         events in prop::collection::vec(arb_nick_churn_event(), 0..48),

@@ -192,6 +192,7 @@ impl Node {
                 invisible,
                 hydra,
                 account_id,
+                account_flags,
             } => {
                 if state.users.contains_key(&session) {
                     return Err(ParityRefusal::SessionExists);
@@ -239,6 +240,7 @@ impl Node {
                         token_hash,
                         uplinks: self.hydra_uplinks(),
                         account_id,
+                        account_flags,
                     },
                     None => Payload::UserIntroduce {
                         session,
@@ -252,6 +254,7 @@ impl Node {
                         tls,
                         invisible,
                         account_id,
+                        account_flags,
                     },
                 }
             }

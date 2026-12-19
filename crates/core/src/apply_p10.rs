@@ -38,7 +38,7 @@ use crate::hlc::Stamp;
 use crate::ids::{Incarnation, OriginId, ServerId, SessionId};
 use crate::netconfig::NetConfig;
 use crate::oper::{OperGrant, Target};
-use crate::p10::strict::{self, BurstChannel, Collision, NickClaim, RiderTraits};
+use crate::p10::strict::{self, BurstChannel, NickClaim, RiderTraits};
 use crate::p10::{
     BurstMember, ForeignServer, ForeignUser, MAX_CLIENT_NUMERIC, MAX_SERVER_NUMERIC, P10Config,
     P10Op, P10Source, ServerNumeric, UserOpMode,
@@ -604,7 +604,7 @@ impl Cx<'_> {
     /// `NICK` introduction (ircu2 `ms_nick` 283-497, `set_nick_name`; P11.md §7.1). The server must be known, the
     /// session new, the ident and host usable on a client line ([`crate::p10::ident_ok`], [`crate::p10::host_ok`]);
     /// a client numeric in use is a ghost whose old user goes (P11.md §2.3); a held nick collides
-    /// ([`strict::nick_collision`], whoever holds it).
+    /// ([`apply_nick::claim_nick`], whoever holds it).
     fn nick(&self, state: &mut State, op: &P10Op) {
         let P10Op::Nick {
             session,
@@ -638,7 +638,7 @@ impl Cx<'_> {
             remove_user(state, ghost);
         }
         let claim = NickClaim { ts: *ts, ident, ip };
-        if !self.collide(state, None, claim, nick) {
+        if !apply_nick::claim_nick(state, *session, nick, claim, true) {
             return;
         }
         let account = account.clone().filter(|a| rules::valid_account(a));
@@ -682,55 +682,8 @@ impl Cx<'_> {
         );
     }
 
-    /// The collision of `claim` (an introduction, or `changer`'s nick change) for `nick`: the holder (another
-    /// session) or the incoming nick dies, or both ([`strict::nick_collision`]). True when the incoming nick may be
-    /// taken (no holder, or the holder died alone).
-    fn collide(
-        &self,
-        state: &mut State,
-        changer: Option<SessionId>,
-        claim: NickClaim,
-        nick: &str,
-    ) -> bool {
-        let Some(holder) = state
-            .nicks
-            .get(&rules::casefold_rfc1459(nick))
-            .copied()
-            .filter(|h| Some(*h) != changer)
-        else {
-            return true;
-        };
-        let Some(h) = state.users.get(&holder) else {
-            return true;
-        };
-        let held = NickClaim {
-            ts: strict::ts_of(h.nick_ts),
-            ident: &h.ident,
-            ip: &h.ip,
-        };
-        match strict::nick_collision(claim, held) {
-            Collision::NewDies => {
-                if let Some(c) = changer {
-                    remove_user(state, c);
-                }
-                false
-            }
-            Collision::OldDies => {
-                remove_user(state, holder);
-                true
-            }
-            Collision::BothDie => {
-                remove_user(state, holder);
-                if let Some(c) = changer {
-                    remove_user(state, c);
-                }
-                false
-            }
-        }
-    }
-
     /// `NICK` change of a P10 user (ircu2 `ms_nick` with a user source; P11.md §7.2): a case change applies; a held
-    /// nick collides ([`Cx::collide`]); the nick TS becomes the given one.
+    /// nick collides ([`apply_nick::claim_nick`]); the nick TS becomes the given one.
     fn nick_change(&self, state: &mut State, session: SessionId, nick: &str, ts: u64) {
         if !is_foreign(state, session) || !nick_ok(nick) {
             return;
@@ -744,7 +697,7 @@ impl Cx<'_> {
             ident: &ident,
             ip: &ip,
         };
-        if self.collide(state, Some(session), claim, nick) {
+        if apply_nick::claim_nick(state, session, nick, claim, true) {
             apply_nick::rename(state, session, nick, ts_stamp(self.origin, ts));
         }
     }

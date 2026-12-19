@@ -277,10 +277,23 @@ fn converge(w: &mut World, seed: u64, what: &str) -> State {
 
 // ---- IRCu oracle ----
 
+/// The address ircu2 compares in a nick collision (`m_nick.c` 416-417, `memcmp` of `cli_ip`): an IPv4 address and
+/// its IPv4-mapped IPv6 form are the same; no address (or text that is none) is the all-zero address.
+fn ircu_addr(ip: &str) -> std::net::Ipv6Addr {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) if !v4.is_unspecified() => v4.to_ipv6_mapped(),
+        Ok(std::net::IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) if v4.is_unspecified() => std::net::Ipv6Addr::UNSPECIFIED,
+            _ => v6,
+        },
+        _ => std::net::Ipv6Addr::UNSPECIFIED,
+    }
+}
+
 /// What IRCu makes of the side states `sides` when they burst into each other (ircu2 `m_nick.c` 446-497,
 /// `m_burst.c` 281-360), written independently of `core::merge` and checked against the merged state:
-/// - users: the union; same casefolded nick on two sides with different user@host: the older `nick_ts` survives;
-///   same user@host: the newer survives; equal `nick_ts`: both die;
+/// - users: the union; same casefolded nick on two sides with a different user name (case-insensitive) or IP: the
+///   older nick TS (in seconds) survives; the same user name and IP: the newer survives; equal TS: both die;
 /// - channels: the oldest `created` wins; members of newer instances are kicked as Net Riders if the winner is +i
 ///   or +k with another key, else kept without op (unless they were op in the winning instance at their fork);
 ///   ops of the winning instances stay; equal TS: the union of members.
@@ -304,9 +317,10 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
                     continue;
                 }
                 let same = casefold_rfc1459(&ua.ident) == casefold_rfc1459(&ub.ident)
-                    && casefold_rfc1459(&ua.host) == casefold_rfc1459(&ub.host);
+                    && ircu_addr(&ua.ip) == ircu_addr(&ub.ip);
                 use std::cmp::Ordering::*;
-                match (ua.nick_ts.cmp(&ub.nick_ts), same) {
+                let ts = |u: &ircu3_core::state::User| u.nick_ts.wall_ms / 1000;
+                match (ts(ua).cmp(&ts(ub)), same) {
                     (Equal, _) => {
                         killed.insert(*a);
                         killed.insert(*b);
@@ -1151,6 +1165,8 @@ fn irc_clients_see_a_split_and_its_heal_as_on_irc_u() {
             "JOIN #wipe\r\nMODE #wipe +l 10\r\nTOPIC #wipe :mine",
         );
         let frank4 = irc_client(&mut w, "n4", "frank");
+        // IRCu's nick TS is in seconds: in the same second both franks would be killed.
+        w.run_for_ms(1_000);
         let frank2 = irc_client(&mut w, "n2", "frank");
         say(&mut w, frank2, "JOIN #old");
         let seen_by_alice = lines(&mut w, alice);

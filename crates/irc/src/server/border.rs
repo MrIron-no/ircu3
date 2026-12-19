@@ -2318,7 +2318,8 @@ impl Server {
                     features,
                 );
                 p.numnicks.advance(&target, now_ms / 1000);
-                let gone = killed_p10_users(p, &lines);
+                let mut gone = killed_p10_users(p, &lines);
+                gone.extend(raised_topics(p, state, &lines));
                 if !gone.is_empty() {
                     recorded.push((link, gone));
                 }
@@ -2524,6 +2525,41 @@ fn killed_p10_users(p: &Proto, lines: &[Message]) -> Vec<P10Op> {
         .collect()
 }
 
+/// The mesh's topics a diff's `lines` restore on the peer with a later time than the mesh's, as `Topic` ops recording on
+/// the mesh what the peer now believes. The peer ignores a topic older than its own (`ircd/m_topic.c` 207-208), so a
+/// topic the mesh undid after the peer had it (a change voided when a late event, such as a nick collision placed
+/// before it, removed its setter) is restored with the peer's time; the mesh takes that time too, so both hold the
+/// same topic. The text and setter are the mesh's own: its clients see no change.
+fn raised_topics(p: &Proto, state: &ircu3_core::state::State, lines: &[Message]) -> Vec<P10Op> {
+    let Some(peer) = p.mirror.peer else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .filter_map(|m| match &m.body {
+            Body::Topic {
+                channel,
+                chan_ts,
+                topic_ts: Some(ts),
+                setter,
+                text,
+            } if m.source == Some(Source::Server(p.mirror.our)) => {
+                let chan = state.channels.get(&casefold_rfc1459(channel))?;
+                let topic = chan.topic.as_ref()?;
+                (topic.text == *text && topic.set_at.wall_ms / 1000 < *ts).then(|| P10Op::Topic {
+                    by: P10Source::Server(peer.core()),
+                    channel: channel.clone(),
+                    chan_ts: *chan_ts,
+                    topic_ts: Some(*ts),
+                    setter: setter.clone(),
+                    text: text.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The P10 diff's hints from the applied events (the client diff's, `crate::diff::Hints::from_events`), with each
 /// kill's source and path from `state`, where the killer still is.
 fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
@@ -2541,6 +2577,20 @@ fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
                 reason: reason.clone(),
             },
         );
+    }
+    // Users a nick collision in the mesh removed (a claim in the log, a merge): our server's `KILL` with IRCu's
+    // reason (`m_nick.c` 488-492, `<server> (<reason>)`). A collision with a P10 `NICK` the P10 server decided on its
+    // own side as well (the translator's mirror follows it), so it gets nothing.
+    for kill in state.nick_kills.iter().filter(|k| !k.at_p10) {
+        if !state.users.contains_key(&kill.session) {
+            out.kills
+                .entry(kill.session)
+                .or_insert_with(|| P10KillHint {
+                    by: None,
+                    path: None,
+                    reason: kill.reason.text().to_string(),
+                });
+        }
     }
     // An operator's kill, or a pseudo-user's (a service act shown as its `UserKill`): from the user, as ircu2 relays
     // a remote `mo_kill` (`m_kill.c` 134, 289): `<the user's server>!<its displayed host>!<its nick>`.

@@ -228,7 +228,7 @@ impl TwoWay {
         ];
         let pa = partition(O1, 3, 100, &[1, 2], &[(O3, 1), (O4, 1)]);
         let pb = partition(O3, 2, 101, &[3, 4], &[(O1, 2), (O2, 1)]);
-        // Both sides claim "carol"; A's is older and survives, B's is killed at the Merge.
+        // Both sides claim "carol" in the same second (IRCu's nick TS): the Merge kills both (`m_nick.c` 476-495).
         let a = vec![connect(O1, 4, 110, 11, "carol", "a2"), probe(O2, 2, 111)];
         let b = vec![
             connect(O3, 3, 120, 33, "carol", "b2"),
@@ -282,7 +282,7 @@ fn two_way_merge_comes_from_the_side_states() {
     let all = t.all();
     let reference = t.reference();
     assert!(
-        reference.nicks.contains_key("carol") && reference.nicks.contains_key("erin"),
+        !reference.nicks.contains_key("carol") && reference.nicks.contains_key("erin"),
         "{:?}",
         reference.nicks
     );
@@ -370,13 +370,14 @@ fn three_way_merge() {
         .chain(&post)
         .collect();
     let reference = after_merge(merged(&blobs, &m), &post.iter().collect::<Vec<_>>());
+    // The three claims of "dave" are in the same second: the Merge kills all of them.
     assert_eq!(
         reference
             .users
             .values()
             .filter(|u| u.nick == "dave")
             .count(),
-        1
+        0
     );
     let o = oracle(&all);
     for own in 1..=3 {

@@ -1383,6 +1383,7 @@ impl World {
                 AuthResult::Success {
                     account: authcid.clone(),
                     account_id: 0,
+                    account_flags: 0,
                     oper: None,
                 }
             }

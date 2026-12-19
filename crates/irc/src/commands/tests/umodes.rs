@@ -54,6 +54,7 @@ fn sasl_login(h: &mut H, conn: ConnId, account: &str) {
             result: AuthResult::Success {
                 account: account.to_string(),
                 account_id: 0,
+                account_flags: 0,
                 oper: None,
             },
         },
@@ -450,6 +451,7 @@ fn a_login_racing_an_account_is_907_and_renames_nothing() {
             result: AuthResult::Success {
                 account: "Other".into(),
                 account_id: 0,
+                account_flags: 0,
                 oper: None,
             },
         },

@@ -186,6 +186,7 @@ fn introduce(w: &mut World) -> RequestId {
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: X,
             nick: "X".into(),
             ident: "cservice".into(),

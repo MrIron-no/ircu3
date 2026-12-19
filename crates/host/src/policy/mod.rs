@@ -422,9 +422,15 @@ impl AuthBackend for PolicyAuth {
                 }
             };
             match wire::verdict(&answer, external) {
-                Ok(Verdict::Allow { account, id, oper }) => AuthResult::Success {
+                Ok(Verdict::Allow {
+                    account,
+                    id,
+                    flags,
+                    oper,
+                }) => AuthResult::Success {
                     account,
                     account_id: id,
+                    account_flags: flags,
                     oper,
                 },
                 Ok(Verdict::Deny { reason }) => {

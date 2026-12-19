@@ -21,9 +21,9 @@
 //!   `project` → `diff` → `render` → `to_wire`, narrowed to what the events name when they name everything they
 //!   change (`view::scope`: only the clients that see it, only those channels and users). Only while the node is Ready; deferred while the node is settling, at
 //!   most `settle_defer_ms`. A client whose own session is missing from the state keeps its last view (frozen) and is
-//!   closed after `ghost_close_ms` with "Session lost in net merge"; one a `Merge` killed (nick collision) is
-//!   closed at once with `436` and IRCu's `ERROR :Closing Link: <nick> by <servername> (Killed (…))`. A Merge's
-//!   kills and Net Riders are diff hints (`merge::merge_sides` recomputed from the side states the node holds), and
+//!   closed after `ghost_close_ms` with "Session lost in net merge"; one a nick collision killed (a claim in the log,
+//!   a P10 `NICK`, a `Merge`; `State::nick_kills`) is closed at once with `436` and IRCu's `ERROR :Closing Link:
+//!   <nick> by <servername> (Killed (…))`. A Merge's kills and Net Riders are diff hints (`merge::merge_sides` recomputed from the side states the node holds), and
 //!   the flush carrying it is marked [`ServerOutput::ClientSend`] `burst` (split-semantics.md).
 //! - **Deliveries** (`Output::Deliver`) are queued and rendered after the views: a channel message to every client
 //!   whose shown view has the channel, except the sender (no echo-message); a private message to the target's client.
@@ -858,6 +858,10 @@ pub struct Server {
     /// a hot reload) too.
     #[serde(default)]
     views_visible: Option<BTreeSet<ServerId>>,
+    /// `State::nick_kills.recorded()` at the last view flush: a nick collision since kills users no event names, so
+    /// a change projects every whole view. Not handed over: the first flush after a hot reload projects every view.
+    #[serde(skip)]
+    views_nick_kills: u64,
     /// A lasting visibility gap under watch (`server/visibility.rs`).
     #[serde(default)]
     visibility: visibility::VisibilityWatch,
@@ -1007,6 +1011,7 @@ impl Server {
             hints_overflow: false,
             views_full: false,
             views_visible: None,
+            views_nick_kills: 0,
             visibility: Default::default(),
             client_ops: 0,
             pending_merges: Vec::new(),

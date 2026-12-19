@@ -743,9 +743,11 @@ impl Server {
             Some(SaslVerdict::Success {
                 account,
                 account_id,
+                account_flags,
             }) if self.service_may(to, Scope::SaslAnswer) => AuthResult::Success {
                 account,
                 account_id,
+                account_flags,
                 oper: None,
             },
             _ => AuthResult::Failure,

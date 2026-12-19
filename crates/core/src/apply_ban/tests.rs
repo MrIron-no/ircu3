@@ -105,6 +105,7 @@ proptest! {
                     let sid = SessionId(u128::from(s) + 1);
                     let payload = Payload::UserIntroduce {
                         account_id: 0,
+                        account_flags: 0,
                         session: sid,
                         nick: format!("n{s}"),
                         ident: "~u".into(),

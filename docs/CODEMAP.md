@@ -239,7 +239,7 @@ convergence, merge and per-family property tests in `crates/core/tests/`.
 
 | File | Events |
 | --- | --- |
-| `apply_nick.rs` | `UserConnect`, `UserRegister`, `NickChange`, `UserQuit`: users, the nick index and the collision rule (guest nick, 32-hex fallback) |
+| `apply_nick.rs` | `UserConnect`, `UserRegister`, `NickChange`, `UserQuit`: users, the nick index and IRCu's nick-collision rule (`claim_nick`, also for P10 `NICK`s), the kills recorded in `State::nick_kills` |
 | `apply_split.rs` | `Partition`, `Merge`, `ServerRestarted` |
 | `apply_netconfig.rs` | `NetworkConfig`, the `Exclude` fence |
 | `apply_channel.rs` | channel events, `UserAway`, `UserMode` |

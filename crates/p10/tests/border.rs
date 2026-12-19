@@ -149,6 +149,7 @@ impl Border {
             sid,
             Payload::UserIntroduce {
                 account_id: 0,
+                account_flags: 0,
                 session: sid,
                 nick: nick.into(),
                 ident: ident.into(),

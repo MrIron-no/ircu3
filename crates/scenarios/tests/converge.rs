@@ -87,42 +87,28 @@ scenario!(
         let report = ctx.wait_converged().await?;
         assert_identical_states(&report)?;
         let state = &report.states[0].1.state;
-        ensure!(
-            state.users.len() == requested.len(),
-            "expected {} users, got {}",
-            requested.len(),
-            state.users.len()
-        );
-        for nick in wanted {
-            let folded = casefold_rfc1459(nick);
-            let holder = state.nicks.get(&folded).copied();
-            let Some(holder) = holder else {
-                anyhow::bail!("nobody holds {nick}");
-            };
-            ensure!(
-                requested.get(&holder) == Some(&folded),
-                "{nick} is held by {holder}, which did not ask for it"
-            );
-            for (session, asked) in requested.iter().filter(|(_, a)| **a == folded) {
-                let user = &state.users[session];
-                if *session == holder {
-                    ensure!(
-                        casefold_rfc1459(&user.nick) == folded,
-                        "holder nick mismatch"
-                    );
-                } else {
-                    ensure!(
-                        user.nick.starts_with("Guest-"),
-                        "{session} asked for {asked} and lost, but has nick {}",
-                        user.nick
-                    );
-                }
+        // IRCu's nick collision rule (`m_nick.c` 408-497) kills the losers: a requester still there holds the nick
+        // it asked for, and at most one is left per nick.
+        for (session, asked) in &requested {
+            if let Some(user) = state.users.get(session) {
                 ensure!(
-                    state.nicks.get(&casefold_rfc1459(&user.nick)) == Some(session),
-                    "nick index does not map {} to {session}",
+                    casefold_rfc1459(&user.nick) == *asked,
+                    "{session} asked for {asked} but has nick {}",
                     user.nick
                 );
+                ensure!(
+                    state.nicks.get(asked) == Some(session),
+                    "nick index does not map {asked} to {session}"
+                );
             }
+        }
+        for nick in wanted {
+            let folded = casefold_rfc1459(nick);
+            let left = requested
+                .iter()
+                .filter(|(s, a)| **a == folded && state.users.contains_key(s))
+                .count();
+            ensure!(left <= 1, "{left} users hold {nick}");
         }
         ensure!(
             state.nicks.len() == state.users.len(),

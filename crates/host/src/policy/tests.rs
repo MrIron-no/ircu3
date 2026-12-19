@@ -377,6 +377,7 @@ async fn allow_logs_in_with_the_account_id_and_the_request_is_as_specified() {
         AuthResult::Success {
             account: "alice".into(),
             account_id: 7,
+            account_flags: 0,
             oper: None
         }
     );
@@ -415,6 +416,7 @@ async fn a_grant_rides_on_plain_but_not_on_external() {
         AuthResult::Success {
             account: "root".into(),
             account_id: 0,
+            account_flags: 0,
             oper: Some(ServiceOper {
                 class: "admin".into(),
                 scope: None
@@ -430,6 +432,7 @@ async fn a_grant_rides_on_plain_but_not_on_external() {
         AuthResult::Success {
             account: "root".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None
         }
     );

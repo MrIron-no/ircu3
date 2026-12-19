@@ -643,15 +643,16 @@ impl ClientConn {
         self.reg.sasl.take_oper()
     }
 
-    /// The account id the backend gave with the SASL login (0: none), taken once: the server replicates it with the
-    /// account.
-    pub fn take_account_id(&mut self) -> u64 {
-        self.reg.sasl.take_account_id()
+    /// The account id and flags the backend gave with the SASL login (zero: none), taken once: the server replicates
+    /// them with the account.
+    pub fn take_account_meta(&mut self) -> ircu3_core::state::AccountMeta {
+        self.reg.sasl.take_account_meta()
     }
 
-    /// The account id the backend gave with the SASL login (0: none), not taken: the introduction carries it.
-    pub fn account_id(&self) -> u64 {
-        self.reg.sasl.account_id()
+    /// The account id and flags the backend gave with the SASL login (zero: none), not taken: the introduction
+    /// carries them.
+    pub fn account_meta(&self) -> ircu3_core::state::AccountMeta {
+        self.reg.sasl.account_meta()
     }
 
     /// The outstanding [`ConnEvent::ReadyToRegister`] (or [`ConnEvent::ReadyToAttach`]), if any: re-emit it after a
@@ -1008,20 +1009,23 @@ impl ClientConn {
             XrReply::Challenge(data) => self.reg.sasl.relay_challenge(attempt, &data),
             XrReply::No(reason) => self.reg.sasl.relay_failed(attempt, &reason),
             XrReply::Ok(info) => {
-                let account = info.map(|i| (i.name, i.id)).or_else(|| {
+                let account = info.map(|i| (i.name, i.id, i.flags)).or_else(|| {
                     // The registered client's own account, set by the services' `AC`.
                     self.state
                         .eq(&ConnState::Registered)
-                        .then(|| self.account().map(|a| (a.to_string(), 0)))
+                        .then(|| self.account().map(|a| (a.to_string(), 0, 0)))
                         .flatten()
                 });
                 match account {
-                    Some((account, account_id)) if self.reg.sasl.relay_succeeded(attempt) => {
+                    Some((account, account_id, account_flags))
+                        if self.reg.sasl.relay_succeeded(attempt) =>
+                    {
                         return self.on_auth_result(
                             attempt,
                             AuthResult::Success {
                                 account,
                                 account_id,
+                                account_flags,
                                 oper: None,
                             },
                             now,
@@ -1805,24 +1809,12 @@ pub fn parse_nick(arg: &str, max_len: usize) -> Option<String> {
 }
 
 /// A nick some server could accept from a local client at the largest nick length ([`parse_nick`] at
-/// `MAX_NICKLEN` keeps all of it, so a nick taken before the network lowered its nick length still counts), or one of
-/// core's guest nicks (`Guest-` + 12 or 32 hex digits, longer than `MAX_NICKLEN`). Peer-supplied nicks are stored
-/// verbatim by core, so a nick like `@eve` or `+eve` (which a client would read as channel status in NAMES) can reach
-/// the merged state; users whose nick fails this are hidden from clients like split-hidden users (see
-/// `crate::view::project`).
+/// `MAX_NICKLEN` keeps all of it, so a nick taken before the network lowered its nick length still counts).
+/// Peer-supplied nicks are stored verbatim by core, so a nick like `@eve` or `+eve` (which a client would read as
+/// channel status in NAMES) can reach the merged state; users whose nick fails this are hidden from clients like
+/// split-hidden users (see `crate::view::project`).
 pub fn is_valid_nick(nick: &str) -> bool {
-    parse_nick(nick, usize::from(MAX_NICKLEN)).as_deref() == Some(nick) || is_guest_nick(nick)
-}
-
-/// `Guest-` (any case) + exactly 12 or 32 lowercase hex digits: the shapes of `rules::guest_nick` and
-/// `rules::guest_nick_fallback`.
-fn is_guest_nick(nick: &str) -> bool {
-    nick.get(..6)
-        .is_some_and(|p| p.eq_ignore_ascii_case("guest-"))
-        && matches!(nick[6..].len(), 12 | 32)
-        && nick[6..]
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    parse_nick(nick, usize::from(MAX_NICKLEN)).as_deref() == Some(nick)
 }
 
 /// `~` + the user name (up to any `@`; `NoUser` if empty) with characters other than ASCII letters, digits, `-`, `.`

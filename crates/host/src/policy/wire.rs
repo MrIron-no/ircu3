@@ -2,7 +2,7 @@
 //!
 //! Request: `{v:1, request_id, server, conn:{ip, tls?:{cert_sha256?}}, user:{nick}, sasl:{mechanism, step:0,
 //! data}}`, `data` being the client's whole SASL response in base64 (as the client sent it, chunks joined). Answer:
-//! `{v:1, decision:"allow"|"deny", reason?, set?:{account:{name, id?}, oper?:{class, scope?}}}`. Unknown top-level
+//! `{v:1, decision:"allow"|"deny", reason?, set?:{account:{name, id?, flags?}, oper?:{class, scope?}}}`. Unknown top-level
 //! fields are ignored; an unknown key in `set` (or in `account`/`oper`), another version, another decision (no
 //! `challenge` yet), an allow without an account or with an account name ircu3 refuses ([`valid_account`]: at most
 //! ACCOUNTLEN 12, ircu2's iauth `E Invalid :Account parameter too long`) invalidate the answer: the login fails.
@@ -156,6 +156,9 @@ struct AccountSet {
     /// ircu2 `acc_id`; 0 or absent for none.
     #[serde(default)]
     id: u64,
+    /// ircu2 `acc_flags`, which the introduction and `AC` carry after the id; 0 or absent for none.
+    #[serde(default)]
+    flags: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,10 +180,12 @@ enum ScopeSet {
 /// A valid answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Log in to `account` (with its id, 0 for none), with an operator grant (operator classes; never for `EXTERNAL`).
+    /// Log in to `account` (with its id and flags, 0 for none), with an operator grant (operator classes; never for
+    /// `EXTERNAL`).
     Allow {
         account: String,
         id: u64,
+        flags: u64,
         oper: Option<ServiceOper>,
     },
     /// Refused, with the service's reason for the log.
@@ -241,6 +246,7 @@ pub fn verdict(body: &[u8], external: bool) -> Result<Verdict, String> {
     Ok(Verdict::Allow {
         account: account.name,
         id: account.id,
+        flags: account.flags,
         oper,
     })
 }
@@ -404,6 +410,7 @@ mod tests {
             Ok(Verdict::Allow {
                 account: "alice".into(),
                 id: 42,
+                flags: 0,
                 oper: Some(ServiceOper {
                     class: "admin".into(),
                     scope: Some(vec!["hub1".into()])
@@ -419,10 +426,24 @@ mod tests {
             Ok(Verdict::Allow {
                 account: "bob".into(),
                 id: 0,
+                flags: 0,
                 oper: Some(ServiceOper {
                     class: "oper".into(),
                     scope: None
                 }),
+            })
+        );
+        // The account's flags (ircu2 `acc_flags`) go with the id.
+        assert_eq!(
+            verdict(
+                allow(r#"{"account":{"name":"dave","id":9,"flags":5}}"#).as_bytes(),
+                false
+            ),
+            Ok(Verdict::Allow {
+                account: "dave".into(),
+                id: 9,
+                flags: 5,
+                oper: None,
             })
         );
         // cservice-api's `oper_grants` write the class's own scope as "global".
@@ -455,6 +476,7 @@ mod tests {
             Ok(Verdict::Allow {
                 account: "carol".into(),
                 id: 0,
+                flags: 0,
                 oper: None,
             })
         );
@@ -493,7 +515,7 @@ mod tests {
                 "unknown set key",
             ),
             (
-                allow(r#"{"account":{"name":"a","flags":1}}"#),
+                allow(r#"{"account":{"name":"a","level":1}}"#),
                 "unknown account key",
             ),
             (
@@ -505,6 +527,10 @@ mod tests {
             (allow(r#"{"account":{"name":"a b"}}"#), "space"),
             (allow(r#"{"account":{"name":"a","id":-1}}"#), "negative id"),
             (allow(r#"{"account":{"name":"a","id":"1"}}"#), "string id"),
+            (
+                allow(r#"{"account":{"name":"a","flags":-1}}"#),
+                "negative flags",
+            ),
             (
                 allow(r#"{"account":{"name":"a"},"oper":{"class":"x","scope":"hub1"}}"#),
                 "bad scope",

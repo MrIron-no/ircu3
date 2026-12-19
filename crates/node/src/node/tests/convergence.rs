@@ -8,7 +8,8 @@ use super::*;
 fn nick_collision_resolves_identically_on_two_nodes() {
     let mut m = Mesh::new(2, &[(0, 1)]);
     m.run();
-    // Both claim "alice" before hearing of each other; the earlier stamp wins everywhere.
+    // Both claim "alice" before hearing of each other, in the same second and as different users: the nick
+    // collision kills both everywhere (`m_nick.c` 446-497).
     m.inject_op(0, 1, connect(1, "alice"), 10);
     m.inject_op(1, 1, connect(2, "ALICE"), 10);
     assert_ne!(
@@ -19,10 +20,8 @@ fn nick_collision_resolves_identically_on_two_nodes() {
     m.run();
     m.assert_converged();
     let state = m.nodes[0].snapshot().state;
-    // Same wall/counter: hub1's lower server id breaks the tie, so session 1 keeps "alice".
-    assert_eq!(state.nicks.get("alice"), Some(&sid(1)));
-    assert_ne!(state.users[&sid(2)].nick.to_lowercase(), "alice");
-    assert_eq!(state.users.len(), 2);
+    assert_eq!(state.nicks.get("alice"), None);
+    assert!(state.users.is_empty());
     // hub2 applied its own claim first and had to rewind.
     assert!(m.nodes[1].snapshot().counters.rewinds > 0);
 }
@@ -48,9 +47,11 @@ fn late_event_rewinds_and_all_nodes_converge() {
     m.run_deferring(0);
     m.assert_converged();
     let snap = m.nodes[2].snapshot();
-    assert_eq!(snap.state.nicks.get("alice"), Some(&sid(1)));
+    // hub1's and hub2's claims collide in the same second (both killed); hub3's comes after, finds the nick free and
+    // then changes it.
+    assert_eq!(snap.state.nicks.get("alice"), None);
     assert_eq!(snap.state.nicks.get("carol"), Some(&sid(3)));
-    assert_eq!(snap.state.users.len(), 3);
+    assert_eq!(snap.state.users.len(), 1);
     assert!(snap.state.probes.contains(&(origin(1), 1)));
     for i in [1, 2] {
         let c = m.nodes[i].snapshot().counters;

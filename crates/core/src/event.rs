@@ -209,10 +209,15 @@ pub enum Payload {
         tls: bool,
         invisible: bool,
         /// The account's id (ircu2 `acc_id`) of a login before registration, which ircu2's introduction carries with
-        /// the account (`umode_str`, `s_user.c` 1352-1377); 0: none, and ignored without `account`. Last field;
-        /// JSON may omit it (0).
+        /// the account (`umode_str`, `s_user.c` 1352-1377); 0: none, and ignored without `account`. JSON may omit it
+        /// (0).
         #[serde(default)]
         account_id: u64,
+        /// The account's flags (ircu2 `acc_flags`, `include/struct.h` 92) of that login, which the introduction
+        /// carries after the id (`account:id:flags`, `s_user.c` 1360-1366); 0: none, and ignored without `account`.
+        /// Last field; JSON may omit it (0).
+        #[serde(default)]
+        account_flags: u64,
     },
     /// 27: ircu2's `AC <user> <account> [<id> [<flags>]]` (`m_account.c` 124-186, accounts as in
     /// ircu network-wide): a user without an account logs in to `account` (SASL or services after registration); for
@@ -371,9 +376,12 @@ pub enum Payload {
         #[serde(with = "crate::netconfig::key_hex")]
         token_hash: [u8; 32],
         uplinks: BTreeSet<ServerId>,
-        /// As `UserIntroduce`'s. Last field; JSON may omit it (0).
+        /// As `UserIntroduce`'s. JSON may omit it (0).
         #[serde(default)]
         account_id: u64,
+        /// As `UserIntroduce`'s. Last field; JSON may omit it (0).
+        #[serde(default)]
+        account_flags: u64,
     },
     /// 45 (p10-border.md "Handoff fence"): by the configured P10 gateway once the handoff fence on `gateway`, a
     /// previous gateway, is passed for good (every hub holds the move; p10-border.md "The link gate"): the entry
@@ -905,6 +913,7 @@ mod tests {
             },
             Payload::UserIntroduce {
                 account_id: 0,
+                account_flags: 7,
                 session: sid(),
                 nick: "alice".into(),
                 ident: "a".into(),
@@ -1065,12 +1074,13 @@ mod tests {
     }
 
     /// The `HydraIntroduce` payload (44): its variant index, its postcard bytes (the `UserIntroduce` fields up to
-    /// `invisible`, then the token hash, the uplinks and the account id) and its JSON shape (the token hash as hex, as
+    /// `invisible`, then the token hash, the uplinks, the account id and flags) and its JSON shape (the token hash as hex, as
     /// in `HydraEnable`).
     #[test]
     fn hydra_introduce_payload_index_bytes_and_json() {
         let p = Payload::HydraIntroduce {
             account_id: 0,
+            account_flags: 0,
             session: sid(),
             nick: "alice".into(),
             ident: "a".into(),
@@ -1087,7 +1097,7 @@ mod tests {
         assert_eq!(
             hex(&encode(&p)),
             format!(
-                "2c90e4d0b287d3aeeefedfb7de9af1d9a2a30205616c69636501610b6578616d706c652e6f7267093139322e302e322e3105416c696365010461636374000000000000000000000100{}02010300",
+                "2c90e4d0b287d3aeeefedfb7de9af1d9a2a30205616c69636501610b6578616d706c652e6f7267093139322e302e322e3105416c696365010461636374000000000000000000000100{}0201030000",
                 "11".repeat(32)
             )
         );
@@ -1396,7 +1406,7 @@ mod tests {
         "1790e4d0b287d3aeeefedfb7de9af1d9a2a3020209040471756974",
         "1890e4d0b287d3aeeefedfb7de9af1d9a2a30202090401",
         "1990e4d0b287d3aeeefedfb7de9af1d9a2a3022222222222222222222222222222222222222222222222222222222222222222",
-        "1a90e4d0b287d3aeeefedfb7de9af1d9a2a30205616c69636501610b6578616d706c652e6f7267093139322e302e322e3105416c69636501046163637401000000000100000001010100",
+        "1a90e4d0b287d3aeeefedfb7de9af1d9a2a30205616c69636501610b6578616d706c652e6f7267093139322e302e322e3105416c6963650104616363740100000000010000000101010007",
         "1b90e4d0b287d3aeeefedfb7de9af1d9a2a30204616363742a0107",
         "1c90e4d0b287d3aeeefedfb7de9af1d9a2a30207036f7574",
         "1d90e4d0b287d3aeeefedfb7de9af1d9a2a30205236368616e070004010101016b02010503070104070005072a212a406261640106082a212a40676f6f6400",
@@ -2111,6 +2121,7 @@ mod tests {
                     )| {
                         Payload::UserIntroduce {
                             account_id: 0,
+                            account_flags: 0,
                             session,
                             nick,
                             ident,

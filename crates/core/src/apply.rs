@@ -23,7 +23,7 @@ use crate::apply_user;
 use crate::event::{Event, Payload};
 use crate::ids::{ServerId, SessionId};
 use crate::merge::SideState;
-use crate::state::{State, User};
+use crate::state::{AccountMeta, State, User};
 
 /// Users and nicks live in `apply_nick`; the other apply modules reach them here.
 pub(crate) use crate::apply_nick::{kill_user, remove_user, user_connect};
@@ -112,7 +112,9 @@ pub fn apply_with(
             nick,
             ident,
             host,
-        } => user_connect(state, event, *session, nick, ident, host, "", None, false),
+        } => user_connect(
+            state, event, *session, nick, ident, host, "", "", None, false,
+        ),
         Payload::NickChange { session, nick } => {
             apply_nick::nick_change(state, event, *session, nick)
         }
@@ -153,6 +155,7 @@ pub fn apply_with(
             nick,
             ident,
             host,
+            "",
             realname,
             account.as_deref(),
             *invisible,
@@ -218,6 +221,7 @@ pub fn apply_with(
             tls,
             invisible,
             account_id,
+            account_flags,
         } => apply_user::introduce(
             state,
             event,
@@ -227,7 +231,15 @@ pub fn apply_with(
             host,
             ip,
             realname,
-            account.as_deref().map(|a| (a, *account_id)),
+            account.as_deref().map(|a| {
+                (
+                    a,
+                    AccountMeta {
+                        id: *account_id,
+                        flags: *account_flags,
+                    },
+                )
+            }),
             *umodes,
             *tls,
             *invisible,
@@ -317,6 +329,7 @@ pub fn apply_with(
             token_hash,
             uplinks,
             account_id,
+            account_flags,
         } => {
             // Only a user this event introduces becomes a Hydra session; an existing one is left alone.
             if state.users.contains_key(session) {
@@ -331,7 +344,15 @@ pub fn apply_with(
                 host,
                 ip,
                 realname,
-                account.as_deref().map(|a| (a, *account_id)),
+                account.as_deref().map(|a| {
+                    (
+                        a,
+                        AccountMeta {
+                            id: *account_id,
+                            flags: *account_flags,
+                        },
+                    )
+                }),
                 *umodes,
                 *tls,
                 *invisible,

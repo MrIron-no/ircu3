@@ -9,7 +9,6 @@ use ircu3_core::event::{Event, Payload};
 use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{Generation, Incarnation, OriginId, ServerId, SessionId};
 use ircu3_core::log::{InsertOutcome, Log};
-use ircu3_core::rules;
 use ircu3_core::state::State;
 use proptest::prelude::*;
 
@@ -34,7 +33,7 @@ fn sid(n: u8) -> SessionId {
     SessionId(0xfeed_0000_0000_0000_0000_0000_0000_0000 | u128::from(n) << 64 | u128::from(n))
 }
 
-/// Small nick pool with RFC 1459 case collisions and a guest-nick collision.
+/// Small nick pool with RFC 1459 case collisions.
 fn nick(n: u8) -> String {
     match n % 6 {
         0 => "alice".into(),
@@ -42,7 +41,7 @@ fn nick(n: u8) -> String {
         2 => "[bob]".into(),
         3 => "{bob}".into(),
         4 => "carol".into(),
-        _ => rules::guest_nick(sid(0)),
+        _ => "Dave".into(),
     }
 }
 

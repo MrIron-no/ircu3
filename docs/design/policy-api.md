@@ -47,7 +47,7 @@ The policy service is the only SASL backend: a `node.toml` with `[[account]]` fa
   (or in test-control builds).
 - **Wire**: request `{v:1, request_id, server, conn:{ip, tls?:{cert_sha256?}}, user:{nick}, sasl:{mechanism, step:0,
   data}}` (`data`: the whole client response in base64, `""` when empty); answer `200 {v:1, decision:"allow",
-  set:{account:{name, id}, oper?:{class, scope?}}}` or `200 {v:1, decision:"deny", reason}` (reason to the log
+  set:{account:{name, id?, flags?}, oper?:{class, scope?}}}` or `200 {v:1, decision:"deny", reason}` (reason to the log
   only); `400 {v:1, error}` for a malformed request. `scope` is `"network"`/`"global"` (the class's own) or a list of
   member names. TOTP is the service's business: GNUWorld's rule, the PLAIN password's last space-separated token is
   the code; EXTERNAL's response is `<username> [<code>]` (ircu3 now passes a non-empty EXTERNAL authorization
@@ -58,9 +58,13 @@ The policy service is the only SASL backend: a `node.toml` with `[[account]]` fa
   with the request id and the reason (never the password; `Debug` redacts PLAIN data, the token and TOTP codes). No
   caching. The admission bounds (`auth::Admission`): `max_inflight` at once, 64 waiting,
   4 of those per address (IPv6 `/64`), beyond that `904` at once.
-- **Effects**: the account as with any SASL login; `set.account.id` rides in `AuthResult::Success { account_id }` and
-  the owner replicates it with the follow-up `UserAccount` of the same name (a first non-zero id; no new payload),
-  right after the introduction or in the login's own `UserAccount` after registration. `set.oper` becomes
+- **Effects**: the account as with any SASL login; `set.account.id` and `set.account.flags` (ircu2's `acc_id` and
+  `acc_flags`, 0 or absent for none) ride in `AuthResult::Success { account_id, account_flags }`: a login before
+  registration's introduction carries both with the account (as ircu2's `N` line carries `account:id:flags`), a
+  login after registration's `UserAccount` too (`AC <user> <account> <id> <flags>`). Clients never see the flags;
+  the replicated user holds them (`/state`), and the P10 border passes them on. cservice-api sends no `flags` yet
+  (its `SASLAccount` has `name` and `id`): to pass them it needs an optional `flags` field (an unsigned integer) in
+  `set.account`. `set.oper` becomes
   `OperGrant::Service { class, scope }` exactly as services' grants (never for EXTERNAL). The `sasl` capability is
   offered only with a backend, listing its mechanisms.
 - **Hot reload**: a request in flight is recorded (`PendingAuth`) and reissued by the successor with the **same

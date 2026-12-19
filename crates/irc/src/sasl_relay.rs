@@ -110,13 +110,27 @@ pub fn timeout_secs(raw: Option<&str>) -> u64 {
     }
 }
 
-/// The account in an `OK` reply: `<name>[:<id>[:<flags>]]` (ircu2's `auth_set_account`; the flags and any text
-/// after a space, such as GNUWorld's ` +x`, are not used).
+/// The account in an `OK` reply: `<name>[:<id>[:<flags>]]` (ircu2's `auth_set_account`, `s_auth.c` 399-420; any
+/// text after a space, such as GNUWorld's ` +x`, is not used).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountInfo {
     pub name: String,
     /// 0 when absent or not a number.
     pub id: u64,
+    /// The account flags (ircu2 `acc_flags`); 0 when absent or not a number.
+    pub flags: u64,
+}
+
+impl AccountInfo {
+    /// The `OK` reply naming this account as ircu2 writes an account with its id and flags (`umode_str`, `s_user.c`
+    /// 1352-1377): the id when non-zero, the flags only after an id.
+    pub fn ok_reply(&self) -> String {
+        match (self.id, self.flags) {
+            (0, _) => format!("OK {}", self.name),
+            (id, 0) => format!("OK {}:{id}", self.name),
+            (id, flags) => format!("OK {}:{id}:{flags}", self.name),
+        }
+    }
 }
 
 /// A services reply to a relayed step.
@@ -160,9 +174,11 @@ fn account_info(info: &str) -> Option<AccountInfo> {
     let mut fields = head.split(':');
     let name = fields.next().filter(|n| !n.is_empty())?;
     let id = fields.next().and_then(|i| i.parse().ok()).unwrap_or(0);
+    let flags = fields.next().and_then(|f| f.parse().ok()).unwrap_or(0);
     Some(AccountInfo {
         name: name.to_string(),
         id,
+        flags,
     })
 }
 
@@ -238,14 +254,25 @@ mod tests {
             parse_xr("OK alice:42:3 +x"),
             Some(XrReply::Ok(Some(AccountInfo {
                 name: "alice".into(),
-                id: 42
+                id: 42,
+                flags: 3,
             })))
         );
         assert_eq!(
             parse_xr("OK bob"),
             Some(XrReply::Ok(Some(AccountInfo {
                 name: "bob".into(),
-                id: 0
+                id: 0,
+                flags: 0,
+            })))
+        );
+        // ircu2 reads the flags as `strtoul` does: not a number is 0.
+        assert_eq!(
+            parse_xr("OK carol:7:x"),
+            Some(XrReply::Ok(Some(AccountInfo {
+                name: "carol".into(),
+                id: 7,
+                flags: 0,
             })))
         );
         assert_eq!(parse_xr("OK "), Some(XrReply::Ok(None)));

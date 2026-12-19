@@ -387,13 +387,17 @@ remain are the ones IRCu already has rules for, and ircu3 uses IRCu's rules.
   recreated. Where both sides changed the same thing, IRCu's rule decides (flags OR together, the smaller key and
   limit win, bans union). This is a deliberate improvement over IRCu; the P10 border translates to strict IRCu
   outcomes where it meets a real ircu2 server.
-- **Nick collisions after a split.** Each user has a nick TS. When the same nick is held on two sides, `m_nick.c`'s
-  rule applies: if the two users have the same `user@host`, the older nick loses; if they differ, the newer one loses;
-  if the timestamps are equal both lose. The loser is killed, as in IRCu, with the reason IRCu gives: `overruled by
-  older nick` when the `user@host` differ, `nick collision from same user@host` when they match.
-- **Nick races inside the log.** If two servers accept the same nick before either has heard of the other's event,
-  the log orders them, the first holds the nick, and the second user is given a guest nick (`Guest-` and 12 hex
-  digits).
+- **Nick collisions.** Each user has a nick TS, compared in seconds as IRCu's. When two users claim the same nick,
+  `m_nick.c`'s rule between servers applies: if they have the same user name (case-insensitive) and IP address, the
+  older nick loses (the user reconnected elsewhere); if either differs, the newer one loses; if the timestamps are
+  equal both lose. The loser is killed, as in IRCu, with the reason IRCu gives: `overruled by older nick` when they
+  differ, `nick collision from same user@host` when they match. Its own client gets `436` and `ERROR :Closing Link`,
+  everyone else its `QUIT :Killed (<server> (<reason>))`, and a P10 server behind the gateway a `KILL` with that
+  reason. The same rule decides wherever two claims meet: at a merge after a split, between a mesh user and a user
+  of the P10 tree, and inside the log, when two servers accept the same nick (a registration or a nick change)
+  before either has heard of the other's event: the log orders the two events and the later one collides with the
+  earlier, as an ircu2 server's `NICK` from another server collides with the nick it holds. A Hydra session is one
+  user whatever its connections: a collision kills it whole.
 - **Topics.** On equal TS the newer topic time wins.
 
 The client layer shows these outcomes as IRCu does: the `JOIN`s and server `MODE +o`/`+v` lines of a netjoin, deops
@@ -705,7 +709,7 @@ Details: [gateway.md](gateway.md) (setup, compatibility, numerics, hub lease and
   restarts at once, each comes back on the unsigned `network.toml` it was started with until the administrator posts
   the signed configuration again. Persisting it is on the [roadmap](roadmap.md).
 - Channel and nick state on the losing side of a merge, exactly as IRCu loses it: the newer channel's ops and modes,
-  the newer nick of a collision.
+  the user a nick collision kills (two servers that accept the same nick at once collide the same way).
 
 **Not guaranteed.**
 

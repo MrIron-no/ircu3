@@ -31,6 +31,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ircu3_core::state::AccountMeta;
 use serde::{Deserialize, Serialize};
 
 use crate::line::IrcLine;
@@ -108,10 +109,13 @@ impl fmt::Debug for AuthRequest {
 pub enum AuthResult {
     Success {
         account: String,
-        /// The account's id (ircu2 `acc_id`) as the backend knows it; 0 for none. The owner server replicates a
-        /// non-zero id with a follow-up `UserAccount` for the same name.
+        /// The account's id (ircu2 `acc_id`) as the backend knows it; 0 for none. The introduction carries it with
+        /// the account, a login after registration its `UserAccount`.
         #[serde(default)]
         account_id: u64,
+        /// The account's flags (ircu2 `acc_flags`) as the backend gives them; 0 for none. They go with the id.
+        #[serde(default)]
+        account_flags: u64,
         /// The account backend (services) makes the user an operator with this grant. Ignored for an
         /// `EXTERNAL` login (SASL EXTERNAL is account login only).
         #[serde(default)]
@@ -286,6 +290,9 @@ pub struct SaslState {
     /// The account id the backend gave with the login (0: none), held until the server replicates it.
     #[serde(default)]
     account_id: u64,
+    /// The account flags the backend gave with the login (0: none), held with the id.
+    #[serde(default)]
+    account_flags: u64,
 }
 
 impl SaslState {
@@ -309,14 +316,20 @@ impl SaslState {
         self.oper.take()
     }
 
-    /// Take the account id the login carried ([`AuthResult::Success`]; 0 for none).
-    pub fn take_account_id(&mut self) -> u64 {
-        std::mem::take(&mut self.account_id)
+    /// Take the account id and flags the login carried ([`AuthResult::Success`]; zero for none).
+    pub fn take_account_meta(&mut self) -> AccountMeta {
+        AccountMeta {
+            id: std::mem::take(&mut self.account_id),
+            flags: std::mem::take(&mut self.account_flags),
+        }
     }
 
-    /// The account id the login carried, not taken (0 for none).
-    pub fn account_id(&self) -> u64 {
-        self.account_id
+    /// The account id and flags the login carried, not taken (zero for none).
+    pub fn account_meta(&self) -> AccountMeta {
+        AccountMeta {
+            id: self.account_id,
+            flags: self.account_flags,
+        }
     }
 
     /// An exchange has started and not finished.
@@ -624,10 +637,12 @@ impl SaslState {
             AuthResult::Success {
                 account,
                 account_id,
+                account_flags,
                 oper,
             } => {
                 self.account = Some(account.clone());
                 self.account_id = account_id;
+                self.account_flags = account_flags;
                 // Operator classes: SASL EXTERNAL is account login only.
                 self.oper = oper.filter(|_| !external);
                 vec![SaslReply::LoggedIn { account }, SaslReply::Success]
@@ -792,7 +807,7 @@ mod tests {
 
     /// The backend's account id rides on the login for the server to replicate (taken once); 0 without one.
     #[test]
-    fn a_login_holds_the_account_id() {
+    fn a_login_holds_the_account_id_and_flags() {
         let mut s = SaslState::new();
         plain_request(&mut s, b"\0alice\0pw");
         s.auth_result(
@@ -800,11 +815,14 @@ mod tests {
             AuthResult::Success {
                 account: "alice".into(),
                 account_id: 4242,
+                account_flags: 6,
                 oper: None,
             },
         );
-        assert_eq!(s.take_account_id(), 4242);
-        assert_eq!(s.take_account_id(), 0, "taken once");
+        let meta = AccountMeta { id: 4242, flags: 6 };
+        assert_eq!(s.account_meta(), meta);
+        assert_eq!(s.take_account_meta(), meta);
+        assert_eq!(s.take_account_meta(), AccountMeta::default(), "taken once");
         // An older serialized verdict without the field reads as no id.
         let old: AuthResult = serde_json::from_str(r#"{"Success":{"account":"bob"}}"#).expect("de");
         assert_eq!(
@@ -812,6 +830,7 @@ mod tests {
             AuthResult::Success {
                 account: "bob".into(),
                 account_id: 0,
+                account_flags: 0,
                 oper: None
             }
         );
@@ -830,6 +849,7 @@ mod tests {
                 AuthResult::Success {
                     account: "alice".to_string(),
                     account_id: 0,
+                    account_flags: 0,
                     oper: None
                 }
             ),
@@ -987,6 +1007,7 @@ mod tests {
                 AuthResult::Success {
                     account: "alice".to_string(),
                     account_id: 0,
+                    account_flags: 0,
                     oper: None
                 }
             ),
@@ -1096,6 +1117,7 @@ mod tests {
                 AuthResult::Success {
                     account: "alice".to_string(),
                     account_id: 0,
+                    account_flags: 0,
                     oper: None
                 }
             )
@@ -1114,6 +1136,7 @@ mod tests {
                 AuthResult::Success {
                     account: "x".to_string(),
                     account_id: 0,
+                    account_flags: 0,
                     oper: None
                 }
             ),
@@ -1131,6 +1154,7 @@ mod tests {
             AuthResult::Success {
                 account: "alice".to_string(),
                 account_id: 0,
+                account_flags: 0,
                 oper: None,
             },
         );
@@ -1185,6 +1209,7 @@ mod tests {
                 AuthResult::Success {
                     account: "carol".to_string(),
                     account_id: 0,
+                    account_flags: 0,
                     oper: None
                 }
             )[0],
@@ -1211,6 +1236,7 @@ mod tests {
             AuthResult::Success {
                 account: "alice".into(),
                 account_id: 0,
+                account_flags: 0,
                 oper: Some(grant.clone()),
             },
         );
@@ -1229,6 +1255,7 @@ mod tests {
             AuthResult::Success {
                 account: "carol".into(),
                 account_id: 0,
+                account_flags: 0,
                 oper: Some(grant),
             },
         );
@@ -1361,6 +1388,7 @@ mod tests {
                 AuthResult::Success {
                     account: "alice".into(),
                     account_id: 7,
+                    account_flags: 0,
                     oper: Some(ServiceOper {
                         class: "oper".into(),
                         scope: None
@@ -1375,7 +1403,7 @@ mod tests {
             ]
         );
         assert_eq!(s.account(), Some("alice"));
-        assert_eq!(s.take_account_id(), 7);
+        assert_eq!(s.take_account_meta().id, 7);
         assert_eq!(
             s.take_oper(),
             None,
@@ -1559,7 +1587,7 @@ mod tests {
                 }
                 if let Some(&(attempt, ok)) = results.get(i) {
                     let result = if ok {
-                        AuthResult::Success { account: "acct".to_string(), account_id: 0, oper: None }
+                        AuthResult::Success { account: "acct".to_string(), account_id: 0, account_flags: 0, oper: None }
                     } else {
                         AuthResult::Failure
                     };

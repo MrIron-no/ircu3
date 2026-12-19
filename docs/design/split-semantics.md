@@ -14,7 +14,7 @@ nothing proportional to their length; room for Hydra (hydra.md).
 | Net Rider (`m_burst.c` 290–321) | If the winner is +i, or +k with a different key, newer-side members are KICKed "Net Rider"; invites cleared. |
 | Merge, equal TS (pre-split channel) | Union of members with their own status; flags ORed; key: smaller under `ircd_strcmp` (`channel.c` 2567); limit: smaller (`channel.c` 2453); bans union, encompassed masks dropped (order-free). |
 | Topic (`m_topic.c` 204–210) | Newer `set_at` wins on equal TS. |
-| Nick collision (`m_nick.c` 446–497) | New `User.nick_ts`. user@host differ → older `nick_ts` survives; same → newer survives. |
+| Nick collision (`m_nick.c` 408–497) | New `User.nick_ts`, compared in seconds. User name or IP differ → older nick survives; same → newer survives; equal TS → both killed. |
 
 No zannel ±4 s tolerance needed: empty channels are never kept.
 
@@ -57,7 +57,8 @@ No zannel ±4 s tolerance needed: empty channels are never kept.
 ### Client layer
 `diff(shown, project(...))` already produces the lines: split → QUIT `*.net *.split`; recreate → JOIN with `@`;
 merge → JOINs + server `MODE +o/+v`; losing side gets server `MODE -o… -flags -k -l -b…` and TOPIC change;
-Net Riders get KICK "Net Rider"; collision losers get NICK to a guest nick. 433/401 split special cases become
+Net Riders get KICK "Net Rider"; collision losers are killed (`436`, `ERROR :Closing Link` to their own client,
+`QUIT :Killed (<server> (<reason>))` to the others). 433/401 split special cases become
 dead code after the Partition. Large netjoins vs SendQ: exempt merge flushes up to 2× the cap; later IRCv3
 `batch netjoin`.
 
@@ -71,7 +72,8 @@ back (a one-sided union, or the higher generation). The quorum of A1 governs net
 ## Attacker analysis
 Forcing a split in a mesh means cutting every path between two groups. Split-riding yields op only in a newer,
 side-local copy — deopped and wiped at merge, kicked if the real channel is +i/+k. Equal-TS takeover needs op you
-already had. Nick collisions: you only win a nick claimed after yours; with guest rename nobody is killed.
+already had. Nick collisions: you only win a nick claimed after yours by another user (the newer of two different
+users is killed); a takeover of your nick from your own user name and IP kills your older session, as in IRCu.
 Nothing freezes, so DDoS buys only temporary side-local copies.
 
 **Three-way merge for equal TS** (the default, see A4): the fork-point state lets one-sided removals (-i, unban, -k)
@@ -166,7 +168,9 @@ and `a_member_checkpoint_with_a_forged_side_state_is_inert` (a member's forged c
 - `absent_since` and the chain DAG are lattice fields in `merge_sides`; `merge_configs` runs before users and
   channels so later steps see the final membership.
 - **KILL on nick collision:** the losing session is removed with reason `Killed (*.net (overruled by older nick))`
-  (`m_nick.c` 446 rules). `irc/src/server.rs` must close the client at once with `ERROR :Closing Link …`.
+  (`m_nick.c` 408-497 rules, the same function as for a nick claim in the log and a P10 `NICK`). The state records
+  the kill (`State::nick_kills`, not replicated), so the client layer closes the client at once with `436` and
+  `ERROR :Closing Link …` and the P10 border sends the tree a `KILL` with the reason.
   Under Hydra a KILL ends the whole session; the same `SessionId` on two sides is one user, not a collision.
 - **Three-way merge (default):** each side's blob carries `fork_base` (channel modes, lists, topic just before
   its Partition; a stack per nested partition, bounded by membership). Equal TS: a one-sided change wins; both
@@ -428,8 +432,8 @@ the server back in.
 4. **Joins during stage 1.** Soft users keep their channels, so a local `JOIN` meets the existing instance. It gets
    no op, and `+i`/`+k`/`+l`/bans apply. At the heal the TS is equal, so the merge is three-way, with no deop and no
    Net Rider kick.
-5. **Nicks.** Soft users keep their nicks in `nicks`: a local `NICK` to one gets `433`. In apply, the change loses as
-   any collision does.
+5. **Nicks.** Soft users keep their nicks in `nicks`: a local `NICK` to one gets `433`. In apply, a claim of one
+   collides as any claim does (IRCu's rule may kill either or both); a killed soft user leaves its tombstone.
 
 **Asymmetric Netsplit.** If one side passed stage 2 and the other did not, the users come back by the union rule as
 before. Kicks of a user since netsplit there are not kept. A kill's tombstone is kept.

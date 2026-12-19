@@ -154,19 +154,20 @@ impl Server {
         self.send_lines(conn, &modes);
         // The account backend's operator grant, right after the introduction.
         self.apply_service_oper(conn);
-        self.replicate_account_id(conn);
+        self.replicate_account_meta(conn);
         self.submit_token(conn);
     }
 
-    /// The account id the backend gave with a login before registration (taken from the connection), when the
-    /// introduction did not carry it: a follow-up `UserAccount` for the same name, which brings a first non-zero id
-    /// (ircu2 `ms_account`). Nothing without an id or without an account, or when the user has it already.
-    fn replicate_account_id(&mut self, conn: ConnId) {
+    /// The account id and flags the backend gave with a login before registration (taken from the connection), when
+    /// the introduction did not carry them: a follow-up `UserAccount` for the same name, which brings a first
+    /// non-zero id and the flags (ircu2 `ms_account`). Nothing without them or without an account, or when the user
+    /// has them already.
+    fn replicate_account_meta(&mut self, conn: ConnId) {
         let Some(client) = self.conns.get_mut(&conn) else {
             return;
         };
-        let id = client.conn.take_account_id();
-        if id == 0 {
+        let meta = client.conn.take_account_meta();
+        if meta == Default::default() {
             return;
         }
         let Some(session) = self.session_of(conn) else {
@@ -175,7 +176,7 @@ impl Server {
         let Some(user) = self.node.state().users.get(&session) else {
             return;
         };
-        if user.account_meta.id == id {
+        if user.account_meta == meta {
             return;
         }
         let (Some(account), nick) = (user.account.clone(), user.nick.clone()) else {
@@ -187,8 +188,8 @@ impl Server {
             InjectOp::Account {
                 session,
                 account,
-                id,
-                flags: None,
+                id: meta.id,
+                flags: (meta.flags != 0).then_some(meta.flags),
             },
         );
     }
@@ -495,11 +496,11 @@ impl Server {
         let peer = &client.conn.peer;
         let host_hiding = rules::settings(state).host_hiding;
         let flags = umode::registration_flags(client.conn.user_modes(), peer.tls, host_hiding);
-        // The login's account id goes with the account, as ircu2's introduction carries it (`umode_str`).
-        let account_id = if account.is_some() {
-            client.conn.account_id()
+        // The login's account id and flags go with the account, as ircu2's introduction carries them (`umode_str`).
+        let account_meta = if account.is_some() {
+            client.conn.account_meta()
         } else {
-            0
+            Default::default()
         };
         let op = InjectOp::Introduce {
             session,
@@ -513,7 +514,8 @@ impl Server {
             tls: peer.tls,
             invisible: invisible || flags.invisible,
             hydra: token_hash,
-            account_id,
+            account_id: account_meta.id,
+            account_flags: account_meta.flags,
         };
         let request = self.alloc_request();
         if let Some(client) = self.conns.get_mut(&conn) {
@@ -564,7 +566,7 @@ impl Server {
             };
             if let Some(c) = self.conns.get_mut(&conn) {
                 c.conn.adopt_account(&current);
-                c.conn.take_account_id();
+                c.conn.take_account_meta();
             }
             self.reply(conn, lines);
             return;
@@ -576,10 +578,11 @@ impl Server {
         let s = self.cfg.server_name.clone();
         let nick = user.nick.clone();
         let mask = user_prefix(&nick, &user.ident, &host).unwrap_or_default();
-        let id = self
+        let meta = self
             .conns
             .get_mut(&conn)
-            .map_or(0, |c| c.conn.take_account_id());
+            .map(|c| c.conn.take_account_meta())
+            .unwrap_or_default();
         // The `396` of the host change is the view diff's (`HostChange`).
         let lines = vec![
             SaslReply::LoggedIn {
@@ -594,8 +597,8 @@ impl Server {
             InjectOp::Account {
                 session,
                 account,
-                id,
-                flags: None,
+                id: meta.id,
+                flags: (meta.flags != 0).then_some(meta.flags),
             },
         );
         self.reply(conn, lines);

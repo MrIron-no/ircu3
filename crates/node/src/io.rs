@@ -464,6 +464,9 @@ pub enum InjectOp {
         /// The id (ircu2 `acc_id`) of `account`, given at a login before registration; 0: none.
         #[serde(default)]
         account_id: u64,
+        /// The flags (ircu2 `acc_flags`) of `account`, given with that login; 0: none.
+        #[serde(default)]
+        account_flags: u64,
     },
     /// `UserAccount`: the user logs in to `account`, or (same name) its account gets a first `id` or new `flags`
     /// (ircu2's `AC`; IRCu's account rules: no logout, no rename). JSON may omit `id` (0: none) and `flags` (kept).

@@ -510,7 +510,8 @@ fn equal_ts_newer_topic_wins() {
 
 #[test]
 fn nick_collision_table() {
-    // (A's ident/host, A's nick_ts, B's ident/host, B's nick_ts, survivors, kills)
+    // (A's user@IP, A's nick_ts in ms, B's user@IP, B's nick_ts in ms, survivors, kills). IRCu compares the nick TS
+    // in seconds, the user name with `ircd_strcmp` and the IP (`m_nick.c` 408-449).
     type Row = (
         &'static str,
         u64,
@@ -520,58 +521,74 @@ fn nick_collision_table() {
         Vec<(SessionId, KillReason)>,
     );
     let rows: Vec<Row> = vec![
-        // user@host differ: the older nick survives, the newer is killed "overruled by older nick".
+        // User or IP differ: the older nick survives, the newer is killed "overruled by older nick".
         (
-            "a@a.host",
-            10,
-            "b@b.host",
-            20,
+            "a@10.0.0.1",
+            10_000,
+            "b@10.0.0.2",
+            20_000,
             vec![A1],
             vec![(B1, KillReason::OverruledByOlderNick)],
         ),
         (
-            "a@a.host",
-            30,
-            "b@b.host",
-            20,
+            "a@10.0.0.1",
+            30_000,
+            "b@10.0.0.2",
+            20_000,
             vec![B1],
             vec![(A1, KillReason::OverruledByOlderNick)],
         ),
-        // Same user@host (ident compared with ircd_strcmp): the newer survives (the user reconnected).
+        // The same user name from another IP is another user.
         (
-            "a@h",
-            10,
-            "A@H",
-            20,
+            "a@10.0.0.1",
+            10_000,
+            "a@10.0.0.2",
+            20_000,
+            vec![A1],
+            vec![(B1, KillReason::OverruledByOlderNick)],
+        ),
+        // Same user name (case-insensitive) and IP: the newer survives (the user reconnected).
+        (
+            "a@10.0.0.1",
+            10_000,
+            "A@10.0.0.1",
+            20_000,
             vec![B1],
             vec![(A1, KillReason::SameUserHost)],
         ),
-        // Equal timestamps: both die (m_nick.c 443).
+        // Equal timestamps in seconds: both die (`m_nick.c` 476-495).
         (
-            "a@a.host",
-            10,
-            "b@b.host",
-            10,
+            "a@10.0.0.1",
+            10_000,
+            "b@10.0.0.2",
+            10_900,
             vec![],
             vec![
                 (A1, KillReason::OverruledByOlderNick),
                 (B1, KillReason::OverruledByOlderNick),
             ],
         ),
+        (
+            "a@10.0.0.1",
+            10_100,
+            "a@10.0.0.1",
+            10_000,
+            vec![],
+            vec![
+                (A1, KillReason::SameUserHost),
+                (B1, KillReason::SameUserHost),
+            ],
+        ),
     ];
     for (i, (ua, ta, ub, tb, survivors, kills)) in rows.into_iter().enumerate() {
-        let (ia, ha) = ua.split_once('@').expect("user@host");
-        let (ib, hb) = ub.split_once('@').expect("user@host");
+        let (ia, pa) = ua.split_once('@').expect("user@ip");
+        let (ib, pb) = ub.split_once('@').expect("user@ip");
         let mut a = side(&[1, 2]);
         let mut b = side(&[3, 4]);
-        // Same wall ms on different servers still differ as stamps; use one server for equal-TS rows.
-        let server_b = if ta == tb { 1 } else { 3 };
-        user(&mut a, A1, "Nick", ia, ha, 1, ta);
-        user(&mut b, B1, "nick", ib, hb, server_b, tb);
-        if ta == tb {
-            // An identical stamp needs the same server: make side B hold server 1 too.
-            b.side = Some(servers(&[1, 3, 4]));
-        }
+        user(&mut a, A1, "Nick", ia, "a.host", 1, ta);
+        user(&mut b, B1, "nick", ib, "b.host", 3, tb);
+        a.users.get_mut(&A1).expect("A1").ip = pa.into();
+        b.users.get_mut(&B1).expect("B1").ip = pb.into();
         let out = merged(vec![a, b]);
         assert_eq!(
             out.state.users.keys().copied().collect::<Vec<_>>(),
@@ -599,9 +616,9 @@ fn nick_collision_table() {
 fn killed_users_leave_their_channels() {
     let mut a = side(&[1, 2]);
     let mut b = side(&[3, 4]);
-    user(&mut a, A1, "nick", "a", "a.host", 1, 10);
-    user(&mut b, B1, "nick", "b", "b.host", 3, 20);
-    chan(&mut b, "#solo", st(3, 30), &[(B1, OP)]);
+    user(&mut a, A1, "nick", "a", "a.host", 1, 10_000);
+    user(&mut b, B1, "nick", "b", "b.host", 3, 20_000);
+    chan(&mut b, "#solo", st(3, 30_000), &[(B1, OP)]);
     let out = merged(vec![a, b]);
     assert_eq!(
         out.kills,
@@ -849,6 +866,43 @@ fn apply_merge_takes_blobs_by_hash_and_needs_them_all() {
     );
     assert_eq!(s, a);
     let _: &dyn BlobSource = &blobs;
+}
+
+/// A `Merge` whose collision kills users records them in `State::nick_kills` with the reason, for the client
+/// layer and the P10 border; the record takes no part in the state's equality.
+#[test]
+fn apply_merge_records_its_collision_kills() {
+    const A9: SessionId = SessionId(0xa9);
+    const B9: SessionId = SessionId(0xb9);
+    let (mut a, mut b) = two_sides();
+    user(&mut a, A9, "nick", "a", "a.host", 1, 10_000);
+    user(&mut b, B9, "nick", "b", "b.host", 3, 20_000);
+    let blobs: BTreeMap<[u8; 32], SideState> = [a.clone(), b.clone()]
+        .into_iter()
+        .map(|state| {
+            let s = SideState { state };
+            (s.hash(), s)
+        })
+        .collect();
+    let refs: Vec<SideRef> = blobs
+        .iter()
+        .map(|(hash, s)| SideRef {
+            side: s.state.side.clone().unwrap_or_default(),
+            cut: BTreeMap::new(),
+            max_stamp: Stamp::ZERO,
+            hash: *hash,
+        })
+        .collect();
+    let ev = event(1, 200, 30_000, None, Payload::Merge { sides: refs });
+    let mut s = a.clone();
+    assert_eq!(apply_with(&mut s, &ev, &blobs), Ok(()));
+    assert!(s.users.contains_key(&A9) && !s.users.contains_key(&B9));
+    assert_eq!(
+        s.nick_kills.get(B9),
+        Some(&KillReason::OverruledByOlderNick)
+    );
+    assert_eq!(s.nick_kills.get(A9), None);
+    assert_eq!(s, merged(vec![a, b]).state);
 }
 
 // ---- Properties ----

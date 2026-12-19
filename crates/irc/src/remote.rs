@@ -351,8 +351,13 @@ pub enum SpamTarget {
 /// A service member's verdict on a [`RemoteRequest::Sasl`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SaslVerdict {
-    /// Logged in to `account` (its id as the service knows it; 0 for none).
-    Success { account: String, account_id: u64 },
+    /// Logged in to `account` (its id and flags, ircu2 `acc_id` and `acc_flags`, as the service knows them; 0 for
+    /// none).
+    Success {
+        account: String,
+        account_id: u64,
+        account_flags: u64,
+    },
     /// Wrong credentials, unknown account, or anything else that is not a login.
     Failure,
 }

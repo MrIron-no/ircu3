@@ -116,6 +116,12 @@ Rules per op:
 
 ### Outbound: mesh to P10
 - `crates/p10/src/diff.rs`: `diff(mirror, project_p10(state, domain), hints) -> Vec<P10Out>`. Each line is also applied to the mirror with ircu2 semantics: TS rules on our B/C/J, and the collision rule on our N, so the mirror predicts kills the peer makes on its own.
+- **What the peer now believes, recorded.** Some lines cannot take the peer exactly to the mesh's state, and the border
+  records what they leave on the peer as P10 ops of its own, applied in the mesh like the peer's: a `KILL` of a P10
+  user the mesh no longer holds becomes its `Quit`, and a mesh topic the peer had newer (a topic change the mesh later
+  voided, for instance when a nick collision placed before it removed its setter) goes out with the peer's time, which
+  the ircu2 rule requires (`m_topic.c` 207-208), and becomes the mesh's topic time too (a `Topic` from the peer's
+  server with the same text and setter, so mesh clients see nothing).
 - `project_p10` covers everything except the domain's own servers and users: mesh users (under YY), other domains' servers and users (future transit), channels with all members, G-lines, jupes and config.
 - **Burst order** (`s_serv.c:205-279`): GL / JU / CF → S → N (+A away) → B (+T topic) → EB. The border replies EA to the peer's EB.
 - **Burst flags.** ircu2 marks a server bursting (`FLAG_BURST`, `*` in `MAP`, `B` in `STATS V`) from its

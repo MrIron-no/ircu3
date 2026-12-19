@@ -168,28 +168,6 @@ pub fn mask_matches_casefold(mask: &str, subject: &str) -> bool {
     glob(mask.as_bytes(), subject.as_bytes()).0
 }
 
-/// "Guest-" + the first 12 hex digits of the session.
-pub fn guest_nick(session: SessionId) -> String {
-    let hex = session.to_string();
-    format!("Guest-{}", &hex[..12])
-}
-
-/// "Guest-" + all 32 hex digits of the session.
-pub fn guest_nick_fallback(session: SessionId) -> String {
-    format!("Guest-{session}")
-}
-
-/// True when `casefold(nick)` has the fallback shape (`guest-` + exactly 32 of `[0-9a-f]`) but is
-/// not `session`'s own fallback. Such nicks are reserved: only their own session may hold them,
-/// which keeps `guest_nick_fallback` collision-free.
-pub fn is_foreign_fallback(nick: &str, session: SessionId) -> bool {
-    let folded = casefold_rfc1459(nick);
-    let is_fallback_shape = folded.strip_prefix("guest-").is_some_and(|hex| {
-        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    });
-    is_fallback_shape && folded != casefold_rfc1459(&guest_nick_fallback(session))
-}
-
 /// Starts with `#`, is at most 200 bytes (a bare `#` is valid) and every byte is in ircu2's channel character set
 /// (`strIsIrcCh`, `table_gen.c` `NTL_IRCCH`): 0x21..=0xFF except `,` and 0xA0. The check is by byte, so a UTF-8
 /// character containing an 0xA0 byte is refused as in ircu2.
@@ -764,8 +742,6 @@ pub(crate) fn only_stars(pat: &[u8], p: usize) -> bool {
 mod tests {
     use super::*;
 
-    const SID: SessionId = SessionId(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210);
-
     /// IRCu `hash.c` `isNickJuped` 350-361: `ircd_strcmp` against each jupe, so the rfc1459 casemapping applies
     /// (`[]\\~` fold to `{}|^`) and there are no wildcards. No config: nothing is juped.
     #[test]
@@ -954,66 +930,6 @@ mod tests {
         assert_eq!(casefold_rfc1459("ÉCOLE"), "École");
         assert_eq!(casefold_rfc1459("Ünïcödé"), "Ünïcödé");
         assert_eq!(casefold_rfc1459("日本[X]"), "日本{x}");
-    }
-
-    #[test]
-    fn guest_is_first_12_hex() {
-        assert_eq!(guest_nick(SID), "Guest-0123456789ab");
-        assert_eq!(guest_nick(SessionId(0xab)), "Guest-000000000000");
-    }
-
-    #[test]
-    fn guest_fallback_is_all_32_hex() {
-        assert_eq!(
-            guest_nick_fallback(SID),
-            "Guest-0123456789abcdeffedcba9876543210"
-        );
-        assert_eq!(
-            guest_nick_fallback(SessionId(0xab)),
-            "Guest-000000000000000000000000000000ab"
-        );
-    }
-
-    #[test]
-    fn foreign_fallback_detects_other_sessions_32_hex_guest() {
-        let other = "Guest-aaaabbbbccccddddeeeeffff00001111";
-        assert!(is_foreign_fallback(other, SID));
-        assert!(is_foreign_fallback(
-            "GUEST-AAAABBBBCCCCDDDDEEEEFFFF00001111",
-            SID
-        ));
-        assert!(is_foreign_fallback(
-            "guest-00000000000000000000000000000000",
-            SID
-        ));
-    }
-
-    #[test]
-    fn own_fallback_is_not_foreign_in_any_case() {
-        assert!(!is_foreign_fallback(&guest_nick_fallback(SID), SID));
-        assert!(!is_foreign_fallback(
-            "GUEST-0123456789ABCDEFFEDCBA9876543210",
-            SID
-        ));
-    }
-
-    #[test]
-    fn non_fallback_shapes_are_not_foreign() {
-        for nick in [
-            "Guest-aaaabbbb",
-            "Guest-aaaabbbbcccc",
-            "Guest-aaaabbbbccccddddeeeeffff0000111", // 31 hex
-            "Guest-aaaabbbbccccddddeeeeffff000011112", // 33 hex
-            "Guest-aaaabbbbccccddddeeeeffff0000111g", // non-hex
-            "Guest_aaaabbbbccccddddeeeeffff00001111", // wrong separator
-            "Gues-aaaabbbbccccddddeeeeffff000011111",
-            "xGuest-aaaabbbbccccddddeeeeffff0000111",
-            "Guest-ááaabbbbccccddddeeeeffff00001111",
-            "",
-            "alice",
-        ] {
-            assert!(!is_foreign_fallback(nick, SID), "{nick}");
-        }
     }
 
     #[test]

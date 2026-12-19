@@ -70,7 +70,7 @@ pub fn gline_reason(reason: &str) -> String {
     format!("G-lined ({reason})")
 }
 
-/// The `QUIT` reason of a user lost to a nick collision at a merge, as IRCu's `exit_client_msg` (ircu2 `m_nick.c`
+/// The `QUIT` reason of a user lost to a nick collision, as IRCu's `exit_client_msg` (ircu2 `m_nick.c`
 /// 464, 493): `Killed (<HIS servername> (<reason>))`. A soft user a side killed during the split
 /// ([`KillReason::Killed`]) reads the same, the HIS server name standing for the killer as under `HIS_KILLWHO`.
 pub fn kill_reason(servername: &str, reason: &KillReason) -> String {
@@ -170,7 +170,8 @@ pub struct Hints {
     pub modes: BTreeMap<String, Vec<ModeHint>>,
     /// `ChannelTopic` actor by channel.
     pub topic_actor: BTreeMap<String, ActorHint>,
-    /// Sessions a merge killed (nick collision), with the reason ([`kill_reason`]); also in `quits`.
+    /// Sessions a nick collision killed (in the log, at a P10 `NICK`, at a merge), with the reason
+    /// ([`kill_reason`]); also in `quits`.
     pub kills: BTreeMap<SessionId, String>,
     /// The side of the last `Partition` among the events. A `Partition` may remove a Hydra
     /// session whose server is visible (its eligible standby is on a side that may hold quorum): such a user quits
@@ -530,6 +531,26 @@ impl Hints {
                     at_ms,
                 },
             );
+        }
+    }
+
+    /// Adds the nick-collision kills `state` records (`State::nick_kills`: a claim in the log, a P10 `NICK`, a
+    /// merge) of users it no longer holds: each becomes the user's quit reason ([`kill_reason`] with `servername`,
+    /// the HIS server name) unless another hint explains the quit, and closes the user's own connection with IRCu's
+    /// `436` ([`Hints::kills`]).
+    pub fn add_nick_kills(&mut self, state: &State, at_ms: u64, servername: &str) {
+        for kill in state.nick_kills.iter() {
+            if state.users.contains_key(&kill.session) {
+                continue;
+            }
+            let reason = kill_reason(servername, &kill.reason);
+            self.quits
+                .entry(kill.session)
+                .or_insert_with(|| ReasonHint {
+                    reason: reason.clone(),
+                    at_ms,
+                });
+            self.kills.entry(kill.session).or_insert(reason);
         }
     }
 

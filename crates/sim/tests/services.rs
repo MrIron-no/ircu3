@@ -280,6 +280,7 @@ fn introduce_x(w: &mut World) -> RequestId {
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: X,
             nick: "X".into(),
             ident: "cservice".into(),
@@ -665,6 +666,7 @@ fn sasl_goes_to_the_service_member_and_fails_closed() {
                 verdict: ircu3_irc::remote::SaslVerdict::Success {
                     account: "alice".into(),
                     account_id: 41,
+                    account_flags: 0,
                 },
             },
         )
@@ -1552,6 +1554,7 @@ fn introduce_pseudo_tls(
         node,
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session,
             nick: nick.into(),
             ident: "clone".into(),

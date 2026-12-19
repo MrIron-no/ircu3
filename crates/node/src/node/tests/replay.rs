@@ -171,7 +171,8 @@ fn partition_then_heal_converges_two_nodes() {
         snap.seq_vector,
         BTreeMap::from([(origin(1), 7), (origin(2), 7)])
     );
-    assert_eq!(snap.state.nicks.get("alice"), Some(&sid(1)));
+    // Both sides' "alice" collide in the same second: both killed.
+    assert_eq!(snap.state.nicks.get("alice"), None);
     // Replay, not reburst: each side receives exactly the events it lacked, once.
     let got = m.received_since(&before);
     for i in 0..2 {

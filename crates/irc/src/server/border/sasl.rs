@@ -269,8 +269,7 @@ impl Server {
             XrReply::Ok(info) => {
                 self.xq.tokens.remove(&token);
                 match info.or_else(|| self.sasl_account_of(session?)) {
-                    Some(i) if i.id > 0 => format!("OK {}:{}", i.name, i.id),
-                    Some(i) => format!("OK {}", i.name),
+                    Some(i) => i.ok_reply(),
                     None => "OK".to_string(),
                 }
             }
@@ -294,6 +293,7 @@ impl Server {
         Some(sasl_relay::AccountInfo {
             name: account.name.clone(),
             id: account.id.unwrap_or(0),
+            flags: account.flags.unwrap_or(0),
         })
     }
 

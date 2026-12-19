@@ -234,6 +234,7 @@ mod tests {
         AuthResult::Success {
             account: account.into(),
             account_id: 0,
+            account_flags: 0,
             oper,
         }
     }

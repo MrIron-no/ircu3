@@ -1,7 +1,7 @@
 //! Randomized fuzzing of the P10 border (p10-border.md): per seed, a mesh of four members (h1 the gateway, the hubs
 //! h2-h4) and a service member `x` with pseudo-users, linked to a scripted ircu2 tree ([`SimP10Peer`]: its hub, a leaf
 //! and a U:lined services server with its bot `X`). A seeded list of operations drives both sides at once, interleaved
-//! and concurrent: clients of the mesh and users of the tree connect, quit, change nicks (colliding across the border),
+//! and concurrent: clients of the mesh and users of the tree connect, quit, change nicks (colliding across the border and between mesh servers),
 //! join, create, part, part all, kick, set every channel mode (`+o +v +b +k +l +i +m +n +t +s +p +r`, several per
 //! line), topics, invites, away, user modes, SILENCE lists, accounts (`AC` from the services server), kills, G-lines
 //! and jupes, and `OPMODE`/`CLEARMODE` from operators and from the services server; only an operator of the tree
@@ -83,7 +83,8 @@ const LINKS: [(&str, &str); 6] = [
     ("h3", "h4"),
     (SVC, "h2"),
 ];
-/// One pool for both sides, so nicks collide across the border.
+/// One pool for the tree and every mesh server, so nicks collide across the border and between mesh servers (both
+/// settled by IRCu's collision rule, `m_nick.c` 408-497).
 const NICKS: [&str; 10] = [
     "ann", "bob", "cid", "dee", "eve", "fay", "gus", "hal", "ivy", "jon",
 ];
@@ -811,31 +812,7 @@ fn pick<T: Copy>(v: &[T], i: u8) -> Option<T> {
     (!v.is_empty()).then(|| v[usize::from(i) % v.len()])
 }
 
-/// A nick for a client of `CLIENT_NODES[node]`: each node draws from its own part of [`NICKS`], so two clients of the
-/// mesh never register or take the same nick at once on two servers (the mesh then names one of them `Guest-…`,
-/// longer than P10's `NICKLEN`, which the border cannot show; see the report of this suite). The tree's users draw
-/// from all of them, so nicks still collide across the border.
-fn mesh_nick(node: usize, n: u8) -> &'static str {
-    let own: Vec<&str> = NICKS
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| i % CLIENT_NODES.len() == node % CLIENT_NODES.len())
-        .map(|(_, n)| *n)
-        .collect();
-    own[usize::from(n) % own.len()]
-}
-
 impl Run {
-    /// A nick from the pool of client `c`'s node ([`mesh_nick`]).
-    fn client_nick(&self, c: ConnId, n: u8) -> &'static str {
-        let node = self
-            .w
-            .client_node(c)
-            .and_then(|name| CLIENT_NODES.iter().position(|x| *x == name))
-            .unwrap_or(0);
-        mesh_nick(node, n)
-    }
-
     fn new(seed: u64) -> Run {
         Run {
             w: world(seed),
@@ -1184,7 +1161,7 @@ impl Run {
                     && self.w.server(node).is_some_and(|s| s.takes_clients())
                 {
                     let c = self.w.client_open(node);
-                    let n = mesh_nick(index, *n);
+                    let n = nick(*n);
                     self.w.client_send(
                         c,
                         format!("NICK {n}\r\nUSER {n} 0 * :Real {n}\r\n").as_bytes(),
@@ -1197,7 +1174,7 @@ impl Run {
                     return;
                 };
                 let text = match line {
-                    MeshLine::Nick(n) => format!("NICK {}", self.client_nick(c, *n)),
+                    MeshLine::Nick(n) => format!("NICK {}", nick(*n)),
                     MeshLine::Quit => "QUIT :bye".to_string(),
                     MeshLine::Join(ch) => format!("JOIN {} key{}", chan(*ch), ch % 3),
                     MeshLine::Part(ch) => format!("PART {} :later", chan(*ch)),
@@ -1291,6 +1268,7 @@ impl Run {
                     invisible: false,
                     hydra: None,
                     account_id: 0,
+                    account_flags: 0,
                 };
                 if self.w.inject(SVC, op).is_ok() {
                     self.pseudo.push(session);

@@ -15,6 +15,7 @@ use super::*;
 use crate::conn::{ConnEvent, derive_session_id};
 
 mod batched_messages;
+mod nick_collision;
 mod soft_split;
 
 const S: &str = "hub1.testnet";
@@ -772,25 +773,6 @@ fn command_refusal_answers_437() {
         vec![format!(":{S} 437 alice #chan :no such channel")]
     );
     assert!(h.server.pending.is_empty());
-}
-
-#[test]
-fn guest_nick_from_apply_is_used_in_the_welcome() {
-    // A session of this origin holding the reserved fallback shape of another session gets a guest nick from apply;
-    // the burst uses whatever the state holds.
-    let mut h = H::ready();
-    let c = h.open(1);
-    let foreign = format!("Guest-{}", SessionId(5));
-    h.send(c, &format!("NICK {foreign}\r\nUSER g 0 * :G\r\n"));
-    let lines = h.take(c);
-    let session = h.server.session_of(c).expect("registered");
-    let nick = h.user(session).expect("user").nick.clone();
-    assert_ne!(nick.to_lowercase(), foreign.to_lowercase());
-    assert!(has(&lines, &format!(" 001 {nick} ")), "{lines:?}");
-    assert_eq!(
-        h.server.client(c).expect("c").reg.nick.as_deref(),
-        Some(nick.as_str())
-    );
 }
 
 // ---- commands ----
@@ -2189,6 +2171,7 @@ fn finish_after_cut(h: &mut H, (a, b, c): (ConnId, ConnId, ConnId)) -> Vec<Vec<S
         result: AuthResult::Success {
             account: "carol".into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
     });
@@ -2527,6 +2510,7 @@ fn logged_in_client(h: &mut H, id: u64, nick: &str, caps: &str, account: &str) -
         result: AuthResult::Success {
             account: account.into(),
             account_id: 0,
+            account_flags: 0,
             oper: None,
         },
     });

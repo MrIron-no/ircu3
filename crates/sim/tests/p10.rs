@@ -703,6 +703,135 @@ fn nick_collisions(seed: u64) -> [u8; 32] {
     w.trace_hash()
 }
 
+/// Two mesh clients take the same nick on two hubs before either hub hears of the other (h2's link lags): the log
+/// orders the introductions and the newer one, already introduced to the tree, is killed as an ircu2 server kills
+/// the newer of two different users (`m_nick.c` 446-497). The tree gets the gateway's `KILL` with IRCu's reason, the
+/// loser's client `436` and `Closing Link`, and the older keeps the nick on both sides.
+fn mesh_nick_collision_reaches_the_tree(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    settle(&mut w, seed, "mesh_nick_collision_reaches_the_tree: linked");
+    w.set_delay("h2", 2_500);
+    let older = w.client_open("h2");
+    w.client_send(older, b"NICK kim\r\nUSER kim 0 * :Real kim\r\n");
+    w.run_for_ms(1_200);
+    let newer = client(&mut w, "h3", "kim");
+    let introduced = |w: &World| {
+        w.p10_peer()
+            .is_some_and(|p| p.received.iter().any(|l| l.contains(" N kim ")))
+    };
+    for _ in 0..1_000 {
+        if introduced(&w) {
+            break;
+        }
+        w.run_for_ms(1);
+    }
+    assert!(introduced(&w), "the tree saw h3's kim first");
+    let mark = w.p10_peer().expect("peer").received.len();
+    w.run_for_ms(2_000);
+    w.set_delay("h2", 0);
+    settle(&mut w, seed, "mesh_nick_collision_reaches_the_tree");
+    let lines = received_since(&w, mark);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(" D ") && l.ends_with(" (overruled by older nick)")),
+        "{lines:?}"
+    );
+    assert!(w.client_closed(older).is_none(), "the older kim stays");
+    assert!(w.client_closed(newer).is_some(), "the newer kim is killed");
+    assert_eq!(survivor(&w, "kim"), Some(false));
+    w.trace_hash()
+}
+
+/// A topic the tree already has from a mesh user that a late nick collision then removes from before it: h2's kim
+/// sets a topic, the tree gets it, and h3's older kim (its link lagging) arrives after. The log places h3's
+/// introduction first, so h2's kim never held the nick and its topic is void: the mesh is back on the earlier topic.
+/// The tree takes that topic only with a time no older than its own (`m_topic.c` 207-208), and the mesh records that
+/// time, so both sides end with the same topic.
+fn voided_topic_restored_on_the_tree(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let owner = client(&mut w, "h2", "owner");
+    send(&mut w, owner, "JOIN #void");
+    w.run_for_ms(200);
+    send(&mut w, owner, "TOPIC #void :first");
+    settle(&mut w, seed, "voided_topic_restored_on_the_tree: linked");
+    w.set_delay("h3", 3_000);
+    let older = w.client_open("h3");
+    w.client_send(older, b"NICK kim\r\nUSER kim 0 * :Real kim\r\n");
+    w.run_for_ms(1_200);
+    let newer = client(&mut w, "h2", "kim");
+    send(&mut w, newer, "JOIN #void");
+    w.run_for_ms(200);
+    send(&mut w, newer, "TOPIC #void :second");
+    w.run_for_ms(1_000);
+    let seen = |w: &World, text: &str| {
+        w.p10_peer()
+            .expect("peer")
+            .mirror
+            .channel("#void")
+            .and_then(|c| c.topic.clone())
+            .is_some_and(|t| t.text == text)
+    };
+    assert!(seen(&w, "second"), "the tree took kim's topic");
+    w.set_delay("h3", 0);
+    settle(&mut w, seed, "voided_topic_restored_on_the_tree");
+    assert!(seen(&w, "first"), "the tree is back on the earlier topic");
+    let state = w.node("h1").expect("alive").state();
+    assert_eq!(
+        state.channels["#void"]
+            .topic
+            .as_ref()
+            .map(|t| t.text.as_str()),
+        Some("first")
+    );
+    assert!(
+        w.client_closed(newer).is_some(),
+        "h2's kim lost the collision"
+    );
+    w.trace_hash()
+}
+
+/// A mesh split in which both sides take the same nick: the far side first, then the gateway's side, whose user the
+/// tree sees. At the heal the merge kills the newer one (`m_nick.c` 446-497): the tree gets the gateway's `KILL`
+/// with IRCu's reason, then the far side's user.
+fn heal_nick_collision_reaches_the_tree(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    settle(&mut w, seed, "heal_nick_collision_reaches_the_tree: linked");
+    w.partition(&[
+        vec!["h1".into(), "h2".into()],
+        vec!["h3".into(), "h4".into()],
+    ]);
+    w.run_for_ms(8_000);
+    let far = client(&mut w, "h3", "lee");
+    w.run_for_ms(1_200);
+    let near = client(&mut w, "h2", "lee");
+    w.run_for_ms(1_000);
+    assert!(
+        w.p10_peer().expect("peer").user("lee").is_some(),
+        "the tree sees the gateway side's lee"
+    );
+    let mark = w.p10_peer().expect("peer").received.len();
+    w.heal();
+    settle(&mut w, seed, "heal_nick_collision_reaches_the_tree");
+    let lines = received_since(&w, mark);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(" D ") && l.ends_with(" (overruled by older nick)")),
+        "{lines:?}"
+    );
+    assert!(w.client_closed(far).is_none(), "the older lee stays");
+    assert!(w.client_closed(near).is_some(), "the newer lee is killed");
+    assert_eq!(survivor(&w, "lee"), Some(false));
+    w.trace_hash()
+}
+
 /// A P10 user that lost a nick collision at the gateway, while the mesh user that beat it had already quit on its
 /// hub: the hub's `QUIT` reaches the gateway late, with an earlier stamp than the P10 user's batch, and re-applying
 /// that batch after it leaves the P10 user its nick in the mesh. The gateway had killed it toward the tree (IRCu's
@@ -2463,6 +2592,21 @@ fn p10_nick_collisions() {
 }
 
 #[test]
+fn p10_mesh_nick_collision_reaches_the_tree() {
+    mesh_nick_collision_reaches_the_tree(21);
+}
+
+#[test]
+fn p10_voided_topic_restored_on_the_tree() {
+    voided_topic_restored_on_the_tree(23);
+}
+
+#[test]
+fn p10_heal_nick_collision_reaches_the_tree() {
+    heal_nick_collision_reaches_the_tree(22);
+}
+
+#[test]
 fn p10_collision_undone_by_a_late_quit() {
     collision_undone_by_a_late_quit(16);
 }
@@ -3002,12 +3146,24 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 29] = [
+    let scenarios: [(&str, Scenario); 32] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
         ("net_rider", net_rider),
         ("nick_collisions", nick_collisions),
+        (
+            "mesh_nick_collision_reaches_the_tree",
+            mesh_nick_collision_reaches_the_tree,
+        ),
+        (
+            "heal_nick_collision_reaches_the_tree",
+            heal_nick_collision_reaches_the_tree,
+        ),
+        (
+            "voided_topic_restored_on_the_tree",
+            voided_topic_restored_on_the_tree,
+        ),
         (
             "collision_undone_by_a_late_quit",
             collision_undone_by_a_late_quit,
@@ -3549,6 +3705,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: OPER,
             nick: "Oper1".into(),
             ident: "oper".into(),
@@ -3570,6 +3727,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: SessionId(0x5e_0002),
             nick: "Oper2".into(),
             ident: "oper".into(),
@@ -3766,6 +3924,7 @@ fn mesh_kills_of_p10_users(seed: u64) -> [u8; 32] {
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: PSEUDO,
             nick: "Oper2".into(),
             ident: "oper".into(),
@@ -4041,6 +4200,7 @@ fn service_bot_recreates_a_channel(seed: u64) -> [u8; 32] {
             "x",
             InjectOp::Introduce {
                 account_id: 0,
+                account_flags: 0,
                 session,
                 nick: "euworld".into(),
                 ident: "uworld".into(),
@@ -4194,6 +4354,7 @@ fn service_burst_joins(seed: u64) -> [u8; 32] {
     settle(&mut w, seed, "burst join: fred in");
     let bot_intro = |session: SessionId| InjectOp::Introduce {
         account_id: 0,
+        account_flags: 0,
         session,
         nick: "euworld".into(),
         ident: "uworld".into(),
@@ -4445,6 +4606,7 @@ fn service_burst_join_net_riders(seed: u64) -> [u8; 32] {
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: BOT,
             nick: "euworld".into(),
             ident: "uworld".into(),
@@ -4579,6 +4741,7 @@ fn service_invites_p10_user(seed: u64) -> [u8; 32] {
         "x",
         InjectOp::Introduce {
             account_id: 0,
+            account_flags: 0,
             session: BOT,
             nick: "Chanbot".into(),
             ident: "bot".into(),

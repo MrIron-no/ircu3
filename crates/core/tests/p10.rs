@@ -12,7 +12,7 @@ use ircu3_core::apply::apply;
 use ircu3_core::event::{ChanFlag, Event, ModeChange, Payload, UserModeChange};
 use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{Generation, Incarnation, OriginId, ServerId, SessionId};
-use ircu3_core::merge::{SideState, merge_sides, merge_sides_at};
+use ircu3_core::merge::{KillReason, SideState, merge_sides, merge_sides_at};
 use ircu3_core::netconfig::{NetConfig, NetLink, NetMember, NetRole};
 use ircu3_core::numnick::{Numnick, NumnickHome, first_candidate};
 use ircu3_core::oper::OperGrant;
@@ -200,6 +200,7 @@ fn mesh_user(sid: SessionId, nick: &str, ts: u64, user: &str, ip: &str) -> Event
         session: Some((sid, Generation(0))),
         payload: Payload::UserIntroduce {
             account_id: 0,
+            account_flags: 0,
             session: sid,
             nick: nick.into(),
             ident: user.into(),
@@ -529,6 +530,15 @@ fn nick_introduction_collisions_follow_ms_nick() {
             p10_lives,
             "{case}"
         );
+        // Each loser is recorded with IRCu's reason, for the client layer's KILL.
+        let reason = if same {
+            KillReason::SameUserHost
+        } else {
+            KillReason::OverruledByOlderNick
+        };
+        for (sid, lives) in [(MESH, mesh_lives), (SessionId(0xf5), p10_lives)] {
+            assert_eq!(s.nick_kills.get(sid), (!lives).then_some(&reason), "{case}");
+        }
     }
 }
 

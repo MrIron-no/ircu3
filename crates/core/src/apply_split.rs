@@ -169,7 +169,13 @@ pub(crate) fn merge(
         return Ok(());
     }
     if !found.is_empty() {
-        *state = merge::merge_sides_at(&found, Some(stamp)).state;
+        let outcome = merge::merge_sides_at(&found, Some(stamp));
+        let mut kills = std::mem::take(&mut state.nick_kills);
+        for (session, reason) in outcome.kills {
+            kills.record(session, reason, false);
+        }
+        *state = outcome.state;
+        state.nick_kills = kills;
         take_in(state, sides);
     }
     Ok(())

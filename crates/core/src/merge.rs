@@ -17,6 +17,7 @@ use crate::ids::{Incarnation, OriginId, ServerId, SessionId};
 use crate::netconfig::{self, NetRole};
 use crate::numnick::{NumnickHome, Numnicks};
 use crate::p10::P10State;
+use crate::p10::strict;
 use crate::rules;
 use crate::state::{Channel, ChannelBase, ForkBase, ListEntry, Membership, State, Topic, User};
 
@@ -33,13 +34,13 @@ impl SideState {
     }
 }
 
-/// Why a nick collision killed a user (ircu2 `m_nick.c` 438). The client layer shows it as
+/// Why a nick collision killed a user (ircu2 `m_nick.c` 436). The client layer shows it as
 /// `Killed (<HIS servername> (<text>))`, e.g. `Killed (*.net (overruled by older nick))` (`m_nick.c` 465-467).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum KillReason {
-    /// Different user@host: the newer nick loses.
+    /// User name or IP differ: the newer nick loses (both on equal TS).
     OverruledByOlderNick,
-    /// Same user@host: the older nick loses (the user reconnected elsewhere).
+    /// Same user name and IP: the older nick loses (the user reconnected elsewhere; both on equal TS).
     SameUserHost,
     /// A side killed the user while it was soft there (`State::soft_kills`), with the killer's reason.
     Killed(String),
@@ -96,7 +97,7 @@ pub struct MergeOutcome {
 ///    `ServerRestarted` another side applied would have done, and dropped only without one; a held resumable
 ///    record of such an owner is kept as an orphan hold, resume.md); at equal generations a record held as an orphan
 ///    loses to one that is not (resume.md) and the winner keeps the union of their hub domains; nick collisions
-///    follow `m_nick.c` 446-497 ([`collision_losers`]), and a killed Hydra session goes whole. An account any side's
+///    follow `m_nick.c` 408-497 ([`collision_losers`]), and a killed Hydra session goes whole. An account any side's
 ///    record has (a soft copy's included) stays on the merged user: accounts are set once (`m_account.c` 140-186). A whole merged state
 ///    drops hubs its config no longer has from every domain (`apply_hydra::refresh_domains`).
 ///    Soft users (split-semantics.md, "Soft split"): a side's copy of one of its soft users gives way when the user's
@@ -669,10 +670,11 @@ fn common_prefix(stacks: Vec<&[ForkBase]>) -> Vec<ForkBase> {
     out
 }
 
-/// Sessions among `holders` (same casefolded nick) that lose a collision, with why (ircu2 `m_nick.c` 446-497):
-/// equal `nick_ts` kills both; otherwise, if user@host differ (ident by `ircd_strcmp`, host likewise; IRCu
-/// compares the IP) the newer nick dies, if they are the same the older one dies. Applied to every pair: a user
-/// survives only if it loses no pair, so at most one survives and the outcome does not depend on order.
+/// Sessions among `holders` (same casefolded nick) that lose a collision, with why: ircu2's `ms_nick` (`m_nick.c`
+/// 408-497, [`strict::nick_collision`]) for every pair, the same rule as a nick claim in the log and a P10 `NICK`
+/// (`apply_nick::claim_nick`): nick TS in seconds, and user name (`ircd_strcmp`) and IP compared. Equal TS kills both;
+/// otherwise, if user name or IP differ the newer nick dies, if both match the older one dies. A user survives only
+/// if it loses no pair, so at most one survives and the outcome does not depend on order.
 pub fn collision_losers(
     holders: &[SessionId],
     users: &BTreeMap<SessionId, User>,
@@ -683,25 +685,32 @@ pub fn collision_losers(
             let (Some(ua), Some(ub)) = (users.get(a), users.get(b)) else {
                 continue;
             };
-            let differ = rules::casefold_rfc1459(&ua.ident) != rules::casefold_rfc1459(&ub.ident)
-                || rules::casefold_rfc1459(&ua.host) != rules::casefold_rfc1459(&ub.host);
-            let reason = if differ {
+            let new = strict::NickClaim {
+                ts: strict::ts_of(ub.nick_ts),
+                ident: &ub.ident,
+                ip: &ub.ip,
+            };
+            let old = strict::NickClaim {
+                ts: strict::ts_of(ua.nick_ts),
+                ident: &ua.ident,
+                ip: &ua.ip,
+            };
+            let reason = if strict::differ(new, old) {
                 KillReason::OverruledByOlderNick
             } else {
                 KillReason::SameUserHost
             };
-            let (older, newer) = if ua.nick_ts <= ub.nick_ts {
-                (a, b)
-            } else {
-                (b, a)
+            // The rule is symmetric: which of the two counts as the incoming nick does not matter.
+            let (new_dies, old_dies) = match strict::nick_collision(new, old) {
+                strict::Collision::NewDies => (true, false),
+                strict::Collision::OldDies => (false, true),
+                strict::Collision::BothDie => (true, true),
             };
-            if ua.nick_ts == ub.nick_ts {
+            if old_dies {
                 losers.entry(*a).or_insert(reason.clone());
+            }
+            if new_dies {
                 losers.entry(*b).or_insert(reason);
-            } else if differ {
-                losers.entry(*newer).or_insert(reason);
-            } else {
-                losers.entry(*older).or_insert(reason);
             }
         }
     }

@@ -365,7 +365,8 @@ fn rewind_across_activate_rules_replays() {
     let mut log = Log::new(State::new());
     log.insert(first.clone());
     log.insert(second.clone());
-    assert_eq!(log.state().users[&sid(2)].nick, rules::guest_nick(sid(2)));
+    // The same user name with no IP in the same second: a nick collision kills both (`m_nick.c` 446-497).
+    assert!(log.state().users.is_empty());
     let act = activate(C, 1, 20, 2);
     assert_eq!(log.insert(act.clone()), InsertOutcome::Rewound { depth: 3 });
     assert_eq!(log.state().rules_version, 2);
@@ -556,8 +557,10 @@ fn readmit_orders_events_after_readmit() {
         assert_eq!(log.state(), &expected);
         assert_eq!(log.index[&(X, 3)], Some(key(A, 60, 3)));
     }
-    assert_eq!(expected.users[&sid(4)].nick, "Alice");
-    assert_eq!(expected.users[&sid(3)].nick, rules::guest_nick(sid(3)));
+    // "alice" and "Alice" collide in the same second: both are killed, in every order.
+    assert!(expected.users.contains_key(&sid(1)));
+    assert!(!expected.users.contains_key(&sid(3)));
+    assert!(!expected.users.contains_key(&sid(4)));
 }
 
 fn permutations(n: usize) -> Vec<Vec<usize>> {

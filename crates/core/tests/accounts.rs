@@ -41,6 +41,7 @@ fn introduce(account: Option<&str>) -> Event {
         10,
         Payload::UserIntroduce {
             account_id: 0,
+            account_flags: 0,
             session: ALICE,
             nick: "alice".into(),
             ident: "alice".into(),

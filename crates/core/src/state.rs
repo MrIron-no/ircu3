@@ -82,6 +82,84 @@ pub struct State {
     /// ([`UserIndex`]). Equal in every state.
     #[serde(skip)]
     pub user_index: UserIndex,
+    /// Not replicated or encoded: the users nick collisions removed on the way to this state, with IRCu's reason
+    /// ([`NickKills`]). Equal in every state.
+    #[serde(skip)]
+    pub nick_kills: NickKills,
+}
+
+/// The most recent nick-collision kills applied to a [`State`] (a nick claim in the log, a P10 `NICK`, a `Merge`),
+/// each with IRCu's reason (`m_nick.c` 436). The state only says that a user is gone; this record tells the client
+/// layer and the P10 border that it was killed and why, so they can show IRCu's `436`, `KILL` and
+/// `QUIT :Killed (<server> (<reason>))` instead of a plain quit. It follows the applies that built the state
+/// (a rewind restores it with the checkpoint, a reapply records again), is bounded to [`NickKills::CAP`] entries,
+/// and takes no part in equality or the encoding: two states with the same replicated fields are equal whatever
+/// their records hold.
+#[derive(Clone, Default)]
+pub struct NickKills {
+    entries: std::collections::VecDeque<NickKill>,
+    recorded: u64,
+}
+
+/// One kill of [`NickKills`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NickKill {
+    pub session: SessionId,
+    pub reason: crate::merge::KillReason,
+    /// A P10 `NICK` decided it: the P10 server applies the same rule on its side, so the border tells it nothing.
+    pub at_p10: bool,
+}
+
+impl NickKills {
+    /// Most entries kept; the oldest go first.
+    pub const CAP: usize = 256;
+
+    /// Records that a collision killed `session` for `reason`; `at_p10`: a P10 `NICK` was one of the claims.
+    pub fn record(&mut self, session: SessionId, reason: crate::merge::KillReason, at_p10: bool) {
+        if self.entries.len() >= Self::CAP {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(NickKill {
+            session,
+            reason,
+            at_p10,
+        });
+        self.recorded = self.recorded.wrapping_add(1);
+    }
+
+    /// The reason of the latest kill of `session` still held.
+    pub fn get(&self, session: SessionId) -> Option<&crate::merge::KillReason> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|k| k.session == session)
+            .map(|k| &k.reason)
+    }
+
+    /// The kills held, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &NickKill> {
+        self.entries.iter()
+    }
+
+    /// How many kills were ever recorded here (it changes whenever a kill is recorded, so a reader can tell that
+    /// something new is held).
+    pub fn recorded(&self) -> u64 {
+        self.recorded
+    }
+}
+
+impl PartialEq for NickKills {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for NickKills {}
+
+impl std::fmt::Debug for NickKills {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NickKills({})", self.entries.len())
+    }
 }
 
 /// A global G-line, as IRCu's `struct Gline` (ircu2 `include/gline.h`): `user` is `gl_user` (the user mask; the
@@ -239,6 +317,7 @@ impl Default for State {
             soft_kills: BTreeMap::new(),
             numnicks: Default::default(),
             user_index: UserIndex::default(),
+            nick_kills: NickKills::default(),
         }
     }
 }

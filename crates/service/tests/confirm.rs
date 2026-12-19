@@ -144,6 +144,7 @@ fn on_event(seen: &Shared, introduced: &mut bool, core: &mut ServiceCore, now: T
                         now,
                         InjectOp::Introduce {
                             account_id: 0,
+                            account_flags: 0,
                             session,
                             nick: nick.into(),
                             ident: nick.to_lowercase(),
@@ -388,7 +389,7 @@ async fn introductions_after_a_restart_split_off_are_confirmed(live: bool) {
 
 /// x stops and starts again at once, before the hubs split it off: its old incarnation's pseudo-users are still in
 /// the state when the new incarnation has caught up. `Ready` waits until the old incarnation's `ServerRestarted` has
-/// removed them, so the new introductions get their own nicks rather than `Guest-…` ones.
+/// removed them, so the new introductions get their own nicks rather than colliding with the old ones.
 async fn a_quick_restart_introduces_the_same_nicks_again(live: bool) {
     let mesh = Mesh::start(live).await;
     let (x, seen) = mesh.start_x();

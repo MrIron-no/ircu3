@@ -1419,7 +1419,7 @@ fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn own_rename_waits_for_the_holder_of_the_new_nick() {
-    // me -> bob while bob -> Guest-1 (a collision loser renamed in the same batch): bob must rename first.
+    // me -> bob while bob -> Guest-1 in the same batch: bob must rename first.
     let c = |ids: &[SessionId]| chan("#c", &ids.iter().map(|i| (*i, PLAIN)).collect::<Vec<_>>());
     let shown = view(&[(ME, "Guest-0"), (BOB, "bob")], vec![c(&[ME, BOB])]);
     let target = view(&[(ME, "bob"), (BOB, "Guest-1")], vec![c(&[ME, BOB])]);

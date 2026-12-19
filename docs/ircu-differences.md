@@ -16,9 +16,10 @@ This page lists what differs on purpose. There are three kinds:
 
 - **Netsplits and netjoins.** A split server's users disappear with IRCu's `*.net *.split` QUITs, and the merge
   follows IRCu's rules: the older channel wins, the newer side loses its modes, key, limit, bans and topic and its
-  members' ops and voices, Net Riders are kicked, and a nick collision kills the loser (as IRCu does, not a guest
-  rename). One refinement: for channels of equal timestamp the merge is three-way against the state before the split, so
-  one-sided removals (`-i`, an unban, `-k`) survive and members who were opped in the older instance keep their op.
+  members' ops and voices, Net Riders are kicked, and a nick collision kills the loser as IRCu does. Two servers that
+  accept the same nick at once, before either hears of the other, collide the same way. One refinement: for channels
+  of equal timestamp the merge is three-way against the state before the split, so one-sided removals (`-i`, an
+  unban, `-k`) survive and members who were opped in the older instance keep their op.
   Where ircu3 meets a real ircu2 server (the P10 gateway), the strict IRCu outcome is used.
 - **A lagging server is not split at once.** For the first seconds of silence the server's users stay on the network
   and clients see no `QUIT`; the full netsplit follows after twice the ping frequency (see

@@ -109,6 +109,7 @@ impl FakeService {
                 Some((p, id)) if p == password => SaslVerdict::Success {
                     account: authcid.clone(),
                     account_id: *id,
+                    account_flags: 0,
                 },
                 _ => SaslVerdict::Failure,
             },
@@ -116,6 +117,7 @@ impl FakeService {
                 Some(account) => SaslVerdict::Success {
                     account: account.clone(),
                     account_id: self.accounts.get(account).map_or(0, |a| a.1),
+                    account_flags: 0,
                 },
                 None => SaslVerdict::Failure,
             },

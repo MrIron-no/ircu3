@@ -52,6 +52,7 @@ pub(super) fn parity_mesh() -> Mesh {
 fn introduce(s: u8, nick: &str) -> InjectOp {
     InjectOp::Introduce {
         account_id: 0,
+        account_flags: 0,
         session: sid(s),
         nick: nick.into(),
         ident: "i".into(),

@@ -360,6 +360,7 @@ impl Mesh {
                         } if password == PASSWORD => AuthResult::Success {
                             account: authcid,
                             account_id: 0,
+                            account_flags: 0,
                             oper: None,
                         },
                         _ => AuthResult::Failure,

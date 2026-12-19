@@ -114,8 +114,9 @@ These arrive with live events on or off (`set_live_events`).
    `cfg.network_cache()` gives one (below). The runner dials the hubs; the node joins and catches up.
 3. **`Event::Ready`**: introduce your pseudo-users. A restart is a new incarnation: the network quits the old
    incarnation's pseudo-users (`ServerRestarted`), and `Ready` waits until that has applied, so their nicks are free
-   again (an introduction reusing a nick still taken would get a `Guest-…` nick). Introduce them again on every
-   `Ready` (check `pseudo_users()` first: after a heal or a restore they are still there).
+   again (an introduction reusing a nick still taken would be a nick collision, which kills the newer of two users as
+   IRCu does). Introduce them again on every `Ready` (check `pseudo_users()` first: after a heal or a restore they
+   are still there).
 4. **Run**: follow `Final`/`FinalReset` and read `final_state()`; answer `Message`, `Directed`, `Check`, `Sasl`; act
    with the calls above.
 5. **Splits**: you stay with your hubs' side. The other side's clients see your pseudo-users quit (a services split)

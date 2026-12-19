@@ -116,6 +116,7 @@ fn introduce(i: u64) -> (SessionId, Payload) {
     let sid = SessionId(u128::from(i) + 1);
     let payload = Payload::UserIntroduce {
         account_id: 0,
+        account_flags: 0,
         session: sid,
         nick: format!("nick{i}"),
         ident: format!("~u{i}"),
@@ -164,6 +165,7 @@ fn add_glines(state: &mut State, n: usize) {
 fn add_oper(state: &mut State) {
     let intro = Payload::UserIntroduce {
         account_id: 0,
+        account_flags: 0,
         session: OPER,
         nick: "oper".into(),
         ident: "oper".into(),

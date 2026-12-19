@@ -272,10 +272,10 @@ fn join_to_a_channel_kept_by_soft_users_gets_no_op_and_is_checked() {
     );
 }
 
-/// A soft user keeps its nick: another user's change to it loses as any collision in apply does (the node refuses
-/// it with 433 before it is an event).
+/// A nick claim onto a soft user's nick collides as with any holder (`m_nick.c` 408-497): in the same second both
+/// are killed, and the soft user's kill leaves its tombstone, so the kill stands when its side merges back.
 #[test]
-fn soft_nicks_stay_reserved() {
+fn claiming_a_soft_users_nick_collides() {
     let (a, _) = sides();
     let s = run(
         a,
@@ -289,9 +289,10 @@ fn soft_nicks_stay_reserved() {
             },
         )],
     );
-    assert_ne!(rules::casefold_rfc1459(&s.users[&ALICE].nick), "bob");
-    assert_eq!(s.nicks["bob"], BOB);
-    assert_eq!(s.users[&BOB].nick, "bob");
+    assert!(!s.users.contains_key(&ALICE));
+    assert!(!s.users.contains_key(&BOB));
+    assert!(!s.nicks.contains_key("bob"));
+    assert!(s.soft_kills.contains_key(&BOB));
 }
 
 /// The `Netsplit` removes exactly the users of the named soft servers, as the `Partition` used to (emptied channels

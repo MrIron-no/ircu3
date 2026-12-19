@@ -380,7 +380,8 @@ requires them all equal, and equal to what the peer's tree believes; it also req
 the peer (unparsable lines, wrong direction).
 
 Cases: burst both ways, TS wars at link time and steady state (older/equal/newer both directions), Net Rider both
-directions, nick collisions crossing on the link (different/same user@IP, equal TS, crossing nick changes), a mesh
+directions, nick collisions crossing on the link (different/same user@IP, equal TS, crossing nick changes), mesh
+nick collisions the tree sees as the gateway's `KILL` (two hubs accepting one nick at once, and a heal), a mesh
 split and 3-way heal with P10 members, the border crashing, restarting, cut, SQUIT by the hub and hot reloaded, a hub
 split cutting the border off, signed configs moving the border (nobody takes over), GNUWorld flows, directed
 messages, registration checks against a ccontrol-like service ("Registration checks" below), the gateway and the

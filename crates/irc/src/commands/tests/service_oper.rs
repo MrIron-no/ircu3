@@ -25,6 +25,18 @@ fn login_with_id(
     account_id: u64,
     oper: Option<ServiceOper>,
 ) -> Vec<ServerOutput> {
+    login_with_meta(h, conn, account, account_id, 0, oper)
+}
+
+/// [`login`] with the backend's account id and flags.
+fn login_with_meta(
+    h: &mut H,
+    conn: ConnId,
+    account: &str,
+    account_id: u64,
+    account_flags: u64,
+    oper: Option<ServiceOper>,
+) -> Vec<ServerOutput> {
     h.send(conn, "AUTHENTICATE PLAIN");
     let payload = BASE64.encode(format!("\0{account}\0secret"));
     let data = format!("AUTHENTICATE {payload}\r\n").into_bytes();
@@ -41,6 +53,7 @@ fn login_with_id(
     let result = AuthResult::Success {
         account: account.to_string(),
         account_id,
+        account_flags,
         oper,
     };
     let out = h.server.handle(
@@ -223,4 +236,42 @@ fn the_backend_account_id_is_replicated() {
     register(&mut h, c, "carol");
     let session = h.server.session_of(c).expect("registered");
     assert_eq!(h.server.state().users[&session].account_meta.id, 0);
+}
+
+/// The backend's account flags (ircu2 `acc_flags`) go with the id: in the introduction for a login before
+/// registration (`account:id:flags`, `s_user.c` 1360-1366), in the `UserAccount` for one after (`AC <user> <account>
+/// <id> <flags>`). Clients see none of them; the replicated user holds them.
+#[test]
+fn the_backend_account_flags_are_replicated() {
+    let mut h = H::ready();
+    let a = open(&mut h, 1);
+    login_with_meta(&mut h, a, "alice", 4242, 9, None);
+    register(&mut h, a, "alice");
+    let session = h.server.session_of(a).expect("registered");
+    let user = &h.server.state().users[&session];
+    assert_eq!(
+        user.account_meta,
+        ircu3_core::state::AccountMeta { id: 4242, flags: 9 }
+    );
+    let events = h.server.node().audit(0).events;
+    assert!(
+        events.iter().any(|e| matches!(
+            &e.payload,
+            ircu3_core::event::Payload::UserIntroduce {
+                account_id: 4242,
+                account_flags: 9,
+                ..
+            }
+        )),
+        "the introduction carries the id and flags"
+    );
+
+    let b = open(&mut h, 2);
+    register(&mut h, b, "bob");
+    login_with_meta(&mut h, b, "bob", 77, 3, None);
+    let session = h.server.session_of(b).expect("registered");
+    assert_eq!(
+        h.server.state().users[&session].account_meta,
+        ircu3_core::state::AccountMeta { id: 77, flags: 3 }
+    );
 }

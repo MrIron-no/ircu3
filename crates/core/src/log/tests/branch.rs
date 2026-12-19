@@ -359,10 +359,9 @@ fn merge_places_post_cut_events_after_itself() {
     insert_all(&mut n1, &sp.post[2..]);
     assert_eq!(n1.index[&sp.post[2].id()], Some(key(O4, 210, 0)));
     assert_eq!(n1.state(), &sp.expected());
-    // frank (190) took the nick before O2's change (195), which became a guest nick.
-    let u2 = &n1.state().users[&sid(2)];
-    assert_ne!(u2.nick, "frank");
-    assert_eq!(n1.state().users[&sid(6)].nick, "frank");
+    // frank (190) took the nick in the same second as O2's change to it (195): the nick collision killed both.
+    assert!(!n1.state().users.contains_key(&sid(2)));
+    assert!(!n1.state().users.contains_key(&sid(6)));
     assert_eq!(n1.counters().merges_applied, 1);
     check(&n1);
 }

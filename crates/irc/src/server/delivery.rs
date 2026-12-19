@@ -556,6 +556,12 @@ impl Server {
             });
         }
         let burst = self.merge_hints(events, &mut hints);
+        // Users a nick collision removed (a claim in the log, a P10 `NICK`, a merge): IRCu's kill.
+        hints.add_nick_kills(
+            self.node.state(),
+            self.now.wall_ms,
+            &self.cfg.his.servername,
+        );
         // Operator kills quit their victims with IRCu's reason; their own clients are closed below.
         let kills: BTreeMap<SessionId, AppliedKill> = self
             .applied_kills(events)
@@ -584,10 +590,13 @@ impl Server {
         let visible = self.node.shown();
         let state = self.node.state();
         // C1: narrowed to what the events name unless the state may have changed by more (`view::scope`).
-        let full =
-            std::mem::take(&mut self.views_full) || self.views_visible.as_ref() != Some(visible);
+        let nick_kills = state.nick_kills.recorded();
+        let full = std::mem::take(&mut self.views_full)
+            || self.views_visible.as_ref() != Some(visible)
+            || self.views_nick_kills != nick_kills;
         if full {
             self.views_visible = Some(visible.clone());
+            self.views_nick_kills = nick_kills;
         }
         let scope = if full { None } else { Scope::of_events(events) };
         let mut narrow = scope.as_ref().map(|s| Narrow::new(state, visible, s));
@@ -695,7 +704,7 @@ impl Server {
                 Narrowed::Full => {}
             }
             let Some(target) = project(state, visible, me) else {
-                // Lost a nick collision at a merge: closed below, at once (IRCu's KILL), not left frozen.
+                // Lost a nick collision: closed below, at once (IRCu's KILL), not left frozen.
                 if let Some(reason) = hints
                     .kills
                     .get(&me)
@@ -1054,7 +1063,7 @@ impl Server {
         });
     }
 
-    /// The session of `conn` lost a nick collision at a merge (ircu2 `m_nick.c` 488-497): `436`, then
+    /// The session of `conn` lost a nick collision (ircu2 `m_nick.c` 488-497): `436`, then
     /// `ERROR :Closing Link: <nick> by <servername> (<reason>)`, and the connection closes. The session is already gone
     /// from the state: nothing to quit. The killer is `&me` (`m_nick.c` 495), which `exit_client` names as itself:
     /// `cli_name(IsServer(killer) ? &his : killer)` (`s_misc.c` 433-435) takes the HIS name only for another server

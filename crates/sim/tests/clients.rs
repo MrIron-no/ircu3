@@ -72,6 +72,9 @@ struct Client {
     last_from: BTreeMap<u64, u64>,
     /// Casefolded nicks seen leaving with a split `QUIT` since the last reset.
     split_quits: BTreeSet<String>,
+    /// Casefolded nicks seen killed by a nick collision (`QUIT :Killed (<server> (<IRCu's reason>))`) since the last
+    /// reset: a nick race the clients started before a quiet split may still kill a co-member during it.
+    collision_quits: BTreeSet<String>,
     /// The last lines sent and received, for failure reports.
     recent: VecDeque<String>,
 }
@@ -259,6 +262,7 @@ impl Run {
                 sent: 0,
                 last_from: BTreeMap::new(),
                 split_quits: BTreeSet::new(),
+                collision_quits: BTreeSet::new(),
                 recent: VecDeque::new(),
             },
         );
@@ -338,6 +342,14 @@ impl Run {
                 {
                     self.stats.split_quits += 1;
                     c.split_quits.insert(casefold_rfc1459(n));
+                }
+                if line.params.first().is_some_and(|r| {
+                    r.starts_with("Killed (")
+                        && (r.ends_with(" (overruled by older nick))")
+                            || r.ends_with(" (nick collision from same user@host))"))
+                }) && let Some(n) = prefix_nick(&line)
+                {
+                    c.collision_quits.insert(casefold_rfc1459(n));
                 }
             }
             "PRIVMSG" => {
@@ -567,13 +579,14 @@ impl Run {
     }
 
     /// Splits one hub and its leaf from the rest with no commands sent; every client must see each co-member on
-    /// the other side leave with the split reason.
+    /// the other side leave with the split reason, or killed by a nick collision of a race started before the split.
     fn quiet_split(&mut self) {
         let i = self.rng.random_range(0..HUBS.len());
         let side_a = [HUBS[i].to_string(), LEAVES[i].to_string()];
         let mut expected: Vec<(ConnId, String)> = Vec::new();
         for c in self.clients.values_mut() {
             c.split_quits.clear();
+            c.collision_quits.clear();
         }
         for c in self.clients.values() {
             if self.world.client_closed(c.conn).is_some() || !c.registered {
@@ -603,7 +616,8 @@ impl Run {
         let now_ms = (self.world.now().mono_ns - self.t0_ns) / 1_000_000;
         self.run_polled(now_ms + SPLIT_MS);
         for (conn, nick) in &expected {
-            if !self.clients[conn].split_quits.contains(nick) {
+            let c = &self.clients[conn];
+            if !c.split_quits.contains(nick) && !c.collision_quits.contains(nick) {
                 self.fail_for(
                     Some(*conn),
                     &format!(

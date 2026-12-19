@@ -451,6 +451,7 @@ fn enable_limits_sessions_per_account() {
 fn introduce(sid: SessionId, nick: &str, account: Option<&str>, uplinks: &[u32]) -> Payload {
     Payload::HydraIntroduce {
         account_id: 0,
+        account_flags: 0,
         session: sid,
         nick: nick.into(),
         ident: "id".into(),
@@ -1474,7 +1475,7 @@ fn merge_nick_collision_kill_ends_the_whole_session() {
     other.nick_ts = Stamp::ZERO;
     let mut a = a;
     a.users.get_mut(&U).expect("U").nick_ts = Stamp {
-        wall_ms: 5,
+        wall_ms: 5_000,
         counter: 0,
         server: ServerId(1),
         incarnation: Incarnation(1),

@@ -80,14 +80,17 @@ fn plain_through_the_services_before_registration() {
         let user = &server.state().users[&s];
         assert_eq!(user.account.as_deref(), Some("alice"));
         assert_eq!(user.account_meta.id, 42);
+        assert_eq!(user.account_meta.flags, 3);
     }
-    // The services see the account and its id in the user's introduction (ircu2 `umode_str`, `s_user.c` 1352-1377).
+    // The services see the account, its id and flags in the user's introduction (ircu2 `umode_str`, `s_user.c`
+    // 1352-1377).
     b.advance(b.now_ms + 1_000);
     let n = b.numeric(s);
     let link = b.take_link();
     assert!(
-        link.iter()
-            .any(|l| l.starts_with("AE N alice ") && l.contains(" +r alice:42 ") && l.contains(&n)),
+        link.iter().any(|l| l.starts_with("AE N alice ")
+            && l.contains(" +r alice:42:3 ")
+            && l.contains(&n)),
         "{link:?}"
     );
 }

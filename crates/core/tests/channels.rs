@@ -1192,7 +1192,7 @@ fn user_mode_respects_the_generation_fence() {
 }
 
 #[test]
-fn register_creates_user_with_realname_account_and_guest_rules() {
+fn register_creates_user_with_realname_account_and_collision_rules() {
     let mut h = alice_bob();
     h.at(OB, 20, register(CAROL, "Carol", Some("acct")))
         .at(OB, 21, register(DAVE, "ALICE", None))
@@ -1219,14 +1219,12 @@ fn register_creates_user_with_realname_account_and_guest_rules() {
             Generation(0)
         )
     );
-    // Dave lost "alice": the guest form is "Guest-" + first 12 hex of dae0000000000000...
-    assert_eq!(
-        st.users.get(&DAVE).map(|u| u.nick.as_str()),
-        Some("Guest-dae000000000")
-    );
-    assert_eq!(st.nicks.get("guest-dae000000000"), Some(&DAVE));
+    // Dave asked for "alice" in the same second Alice took it, as another user: a nick collision kills both
+    // (`m_nick.c` 446-497).
+    assert!(!st.users.contains_key(&DAVE));
+    assert!(!st.users.contains_key(&ALICE));
     assert_eq!(st.nicks.get("carol"), Some(&CAROL));
-    assert_eq!(st.nicks.len(), 4);
+    assert_eq!(st.nicks.len(), 2);
 }
 
 #[test]
@@ -1244,21 +1242,6 @@ fn register_from_restarted_incarnation_is_ignored() {
     let st = h.run();
     assert!(!st.users.contains_key(&CAROL));
     assert!(!st.users.contains_key(&BOB));
-}
-
-#[test]
-fn register_taking_a_foreign_fallback_gets_guest() {
-    let mut h = alice_bob();
-    h.at(
-        OB,
-        20,
-        register(CAROL, "Guest-b0b00000000000000000000000000002", None),
-    );
-    let st = h.run();
-    assert_eq!(
-        st.users.get(&CAROL).map(|u| u.nick.as_str()),
-        Some("Guest-ca7010000000")
-    );
 }
 
 // ---- Generation fence ----
@@ -1417,6 +1400,7 @@ fn split_older_side_keeps_ops_in_both_orders() {
 fn introduce(s: SessionId, nick: &str, account: Option<&str>, tls: bool) -> Payload {
     Payload::UserIntroduce {
         account_id: 0,
+        account_flags: 0,
         session: s,
         nick: nick.into(),
         ident: nick[..1].into(),

@@ -105,6 +105,7 @@ fn service_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
             tls,
             invisible,
             account_id,
+            account_flags,
             // A pseudo-user is never a Hydra session: a service member introduces it as an ordinary user.
             hydra: _,
         } => (
@@ -120,6 +121,7 @@ fn service_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
                 tls,
                 invisible,
                 account_id,
+                account_flags,
             },
             Some(session),
         ),

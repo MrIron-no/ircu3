@@ -18,10 +18,10 @@ use crate::ids::SessionId;
 use crate::oper::OperGrant;
 use crate::p10::UserOpMode;
 use crate::rules;
-use crate::state::{State, User, UserModes};
+use crate::state::{AccountMeta, State, User, UserModes};
 
-/// `UserIntroduce`: as `UserRegister` (`apply::user_connect`), plus the IP, the account's id (`account` is the name
-/// and the id), the user modes after `+i` and `+z` from `tls`.
+/// `UserIntroduce`: as `UserRegister` (`apply::user_connect`, which settles a nick collision by the IP too), plus the
+/// IP, the account's id and flags (`account` is the name with them), the user modes after `+i` and `+z` from `tls`.
 /// The shown `+o` (`UserModes::pseudo_oper`) is kept only from a service member (a pseudo-user).
 /// A user an active G-line matches at the event's stamp is not introduced (ircu2 refuses it at connect and kills it
 /// at a burst).
@@ -35,7 +35,7 @@ pub(crate) fn introduce(
     host: &str,
     ip: &str,
     realname: &str,
-    account: Option<(&str, u64)>,
+    account: Option<(&str, AccountMeta)>,
     umodes: UserModes,
     tls: bool,
     invisible: bool,
@@ -43,7 +43,10 @@ pub(crate) fn introduce(
     if state.users.contains_key(&session) {
         return;
     }
-    let (account, account_id) = (account.map(|(a, _)| a), account.map_or(0, |(_, id)| id));
+    let (account, account_meta) = (
+        account.map(|(a, _)| a),
+        account.map(|(_, m)| m).unwrap_or_default(),
+    );
     let candidate = User {
         nick: nick.to_owned(),
         ident: ident.to_owned(),
@@ -63,17 +66,14 @@ pub(crate) fn introduce(
         silence: Vec::new(),
         resume: None,
         bot: false,
-        account_meta: crate::state::AccountMeta {
-            id: account_id,
-            flags: 0,
-        },
+        account_meta,
         connected_ms: event.stamp.wall_ms,
     };
     if glined(state, &candidate, event.stamp.wall_ms) {
         return;
     }
     apply::user_connect(
-        state, event, session, nick, ident, host, realname, account, invisible,
+        state, event, session, nick, ident, host, ip, realname, account, invisible,
     );
     let host_hiding = rules::settings(state).host_hiding;
     // The shown `+o` of a pseudo-user: only a service member's (its grant's `umodes` was checked by `service::check`).
@@ -83,7 +83,7 @@ pub(crate) fn introduce(
         .is_some_and(|n| crate::service::is_service(n, event.origin.server));
     if let Some(user) = state.users.get_mut(&session) {
         user.ip = ip.to_owned();
-        user.account_meta.id = account_id;
+        user.account_meta = account_meta;
         user.umodes = UserModes {
             tls,
             hidden_host: umodes.hidden_host && host_hiding,
