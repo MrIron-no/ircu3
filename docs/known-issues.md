@@ -49,7 +49,8 @@ receiving server cannot tell a crossing from an ordinary change. ircu3 keeps irc
 does not detect crossings.
 
 **What a network sees.** Rarely, after such a crossing, one channel differs between a mesh client's view and a P10
-client's (a mode, a topic time, an op). The next change to that channel from either side sets it right on both.
+client's (a mode, a topic time, an op). It stays until a later change from either side sets that value again, as
+between two ircu2 servers.
 
 **How it is tested.** The P10 border fuzz (`p10_fuzz`) checks that both sides hold exactly the same state after
 every settle point. It spaces a channel change from the other side's last change of that channel by the link lag
