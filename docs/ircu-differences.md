@@ -42,6 +42,9 @@ This page lists what differs on purpose. There are three kinds:
 
 ### Channels
 
+- **Replies for a secret or private channel a client is not on.** `NAMES` ends with `366` (`End of /NAMES list.`),
+  where ircu2 sends nothing at all (`ircd/m_names.c`), and `TOPIC` answers `403` (`No such channel`) as RFC 2811
+  asks, where ircu2 answers `442` (`ircd/m_topic.c`). Neither reply shows anything about the channel.
 - **No `&` channels.** Server-local channels do not exist and there is no switch for them. ircu3 behaves like ircu2
   with `LOCAL_CHANNELS` off: `005` has `CHANTYPES=#`, `JOIN &x` is `403`, and every other command treats an `&` name as
   a channel that does not exist. The `HIS_WHOIS_LOCALCHAN` feature does not exist either.

@@ -2093,7 +2093,7 @@ async fn oper_suite(
             &yl,
             &show(&want),
             &show(&got),
-            want.is_some() && want == got,
+            want.is_some() && same_gline(&want, &got),
         );
         s.c[x].send(&format!("GLINE -{mask} *"));
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2106,10 +2106,28 @@ async fn oper_suite(
             &yl,
             &show(&want),
             &show(&got),
-            want == got,
+            same_gline(&want, &got),
         );
     }
     Ok(())
+}
+
+/// Two `STATS g` lines show the same G-line: equal word for word, except that a number may differ by one. P10 carries
+/// a G-line's expiry and lifetime as seconds from now (`ircd/m_gline.c`), so each server's absolute times depend on
+/// the second it received the line, and two ircu2 servers can differ by one second the same way.
+fn same_gline(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let (a, b): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect());
+            a.len() == b.len()
+                && a.iter().zip(&b).all(|(x, y)| {
+                    x == y
+                        || matches!((x.parse::<i64>(), y.parse::<i64>()), (Ok(x), Ok(y)) if (x - y).abs() <= 1)
+                })
+        }
+        _ => false,
+    }
 }
 
 /// The stage-2 netsplit of leaf2 (E's server) and its netjoin, as ircu2 and the mesh see them.
