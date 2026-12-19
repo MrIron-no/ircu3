@@ -63,6 +63,7 @@ fn propose(w: &mut World, config: NetConfig) {
             request: RequestId(1 << 40 | version),
             signature: config.sign(&SECRET),
             config,
+            expect_head: None,
         },
     )
     .expect("h2 exists");

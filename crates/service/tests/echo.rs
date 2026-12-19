@@ -279,6 +279,7 @@ async fn the_echo_service_answers_a_message_over_an_in_process_mesh() {
                 request: RequestId(1),
                 config: c,
                 signature,
+                expect_head: None,
             }),
         );
     })

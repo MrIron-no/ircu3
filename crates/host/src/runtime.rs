@@ -104,7 +104,7 @@ use ircu3_irc::oper::{OperRequest, OperResult};
 use ircu3_irc::sasl::{AuthRequest, AuthResult};
 use ircu3_irc::server::{ClientInfo, ConnId, PeerInfo, Server, ServerTimer, is_server_request};
 use ircu3_node::config::{NetworkConfig, NodeConfig, Peer};
-use ircu3_node::io::{AuditPage, InjectOp, LinkId, NodeSnapshot, RequestId};
+use ircu3_node::io::{AuditPage, ExpectHead, InjectOp, LinkId, NodeSnapshot, RequestId};
 #[cfg(test)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -153,7 +153,7 @@ pub use clock::{Clock, Timers, hydra_seed, unix_ms};
 use dialer::dial_supervisor;
 #[cfg(feature = "test-control")]
 pub use handle::{DroppedLink, REASON_DROPPED};
-pub use handle::{InjectOutcome, RuntimeHandle, RuntimeStopped};
+pub use handle::{InjectOutcome, NetworkHead, RuntimeHandle, RuntimeStopped};
 #[allow(unused_imports)]
 pub use handover::{AdoptError, AdoptOptions, ExportError, FreezeError, Frozen, Handles};
 use link::{accept_loop, accept_unless_paused, pump_link, read_failed, run_link, write_failed};
@@ -398,6 +398,7 @@ enum Command {
     ProposeNetwork {
         config: Box<NetConfig>,
         signature: Vec<u8>,
+        expect_head: Option<ExpectHead>,
         reply: oneshot::Sender<InjectOutcome>,
         created: oneshot::Sender<(OriginId, u64)>,
     },
@@ -408,6 +409,11 @@ enum Command {
     /// (`crate::bootstrap`) and the seed-mode cache.
     NetworkChain {
         reply: oneshot::Sender<Vec<ChainEntry>>,
+    },
+    /// The applied network config (`State::network`) and the id of its chain head, read in one step; `None` before
+    /// any config was signed.
+    NetworkHead {
+        reply: oneshot::Sender<Option<NetworkHead>>,
     },
     Audit {
         since: u64,
@@ -441,6 +447,7 @@ impl std::fmt::Debug for Command {
             }
             Command::Snapshot { .. } => write!(f, "Snapshot"),
             Command::NetworkChain { .. } => write!(f, "NetworkChain"),
+            Command::NetworkHead { .. } => write!(f, "NetworkHead"),
             Command::Audit { since, .. } => write!(f, "Audit({since})"),
             Command::Reconfigure { motd_only, .. } => {
                 write!(f, "Reconfigure(motd_only={motd_only})")

@@ -147,6 +147,7 @@ fn world(seed: u64) -> World {
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");

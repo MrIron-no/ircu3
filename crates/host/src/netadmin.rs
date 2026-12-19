@@ -1,6 +1,6 @@
 //! The network admin's tools for the signed network config:
-//! `ircd network keygen` and `ircd network sign`, and the signed config file format that
-//! `POST /network-config` takes.
+//! `ircd network keygen`, `ircd network sign`, `ircd network export` and `ircd network diff`, and the signed config
+//! file format that `POST /network-config` takes.
 //!
 //! - **Admin key**: an ed25519 key pair. The 32-byte secret key is kept in a file as 64 hex
 //!   digits (whitespace around them ignored); the public key goes into every member's
@@ -12,7 +12,8 @@
 //!   `network.toml` (`ban_exceptions = true` enables channel `+e`; the IRCv3 extras of: `setname`,
 //!   `bot_mode`, `monitor`, `standard_replies`, `sts`; `opmode`, the client OPMODE of operator classes; every feature is
 //!   off when absent), the optional
-//!   `[limits]` table (`nicklen = 1..=15`, IRCu's `NICKLEN`, default 12) and the optional
+//!   `[limits]` table (`nicklen = 1..=15`, IRCu's `NICKLEN`, default 12), the optional `[quorum]` table
+//!   (`suspend_ms`, `floor_votes`) and the optional
 //!   `[settings]` table (`host_hiding` (true), `hidden_host` (`users.undernet.org`),
 //!   `hidden_ip` (`127.0.0.1`), IRCu's `HOST_HIDING`, `HIDDEN_HOST`, `HIDDEN_IP`) and the optional
 //!   `[jupe]` table (`nick = "a,b"` or a list: the network's nick jupes, IRCu's
@@ -22,6 +23,8 @@
 //!   (the P10 link: `name`, `numeric`, `description`, `gateway`, `uplinks`, `oper_class`, `uworld`, `servers`;
 //!   none when absent), and the optional `[[registration.check]]`, `[sline]` and `[[service]]` tables. A complete,
 //!   commented example is `examples/network.toml`. `signature` is the ed25519 signature of its canonical encoding (`NetConfig::sign`).
+//! - **Export** ([`to_network_toml`]): every config has a `network.toml` that signs back to it (version and admin
+//!   key aside), so a network's running config can replace a stale local file. Comments are not kept.
 
 use std::fs;
 use std::io::Write;
@@ -125,23 +128,176 @@ pub fn read_secret(path: &Path) -> anyhow::Result<[u8; 32]> {
 pub fn sign_file(path: &Path, version: u64, secret: &[u8; 32]) -> anyhow::Result<SignedConfig> {
     let text =
         fs::read_to_string(path).with_context(|| format!("{}: cannot read", path.display()))?;
-    let network = config::parse_network(path, &text)?;
-    let mut config = network.to_net_config(version, netconfig::public_key(secret));
-    config.features = config::parse_network_features(path, &text)?;
-    config.limits = config::parse_network_limits(path, &text)?;
-    config.settings = config::parse_network_settings(path, &text)?;
-    config.nick_jupes = config::parse_network_nick_jupes(path, &text)?;
-    config.oper_classes = config::parse_network_oper_classes(path, &text)?;
-    config.p10 = config::parse_network_p10(path, &text)?.map(Box::new);
-    config.registration_checks = config::parse_network_registration_checks(path, &text)?;
-    config.sline = config::parse_network_sline(path, &text)?;
-    config.services = config::parse_network_services(path, &text)?;
+    let config = net_config_from_toml(path, &text, version, netconfig::public_key(secret))?;
+    sign(config, secret).with_context(|| path.display().to_string())
+}
+
+/// The config the `network.toml` text describes, as config `version` whose next config `admin_key` must sign: the
+/// members, links and every optional table (see the module docs), pins lowercased. Not checked: [`sign`] does that.
+/// `path` is used in error messages only.
+pub fn net_config_from_toml(
+    path: &Path,
+    text: &str,
+    version: u64,
+    admin_key: [u8; 32],
+) -> anyhow::Result<NetConfig> {
+    let network = config::parse_network(path, text)?;
+    let mut config = network.to_net_config(version, admin_key);
+    config.features = config::parse_network_features(path, text)?;
+    config.limits = config::parse_network_limits(path, text)?;
+    config.quorum = config::parse_network_quorum(path, text)?;
+    config.settings = config::parse_network_settings(path, text)?;
+    config.nick_jupes = config::parse_network_nick_jupes(path, text)?;
+    config.oper_classes = config::parse_network_oper_classes(path, text)?;
+    config.p10 = config::parse_network_p10(path, text)?.map(Box::new);
+    config.registration_checks = config::parse_network_registration_checks(path, text)?;
+    config.sline = config::parse_network_sline(path, text)?;
+    config.services = config::parse_network_services(path, text)?;
     for m in &mut config.members {
         for pin in m.cert_sha256.iter_mut().chain(m.key_sha256.iter_mut()) {
             *pin = pin.to_ascii_lowercase();
         }
     }
-    sign(config, secret).with_context(|| path.display().to_string())
+    Ok(config)
+}
+
+/// `config` as `network.toml` text that [`net_config_from_toml`] reads back as exactly `config` (given its version
+/// and admin key, which the file does not carry): every member with its votes written out, every link, and every
+/// optional table that is not at its default. Comments and layout of a hand-written file are not kept. `Err` if the
+/// config cannot be written losslessly (an operator class scoped to a server that is no member, privileges no
+/// longer known), which a config that passed `NetConfig::check` never is.
+pub fn to_network_toml(config: &NetConfig) -> anyhow::Result<String> {
+    use std::fmt::Write as _;
+    use toml::Value;
+
+    let text = |s: &str| Value::String(s.to_owned()).to_string();
+    let list = |items: &[String]| {
+        Value::Array(items.iter().cloned().map(Value::String).collect()).to_string()
+    };
+    let mut out = format!(
+        "# The network config of {}, version {}, exported.\n# The next config must be signed by admin key {}.\n\n",
+        config.name,
+        config.version,
+        hex::encode(config.admin_key)
+    );
+    let _ = writeln!(out, "[network]\nname = {}", text(&config.name));
+    out.push_str("casemapping = \"rfc1459\"\n");
+    for m in &config.members {
+        let role = match m.role {
+            netconfig::NetRole::Hub => "hub",
+            netconfig::NetRole::Leaf => "leaf",
+            netconfig::NetRole::Service => "service",
+            netconfig::NetRole::Gateway => "gateway",
+        };
+        let _ = write!(
+            out,
+            "\n[[member]]\nname = {}\nid = {}\nrole = \"{role}\"\n",
+            text(&m.name),
+            m.id.0
+        );
+        if let Some(address) = &m.address {
+            let _ = writeln!(out, "address = {}", text(address));
+        }
+        for (key, pins) in [
+            ("cert_sha256", &m.cert_sha256),
+            ("key_sha256", &m.key_sha256),
+        ] {
+            match pins.as_slice() {
+                [] => {}
+                [one] => {
+                    let _ = writeln!(out, "{key} = {}", text(one));
+                }
+                many => {
+                    let _ = writeln!(out, "{key} = {}", list(many));
+                }
+            }
+        }
+        let _ = writeln!(out, "votes = {}", m.votes);
+        if let Some(address) = &m.client_address {
+            let _ = writeln!(out, "client_address = {}", text(address));
+        }
+    }
+    for l in &config.links {
+        let _ = write!(out, "\n[[link]]\na = {}\nb = {}\n", text(&l.a), text(&l.b));
+    }
+    if config.features != netconfig::NetFeatures::default() {
+        out.push_str(&table("features", &config.features)?);
+    }
+    if config.limits != netconfig::NetLimits::default() {
+        out.push_str(&table("limits", &config.limits)?);
+    }
+    if config.quorum != netconfig::NetQuorum::default() {
+        out.push_str(&table("quorum", &config.quorum)?);
+    }
+    if config.settings != netconfig::NetSettings::default() {
+        out.push_str(&table("settings", &config.settings)?);
+    }
+    if !config.nick_jupes.is_empty() {
+        let _ = write!(out, "\n[jupe]\nnick = {}\n", list(&config.nick_jupes));
+    }
+    if config.oper_classes != ircu3_core::oper::default_oper_classes() {
+        if config.oper_classes.is_empty() {
+            // An empty table: no class at all (no table: the default classes).
+            out.push_str("\n[oper_class]\n");
+        }
+        for class in &config.oper_classes {
+            let privs: Vec<String> = class
+                .privs
+                .iter()
+                .map(|p| p.name().to_ascii_lowercase())
+                .collect();
+            let scope = match &class.scope {
+                ircu3_core::oper::OperScope::Network => text("network"),
+                ircu3_core::oper::OperScope::Servers(ids) => {
+                    let names = ids
+                        .iter()
+                        .map(|&id| {
+                            config.member(id).map(|m| m.name.clone()).with_context(|| {
+                                format!("oper_class {}: server {} is no member", class.name, id.0)
+                            })
+                        })
+                        .collect::<anyhow::Result<Vec<String>>>()?;
+                    list(&names)
+                }
+            };
+            let _ = write!(
+                out,
+                "\n[oper_class.{}]\nprivs = {}\nscope = {scope}\n",
+                class.name,
+                list(&privs)
+            );
+        }
+    }
+    if let Some(p10) = &config.p10 {
+        out.push_str(&table("p10", p10.as_ref())?);
+    }
+    for check in &config.registration_checks {
+        out.push_str(&table("[registration.check]", check)?);
+    }
+    if let Some(sline) = &config.sline {
+        out.push_str(&table("sline", sline)?);
+    }
+    for grant in &config.services {
+        out.push_str(&table("[service]", grant)?);
+    }
+    let back = net_config_from_toml(
+        Path::new("network.toml"),
+        &out,
+        config.version,
+        config.admin_key,
+    )
+    .context("the exported network.toml does not read back")?;
+    ensure!(
+        back == *config,
+        "the network config cannot be written as network.toml without loss"
+    );
+    Ok(out)
+}
+
+/// `value` as the `network.toml` table `[name]` (`[[name]]` for an entry of an array of tables, `name` given as
+/// `[name]`), through its human-readable serde form, the one the parser reads.
+fn table<T: Serialize>(name: &str, value: &T) -> anyhow::Result<String> {
+    Ok(format!("\n[{name}]\n{}", toml::to_string(value)?))
 }
 
 /// The current time in Unix milliseconds: the version `ircd network sign` gives a config by default.
@@ -177,13 +333,151 @@ pub fn signing_version(
 }
 
 /// The version of the newest config in the file at `path`: a chain document (`GET /network-chain`, a node's
-/// network cache) or one signed config as `ircd network sign` writes it; `None` for an empty chain. Only the
-/// versions are read: nothing is verified (`ircd network verify` does that).
+/// network cache), the running config (`GET /network-config`) or one signed config as `ircd network sign` writes it;
+/// `None` for an empty chain. Only the versions are read: nothing is verified (`ircd network verify` does that).
 pub fn current_version(path: &Path) -> anyhow::Result<Option<u64>> {
     let bytes = fs::read(path).with_context(|| format!("{}: cannot read", path.display()))?;
+    if let Some(running) = running_config(&bytes).with_context(|| path.display().to_string())? {
+        return Ok(Some(running.config.version));
+    }
     let chain =
         crate::netverify::parse_chain(&bytes).with_context(|| path.display().to_string())?;
     Ok(chain.iter().map(netconfig::ChainEntry::version).max())
+}
+
+/// `GET /network-config`'s answer: the running config and the id of its chain head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunningConfig {
+    /// The chain head id, 64 lowercase hex digits.
+    #[serde(with = "entry_hex")]
+    pub head: netconfig::EntryId,
+    pub version: u64,
+    pub config: NetConfig,
+}
+
+mod entry_hex {
+    use ircu3_core::netconfig::EntryId;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(id: &EntryId, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(id.0))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<EntryId, D::Error> {
+        let text = String::deserialize(d)?;
+        let mut id = [0u8; 32];
+        hex::decode_to_slice(&text, &mut id)
+            .map_err(|_| serde::de::Error::custom("head is not 64 hex digits"))?;
+        Ok(EntryId(id))
+    }
+}
+
+/// `bytes` as a [`RunningConfig`] if they are one (JSON with a `head`); `Err` if they look like one but are not.
+fn running_config(bytes: &[u8]) -> anyhow::Result<Option<RunningConfig>> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).context("not JSON")?;
+    if value.get("head").is_none() {
+        return Ok(None);
+    }
+    let running: RunningConfig =
+        serde_json::from_value(value).context("not a running network config")?;
+    ensure!(
+        running.version == running.config.version,
+        "version {} is not the config's version {}",
+        running.version,
+        running.config.version
+    );
+    Ok(Some(running))
+}
+
+/// A network config read from a JSON document, and the id of its chain head when the document names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigDoc {
+    pub config: NetConfig,
+    pub head: Option<netconfig::EntryId>,
+}
+
+/// The config in a JSON document: the running config (`GET /network-config`), the head of a chain document
+/// (`GET /network-chain`, a network cache; the chain must verify, `netconfig::verify_chain`, though not against an
+/// admin key: `ircd network verify` does that), a signed config (`ircd network sign`) or a bare config (`NetConfig`
+/// JSON).
+pub fn config_from_json(bytes: &[u8]) -> anyhow::Result<ConfigDoc> {
+    if let Some(running) = running_config(bytes)? {
+        return Ok(ConfigDoc {
+            config: running.config,
+            head: Some(running.head),
+        });
+    }
+    let value: serde_json::Value = serde_json::from_slice(bytes).context("not JSON")?;
+    if value.get("chain").is_some() || value.get("signature").is_some() {
+        let chain = crate::netverify::parse_chain(bytes)?;
+        let config = netconfig::verify_chain(&chain)?
+            .context("the chain is empty: no network config has been signed yet")?;
+        let head = if value.get("chain").is_some() {
+            netconfig::chain_head_id(&chain)
+        } else {
+            None
+        };
+        return Ok(ConfigDoc { config, head });
+    }
+    let config: NetConfig = serde_json::from_value(value).context(
+        "neither a running config ({\"head\", \"version\", \"config\"}), a chain ({\"chain\": [..]}), a signed \
+         config ({\"config\", \"signature\"}) nor a network config",
+    )?;
+    Ok(ConfigDoc { config, head: None })
+}
+
+/// One side of `ircd network diff`: a JSON document ([`config_from_json`]) or `network.toml` text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSide {
+    Config(Box<NetConfig>),
+    Toml {
+        path: std::path::PathBuf,
+        text: String,
+    },
+}
+
+impl DiffSide {
+    /// The side in `bytes` read from `path`: `network.toml` when the name ends in `.toml` or the bytes are not
+    /// JSON, else a JSON document.
+    pub fn read(path: &Path, bytes: &[u8]) -> anyhow::Result<DiffSide> {
+        let json = serde_json::from_slice::<serde_json::Value>(bytes).is_ok();
+        if path.extension().is_some_and(|e| e == "toml") || !json {
+            let text = String::from_utf8(bytes.to_vec())
+                .with_context(|| format!("{}: not UTF-8 text", path.display()))?;
+            return Ok(DiffSide::Toml {
+                path: path.to_path_buf(),
+                text,
+            });
+        }
+        let doc = config_from_json(bytes).with_context(|| path.display().to_string())?;
+        Ok(DiffSide::Config(Box::new(doc.config)))
+    }
+
+    /// The config; `network.toml` carries neither a version nor an admin key, so a TOML side takes them from
+    /// `other` (zero without it).
+    fn config(&self, other: Option<&NetConfig>) -> anyhow::Result<NetConfig> {
+        match self {
+            DiffSide::Config(c) => Ok(c.as_ref().clone()),
+            DiffSide::Toml { path, text } => net_config_from_toml(
+                path,
+                text,
+                other.map_or(0, |c| c.version),
+                other.map_or([0; 32], |c| c.admin_key),
+            ),
+        }
+    }
+}
+
+/// `ircd network diff old new`: the difference from `old` to `new`.
+pub fn diff_sides(old: &DiffSide, new: &DiffSide) -> anyhow::Result<crate::netdiff::ConfigDiff> {
+    let pinned = match new {
+        DiffSide::Config(c) => Some(c.as_ref()),
+        DiffSide::Toml { .. } => None,
+    };
+    let old = old.config(pinned)?;
+    let new = new.config(Some(&old))?;
+    Ok(crate::netdiff::diff(&old, &new))
 }
 
 /// Signs `config` with `secret`. `config.admin_key` is the key that must sign the *next* config,
@@ -798,5 +1092,265 @@ b = "hub1"
             let e = format!("{:#}", sign_file(&path, 1, &[5; 32]).expect_err(bad));
             assert!(e.contains(why), "{bad}: {e}");
         }
+    }
+
+    /// `ircu3-core`'s frozen signed config (`netconfig.rs`, `config_encoding_is_frozen`): every field away from its
+    /// default.
+    const FROZEN_CONFIG_BYTES: &str = "05036e6574ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c06010273310001010773313a373030300140616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261620000020273320001010773323a373030300140616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261620000030273330001010773333a373030300140616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261620000040273340100010773343a373030300140616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261620001146972632e6578616d706c652e6f72673a3636393705027835020000014063646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364024064636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463406365636563656365636563656365636563656365636563656365636563656365636563656365636563656365636563656365636563656365636563656365636500060267360300000140656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665666566656665660000030273310273340278350273310267360273317e0f80bab70302001175736572732e6578616d706c652e6f726707302e302e302e300201580b556e6465726e65745b315d040561646d696ef1bdf5fa05000668656c706572b180a00800046f706572f1bda5fa0100067a6c6f63616c80010102010401106d6573682e6578616d706c652e6e65740908746865206d657368026736046f706572011473657276696365732e6578616d706c652e6e657400011473657276696365732e6578616d706c652e6e6574010101066c696d6974731563636f6e74726f6c2e756e6465726e65742e6f726700008827010000011e000102783581802001015804000002046f7065720561646d696e";
+
+    fn frozen_config() -> NetConfig {
+        let bytes = hex::decode(FROZEN_CONFIG_BYTES).expect("hex");
+        let config: NetConfig = ircu3_core::encoding::decode(&bytes).expect("decodes");
+        assert_eq!(config.check(), Ok(()));
+        config
+    }
+
+    /// `to_network_toml` then `net_config_from_toml` with the config's version and key gives the config back.
+    fn assert_round_trips(config: &NetConfig) -> String {
+        let text = to_network_toml(config).expect("exports");
+        let back =
+            net_config_from_toml(Path::new("x.toml"), &text, config.version, config.admin_key)
+                .expect("reads back");
+        assert_eq!(&back, config, "{text}");
+        text
+    }
+
+    /// The frozen config sets every field: each optional table is written and read back exactly.
+    #[test]
+    fn the_frozen_config_round_trips_through_network_toml() {
+        let config = frozen_config();
+        let text = assert_round_trips(&config);
+        for table in [
+            "[network]",
+            "[[member]]",
+            "[[link]]",
+            "[features]",
+            "[limits]",
+            "[quorum]",
+            "[settings]",
+            "[jupe]",
+            "[oper_class.zlocal]",
+            "[p10]",
+            "[[registration.check]]",
+            "[sline]",
+            "[[service]]",
+        ] {
+            assert!(text.contains(&format!("\n{table}\n")), "{table}: {text}");
+        }
+        assert!(text.contains("scope = [\"s1\", \"s4\"]"), "{text}");
+        // JSON (the admin API's form) is lossless as well.
+        let json = serde_json::to_string(&config).expect("json");
+        assert_eq!(
+            serde_json::from_str::<NetConfig>(&json).expect("parse"),
+            config
+        );
+    }
+
+    /// Every config of every chain in the cross-language vectors exports losslessly.
+    #[test]
+    fn every_vector_config_round_trips_through_network_toml() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/netchain");
+        let mut seen = 0;
+        for entry in fs::read_dir(&dir).expect("vectors") {
+            let path = entry.expect("entry").path();
+            let Ok(chain) = crate::netverify::parse_chain(&fs::read(&path).expect("read")) else {
+                continue;
+            };
+            let Ok(Some(head)) = netconfig::verify_chain(&chain) else {
+                continue;
+            };
+            for config in chain
+                .iter()
+                .filter_map(netconfig::ChainEntry::signed_config)
+                .chain([&head])
+            {
+                assert_round_trips(config);
+                seen += 1;
+            }
+        }
+        assert!(seen > 50, "{seen} configs");
+    }
+
+    /// The defaults leave their tables out; a file's own text signs to the same config after an export.
+    #[test]
+    fn a_signed_file_exports_to_an_equivalent_file() {
+        let dir = tmp();
+        let path = dir.path().join("network.toml");
+        fs::write(&path, NETWORK_TOML).expect("write");
+        let signed = sign_file(&path, 7, &[5; 32]).expect("sign");
+        let text = assert_round_trips(&signed.config);
+        for absent in ["[features]", "[quorum]", "[oper_class", "[p10]", "[jupe]"] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+        // Votes are written out; pins as one string or a list.
+        assert!(
+            text.contains("votes = 1\n") && text.contains("votes = 2\n"),
+            "{text}"
+        );
+        assert!(text.contains(&format!(
+            "key_sha256 = [\"{}\", \"{}\"]",
+            "d".repeat(64),
+            "e".repeat(64)
+        )));
+        fs::write(&path, &text).expect("write");
+        assert_eq!(sign_file(&path, 7, &[5; 32]).expect("sign export"), signed);
+    }
+
+    /// Corner cases: no operator class at all (an empty table, not the defaults), a member without any address,
+    /// values that need quoting. Read back unchecked: losslessness does not depend on validity.
+    #[test]
+    fn corner_cases_round_trip() {
+        let mut config = frozen_config();
+        config.oper_classes.clear();
+        config.members[0].address = None;
+        config.settings.hidden_host = "users.\"quoted\"\\.org".into();
+        config.nick_jupes = vec!["a\\b".into(), "[x]".into()];
+        let text = assert_round_trips(&config);
+        assert!(text.contains("\n[oper_class]\n"), "{text}");
+    }
+
+    /// An operator class scoped to a server that is no member cannot be written as names.
+    #[test]
+    fn a_config_that_cannot_be_written_is_an_error() {
+        let mut config = frozen_config();
+        config.oper_classes[3].scope =
+            ircu3_core::oper::OperScope::Servers(vec![ircu3_core::ids::ServerId(77)]);
+        let e = format!("{:#}", to_network_toml(&config).expect_err("no member 77"));
+        assert!(e.contains("server 77 is no member"), "{e}");
+    }
+
+    /// `[quorum]` (`suspend_ms`, `floor_votes`) is signed into the config; the defaults when absent, unknown keys
+    /// refused, and `NetConfig::check` bounds `suspend_ms`.
+    #[test]
+    fn quorum_comes_from_the_network_file() {
+        let dir = tmp();
+        let path = dir.path().join("network.toml");
+        fs::write(&path, NETWORK_TOML).expect("write");
+        let default = sign_file(&path, 1, &[5; 32]).expect("sign");
+        assert_eq!(default.config.quorum, netconfig::NetQuorum::default());
+        fs::write(
+            &path,
+            format!("{NETWORK_TOML}\n[quorum]\nsuspend_ms = 7200000\nfloor_votes = 2\n"),
+        )
+        .expect("write");
+        let set = sign_file(&path, 1, &[5; 32]).expect("sign");
+        assert_eq!(
+            set.config.quorum,
+            netconfig::NetQuorum {
+                suspend_ms: 7_200_000,
+                floor_votes: 2
+            }
+        );
+        let sig = set.signature_bytes().expect("sig");
+        assert!(set.config.verify(&set.config.admin_key, &sig));
+        for (bad, needle) in [
+            ("floor_vote = 2", "floor_vote"),
+            ("suspend_ms = 1", "suspend_ms"),
+        ] {
+            fs::write(&path, format!("{NETWORK_TOML}\n[quorum]\n{bad}\n")).expect("write");
+            let e = format!("{:#}", sign_file(&path, 1, &[5; 32]).expect_err(bad));
+            assert!(e.contains(needle), "{bad}: {e}");
+        }
+    }
+
+    fn vector(name: &str) -> Vec<u8> {
+        fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("testdata/netchain")
+                .join(name),
+        )
+        .expect("vector")
+    }
+
+    /// A chain document gives its (verified) head config and head id, the same `cases.json` records for it.
+    #[test]
+    fn config_from_json_takes_every_document_form() {
+        let cases: serde_json::Value =
+            serde_json::from_slice(&vector("cases.json")).expect("cases");
+        let case = cases["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|c| c["file"] == "rotation.json")
+            .expect("rotation");
+        let doc = config_from_json(&vector("rotation.json")).expect("chain");
+        assert_eq!(
+            doc.head.map(|h| hex::encode(h.0)),
+            case["head_id"].as_str().map(str::to_owned)
+        );
+        assert_eq!(doc.config.version, case["head_version"]);
+
+        // The running config, as `GET /network-config` answers.
+        let running = RunningConfig {
+            head: doc.head.expect("head"),
+            version: doc.config.version,
+            config: doc.config.clone(),
+        };
+        let bytes = serde_json::to_vec(&running).expect("json");
+        assert_eq!(config_from_json(&bytes).expect("running"), doc);
+        let dir = tmp();
+        let path = dir.path().join("running.json");
+        fs::write(&path, &bytes).expect("write");
+        assert_eq!(
+            current_version(&path).expect("version"),
+            Some(doc.config.version)
+        );
+        let mut wrong = serde_json::to_value(&running).expect("json");
+        wrong["version"] = 1.into();
+        assert!(config_from_json(wrong.to_string().as_bytes()).is_err());
+        wrong["head"] = "xyz".into();
+        assert!(config_from_json(wrong.to_string().as_bytes()).is_err());
+
+        // A signed config, and a bare config: no head.
+        let toml = dir.path().join("network.toml");
+        fs::write(&toml, NETWORK_TOML).expect("write");
+        let signed = sign_file(&toml, 5, &[5; 32]).expect("sign");
+        let doc = config_from_json(&serde_json::to_vec(&signed).expect("json")).expect("signed");
+        assert_eq!(
+            (doc.config.clone(), doc.head),
+            (signed.config.clone(), None)
+        );
+        let bare =
+            config_from_json(&serde_json::to_vec(&signed.config).expect("json")).expect("bare");
+        assert_eq!(bare, doc);
+
+        // An empty chain has no config; a tampered one does not verify.
+        let e = format!(
+            "{:#}",
+            config_from_json(br#"{"chain": []}"#).expect_err("empty")
+        );
+        assert!(e.contains("no network config has been signed yet"), "{e}");
+        assert!(config_from_json(&vector("tampered-cert.json")).is_err());
+        assert!(config_from_json(b"{}").is_err());
+        assert!(config_from_json(b"not json").is_err());
+    }
+
+    /// `ircd network diff`: a `network.toml` side takes the version and admin key of the other side, so only real
+    /// changes show.
+    #[test]
+    fn diff_sides_compares_a_file_with_a_running_config() {
+        let dir = tmp();
+        let toml = dir.path().join("network.toml");
+        fs::write(&toml, NETWORK_TOML).expect("write");
+        let running = sign_file(&toml, 5, &[5; 32]).expect("sign").config;
+        let json = serde_json::to_vec(&running).expect("json");
+        let running_side = DiffSide::read(Path::new("running.json"), &json).expect("json side");
+        let file_side = DiffSide::read(&toml, NETWORK_TOML.as_bytes()).expect("toml side");
+        assert!(matches!(file_side, DiffSide::Toml { .. }));
+        let d = diff_sides(&running_side, &file_side).expect("diff");
+        assert!(d.is_empty(), "{d:?}");
+        let d = diff_sides(&file_side, &running_side).expect("diff");
+        assert!(d.is_empty(), "{d:?}");
+
+        let edited = NETWORK_TOML.replace("address = \"leaf1:7000\"", "address = \"leaf1:7001\"");
+        let edited_side = DiffSide::read(Path::new("edited"), edited.as_bytes()).expect("not JSON");
+        let d = diff_sides(&running_side, &edited_side).expect("diff");
+        let paths: Vec<&str> = d.changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["members[leaf1].address"]);
+        // Two files: no version or key on either side.
+        let d = diff_sides(&file_side, &edited_side).expect("diff");
+        assert_eq!(d.changes.len(), 1, "{d:?}");
+        let broken = DiffSide::read(&toml, b"[network]\n").expect("read");
+        assert!(diff_sides(&running_side, &broken).is_err());
     }
 }

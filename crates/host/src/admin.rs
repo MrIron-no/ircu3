@@ -21,6 +21,10 @@
 //! - `GET /summary` → `summary::Summary`: a compact view of the snapshot (identity, health,
 //!   links, reachable/excluded servers, network config version and members, users and channels;
 //!   no state internals, chain, seq vectors, frontier or archive), cheap to poll every second.
+//! - `GET /network-config` → `{"head": "<64 hex>", "version": <n>, "config": <NetConfig>}`: the running network
+//!   config (`State::network`) and the id of the chain entry it is the config of, the head of `GET /network-chain`;
+//!   the head is also the strong `ETag` (`"<64 hex>"`). `404 {"error":"no signed network config"}` before any config
+//!   was signed.
 //! - `POST /network-config` with a signed config (`netadmin::SignedConfig`, as
 //!   `ircd network sign` writes it) → `Input::ProposeNetworkConfig`; waits
 //!   up to `ack_timeout_ms + 500` ms. `200 {"accepted":true,"confirmed":true,"origin","seq"}`,
@@ -29,8 +33,17 @@
 //!   signature", "not newer", …). This endpoint is compiled into every build: the admin's
 //!   signature is what authorizes a change, not access to the admin listener (which should stay
 //!   on loopback or a private network, behind `admin_token`, all the same).
-//! - `GET /network-chain` → `{"chain": [<ChainEntry>, …]}`: the node's signed network config chain
-//!   (`State::network_chain`) exactly as it holds it, the form a seed serves a joining member and `ircd network verify`
+//!
+//!   **Lost updates.** `If-Match: "<head>"` (the `ETag` of the config the change was made against) or
+//!   `If-None-Match: *` (a network's first config) makes the post a compare-and-swap: the node refuses it unless its
+//!   chain head is still that one (no config at all for `*`), checked in the same step that creates the event
+//!   (`ExpectHead`). A stale one gets `412 {"accepted":false,"error":"stale","head":"<64 hex>"|null}` with the head
+//!   the node holds now (also as `ETag`); a malformed precondition gets `400`. Without either header nothing is
+//!   checked, as before. The check is made at the member posted to only: a config posted at another member at the
+//!   same moment can still come first; read `GET /network-chain` afterwards to see whether the new entry's parent is
+//!   the expected head.
+//! - `GET /network-chain` → `{"chain": [<ChainEntry>, …]}`, the head's id as `ETag`: the node's signed network
+//!   config chain (`State::network_chain`) exactly as it holds it, the form a seed serves a joining member and `ircd network verify`
 //!   takes; `{"chain": []}` before any config was signed. Only admin-signed configs and what is verified with them
 //!   (parent links, quorum proofs, merge entries recomputed by every verifier), nothing private. The endpoint is
 //!   untrusted transport: a reader trusts the chain only after verifying it against the network admin key
@@ -74,8 +87,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use ircu3_core::netconfig::{ChainEntry, NetConfig};
-use ircu3_node::io::NodeSnapshot;
+use ircu3_core::netconfig::{self, ChainEntry, EntryId, NetConfig};
+use ircu3_node::io::{ExpectHead, NodeSnapshot};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -84,7 +97,7 @@ use tokio::net::TcpListener;
 use crate::config::AdminToken;
 use crate::handover::upgrade::{UpgradeOptions, Upgrades};
 use crate::netadmin::SignedConfig;
-use crate::runtime::{InjectOutcome, RuntimeHandle, RuntimeStopped};
+use crate::runtime::{InjectOutcome, NetworkHead, RuntimeHandle, RuntimeStopped};
 #[cfg(feature = "test-control")]
 use ircu3_irc::server::ClientInfo;
 #[cfg(feature = "test-control")]
@@ -106,11 +119,18 @@ pub trait NodeApi: Clone + Send + Sync + 'static {
     fn network_chain(&self)
     -> impl Future<Output = Result<Vec<ChainEntry>, RuntimeStopped>> + Send;
 
-    /// Proposes a signed network config, waiting at most `wait` for the outcome.
+    /// The running network config and its chain head id; `None` before any config was signed.
+    fn network_head(
+        &self,
+    ) -> impl Future<Output = Result<Option<NetworkHead>, RuntimeStopped>> + Send;
+
+    /// Proposes a signed network config, refused as "stale" unless the chain head is `expect_head` (when given),
+    /// waiting at most `wait` for the outcome.
     fn propose_network(
         &self,
         config: NetConfig,
         signature: Vec<u8>,
+        expect_head: Option<ExpectHead>,
         wait: Duration,
     ) -> impl Future<Output = Result<InjectOutcome, RuntimeStopped>> + Send;
 
@@ -156,13 +176,20 @@ impl NodeApi for RuntimeHandle {
         RuntimeHandle::network_chain(self)
     }
 
+    fn network_head(
+        &self,
+    ) -> impl Future<Output = Result<Option<NetworkHead>, RuntimeStopped>> + Send {
+        RuntimeHandle::network_head(self)
+    }
+
     fn propose_network(
         &self,
         config: NetConfig,
         signature: Vec<u8>,
+        expect_head: Option<ExpectHead>,
         wait: Duration,
     ) -> impl Future<Output = Result<InjectOutcome, RuntimeStopped>> + Send {
-        self.propose_network_within(config, signature, wait)
+        self.propose_network_expecting(config, signature, expect_head, wait)
     }
 
     #[cfg(feature = "test-control")]
@@ -226,7 +253,10 @@ pub fn router<N: NodeApi>(node: N, ack_timeout_ms: u64) -> Router {
             )),
         )
         .route("/summary", get(summary::<N>))
-        .route("/network-config", post(network_config::<N>))
+        .route(
+            "/network-config",
+            get(running_config::<N>).post(network_config::<N>),
+        )
         .route(NETWORK_CHAIN_PATH, get(network_chain::<N>));
     #[cfg(feature = "test-control")]
     let routes = {
@@ -483,15 +513,88 @@ async fn summary<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
 
 async fn network_chain<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
     match app.node.network_chain().await {
-        Ok(chain) => axum::Json(json!({ "chain": chain })).into_response(),
+        Ok(chain) => with_etag(
+            axum::Json(json!({ "chain": chain })).into_response(),
+            netconfig::chain_head_id(&chain),
+        ),
         Err(e) => stopped(e),
+    }
+}
+
+/// `resp` with `ETag: "<head>"` when there is a head.
+fn with_etag(mut resp: Response, head: Option<EntryId>) -> Response {
+    if let Some(value) = head.and_then(|h| HeaderValue::from_str(&etag(h)).ok()) {
+        resp.headers_mut().insert(header::ETAG, value);
+    }
+    resp
+}
+
+/// The strong entity tag of a chain head: its id in 64 lowercase hex digits, quoted.
+pub fn etag(head: EntryId) -> String {
+    format!("\"{}\"", hex::encode(head.0))
+}
+
+/// `GET /network-config`: the running config and its chain head.
+async fn running_config<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
+    match app.node.network_head().await {
+        Ok(Some(NetworkHead { head, config })) => {
+            let body = json!({
+                "head": hex::encode(head.0),
+                "version": config.version,
+                "config": config,
+            });
+            with_etag(axum::Json(body).into_response(), Some(head))
+        }
+        Ok(None) => error(StatusCode::NOT_FOUND, "no signed network config"),
+        Err(e) => stopped(e),
+    }
+}
+
+/// The precondition of a `POST /network-config`: `If-Match: "<head>"` (the chain head the config was edited
+/// against) or `If-None-Match: *` (no config yet); `None` without either. `Err` names what is malformed.
+fn expected_head(headers: &axum::http::HeaderMap) -> Result<Option<ExpectHead>, String> {
+    let one = |name: header::HeaderName| -> Result<Option<String>, String> {
+        let mut values = headers.get_all(&name).iter();
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() {
+            return Err(format!("{name}: one value only"));
+        }
+        let text = value
+            .to_str()
+            .map_err(|_| format!("{name}: not ASCII text"))?;
+        Ok(Some(text.trim().to_owned()))
+    };
+    match (one(header::IF_MATCH)?, one(header::IF_NONE_MATCH)?) {
+        (Some(_), Some(_)) => Err("give If-Match or If-None-Match, not both".into()),
+        (None, None) => Ok(None),
+        (None, Some(v)) if v == "*" => Ok(Some(ExpectHead::NoConfig)),
+        (None, Some(_)) => Err("If-None-Match takes only * (no network config yet)".into()),
+        (Some(v), None) => {
+            let mut id = [0u8; 32];
+            v.strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .filter(|h| h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                .and_then(|h| hex::decode_to_slice(h, &mut id).ok())
+                .ok_or_else(|| {
+                    "If-Match takes one chain head id: 64 lowercase hex digits in double quotes"
+                        .to_string()
+                })?;
+            Ok(Some(ExpectHead::Entry(EntryId(id))))
+        }
     }
 }
 
 async fn network_config<N: NodeApi>(
     State(app): State<AppState<N>>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    let expect_head = match expected_head(&headers) {
+        Ok(e) => e,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
     let signed: SignedConfig = match serde_json::from_slice(&body) {
         Ok(s) => s,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
@@ -507,12 +610,28 @@ async fn network_config<N: NodeApi>(
     };
     match app
         .node
-        .propose_network(signed.config, signature, app.inject_wait)
+        .propose_network(signed.config, signature, expect_head, app.inject_wait)
         .await
     {
         Ok(InjectOutcome::Confirmed { origin, seq }) => accepted(StatusCode::OK, true, origin, seq),
         Ok(InjectOutcome::ConfirmTimeout { origin, seq }) => {
             accepted(StatusCode::ACCEPTED, false, origin, seq)
+        }
+        Ok(InjectOutcome::Refused { reason }) if reason == STALE => {
+            // The head the node holds now; it may have moved on again since the refusal.
+            let head = match app.node.network_head().await {
+                Ok(head) => head.map(|h| h.head),
+                Err(e) => return stopped(e),
+            };
+            let body = json!({
+                "accepted": false,
+                "error": reason,
+                "head": head.map(|h| hex::encode(h.0)),
+            });
+            with_etag(
+                (StatusCode::PRECONDITION_FAILED, axum::Json(body)).into_response(),
+                head,
+            )
         }
         Ok(InjectOutcome::Refused { reason }) => (
             StatusCode::CONFLICT,
@@ -522,6 +641,9 @@ async fn network_config<N: NodeApi>(
         Err(e) => stopped(e),
     }
 }
+
+/// The node's refusal of a proposal whose expected chain head is not the head.
+const STALE: &str = "stale";
 
 async fn not_found() -> Response {
     error(StatusCode::NOT_FOUND, "not found")
@@ -603,14 +725,25 @@ impl NodeApi for LiveNode {
         async move { h.network_chain().await }
     }
 
+    fn network_head(
+        &self,
+    ) -> impl Future<Output = Result<Option<NetworkHead>, RuntimeStopped>> + Send {
+        let h = self.get();
+        async move { h.network_head().await }
+    }
+
     fn propose_network(
         &self,
         config: NetConfig,
         signature: Vec<u8>,
+        expect_head: Option<ExpectHead>,
         wait: Duration,
     ) -> impl Future<Output = Result<InjectOutcome, RuntimeStopped>> + Send {
         let h = self.get();
-        async move { h.propose_network_within(config, signature, wait).await }
+        async move {
+            h.propose_network_expecting(config, signature, expect_head, wait)
+                .await
+        }
     }
 
     #[cfg(feature = "test-control")]
@@ -910,14 +1043,28 @@ mod tests {
             self.chain.clone().ok_or(RuntimeStopped)
         }
 
+        async fn network_head(&self) -> Result<Option<NetworkHead>, RuntimeStopped> {
+            let chain = self.chain.clone().ok_or(RuntimeStopped)?;
+            let config = netconfig::verify_chain(&chain).expect("stub chain verifies");
+            Ok(netconfig::chain_head_id(&chain)
+                .zip(config)
+                .map(|(head, config)| NetworkHead { head, config }))
+        }
+
         async fn propose_network(
             &self,
             config: NetConfig,
             signature: Vec<u8>,
+            expect_head: Option<ExpectHead>,
             wait: Duration,
         ) -> Result<crate::runtime::InjectOutcome, RuntimeStopped> {
+            let expect = match expect_head {
+                None => String::new(),
+                Some(ExpectHead::NoConfig) => " if none".into(),
+                Some(ExpectHead::Entry(id)) => format!(" if {}", hex::encode(id.0)),
+            };
             self.seen.lock().expect("lock").push(format!(
-                "propose v{} sig {} {}",
+                "propose v{} sig {} {}{expect}",
                 config.version,
                 signature.len(),
                 wait.as_millis()
@@ -1437,8 +1584,190 @@ mod tests {
             assert!(resp["error"].as_str().is_some_and(|e| !e.is_empty()));
             assert!(seen.lock().expect("lock").is_empty(), "node was called");
         }
-        let (status, _) = call(router(Stub::new(), 2_000), "GET", "/network-config", "").await;
+        let (status, _) = call(router(Stub::new(), 2_000), "PUT", "/network-config", "").await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// [`call`] with extra request headers, answering the response headers too.
+    async fn call_headers(
+        app: Router,
+        method: &str,
+        uri: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let req = req.body(Body::from(body.to_string())).expect("request");
+        let resp = app.oneshot(req).await.expect("infallible");
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .expect("body");
+        let json = serde_json::from_slice(&bytes).expect("JSON body");
+        (status, headers, json)
+    }
+
+    fn etag_of(headers: &axum::http::HeaderMap) -> Option<String> {
+        headers
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    fn stub_head() -> String {
+        hex::encode(netconfig::chain_head_id(&signed_chain()).expect("head").0)
+    }
+
+    /// `GET /network-config`: the running config, its version and chain head, the head also as a strong `ETag`;
+    /// `404` before any config, `503` on a stopped node. `GET /network-chain` carries the same `ETag`.
+    #[tokio::test]
+    async fn network_config_get_serves_the_running_config_and_its_head() {
+        let head = stub_head();
+        let app = router(Stub::new(), 2_000);
+        let (status, headers, body) = call_headers(app, "GET", "/network-config", "", &[]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(etag_of(&headers), Some(format!("\"{head}\"")));
+        assert_eq!(body["head"], head.as_str());
+        assert_eq!(body["version"], 2);
+        let config: NetConfig = serde_json::from_value(body["config"].clone()).expect("config");
+        assert_eq!(
+            Some(config),
+            netconfig::verify_chain(&signed_chain()).expect("verifies")
+        );
+        assert_eq!(body.as_object().map(|o| o.len()), Some(3), "{body}");
+
+        let app = router(Stub::new(), 2_000);
+        let (status, headers, _) = call_headers(app, "GET", "/network-chain", "", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(etag_of(&headers), Some(format!("\"{head}\"")));
+
+        let mut empty = Stub::new();
+        empty.chain = Some(Vec::new());
+        let app = router(empty.clone(), 2_000);
+        let (status, headers, body) = call_headers(app, "GET", "/network-config", "", &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, json!({"error": "no signed network config"}));
+        assert_eq!(etag_of(&headers), None);
+        let app = router(empty, 2_000);
+        let (_, headers, _) = call_headers(app, "GET", "/network-chain", "", &[]).await;
+        assert_eq!(etag_of(&headers), None, "no head, no ETag");
+
+        let mut stopped = Stub::new();
+        stopped.chain = None;
+        let (status, _) = call(router(stopped, 2_000), "GET", "/network-config", "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// `If-Match: "<head>"` and `If-None-Match: *` reach the node as its expected chain head.
+    #[tokio::test]
+    async fn network_config_post_carries_the_precondition_to_the_node() {
+        use crate::runtime::InjectOutcome;
+        let origin: ircu3_core::ids::OriginId = "1:1000".parse().expect("origin");
+        let head = stub_head();
+        let quoted = format!("\"{head}\"");
+        for (headers, want) in [
+            (vec![], "propose v1 sig 64 2500".to_string()),
+            (
+                vec![("if-match", quoted.as_str())],
+                format!("propose v1 sig 64 2500 if {head}"),
+            ),
+            (
+                vec![("if-none-match", "*")],
+                "propose v1 sig 64 2500 if none".to_string(),
+            ),
+        ] {
+            let stub = proposing(InjectOutcome::Confirmed { origin, seq: 5 });
+            let seen = stub.seen.clone();
+            let app = router(stub, 2_000);
+            let (status, _, body) =
+                call_headers(app, "POST", "/network-config", &signed_body(), &headers).await;
+            assert_eq!(status, StatusCode::OK, "{headers:?}: {body}");
+            assert_eq!(*seen.lock().expect("lock"), [want]);
+        }
+    }
+
+    /// A stale precondition is `412` with the head the node holds now (also as `ETag`); `null` with no config.
+    #[tokio::test]
+    async fn stale_network_config_is_412_with_the_current_head() {
+        use crate::runtime::InjectOutcome;
+        let stale = || InjectOutcome::Refused {
+            reason: "stale".into(),
+        };
+        let old = format!("\"{}\"", "ab".repeat(32));
+        let precondition = [("if-match", old.as_str())];
+        let app = router(proposing(stale()), 2_000);
+        let (status, headers, body) = call_headers(
+            app,
+            "POST",
+            "/network-config",
+            &signed_body(),
+            &precondition,
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+        let head = stub_head();
+        assert_eq!(
+            body,
+            json!({"accepted": false, "error": "stale", "head": head})
+        );
+        assert_eq!(etag_of(&headers), Some(format!("\"{head}\"")));
+
+        let mut empty = proposing(stale());
+        empty.chain = Some(Vec::new());
+        let app = router(empty, 2_000);
+        let (status, headers, body) = call_headers(
+            app,
+            "POST",
+            "/network-config",
+            &signed_body(),
+            &precondition,
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+        assert_eq!(
+            body,
+            json!({"accepted": false, "error": "stale", "head": null})
+        );
+        assert_eq!(etag_of(&headers), None);
+    }
+
+    /// A malformed precondition is `400` and never reaches the node.
+    #[tokio::test]
+    async fn malformed_preconditions_are_400() {
+        let head = stub_head();
+        let quoted = format!("\"{head}\"");
+        let upper = format!("\"{}\"", head.to_ascii_uppercase());
+        let weak = format!("W/{quoted}");
+        let two = format!("{quoted}, {quoted}");
+        for headers in [
+            vec![("if-match", head.as_str())],
+            vec![("if-match", upper.as_str())],
+            vec![("if-match", weak.as_str())],
+            vec![("if-match", two.as_str())],
+            vec![("if-match", "*")],
+            vec![("if-match", "\"abcd\"")],
+            vec![("if-none-match", quoted.as_str())],
+            vec![("if-match", quoted.as_str()), ("if-none-match", "*")],
+            vec![("if-match", quoted.as_str()), ("if-match", quoted.as_str())],
+        ] {
+            let stub = proposing(crate::runtime::InjectOutcome::Refused {
+                reason: "unreachable".into(),
+            });
+            let seen = stub.seen.clone();
+            let app = router(stub, 2_000);
+            let (status, _, body) =
+                call_headers(app, "POST", "/network-config", &signed_body(), &headers).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}: {body}");
+            assert!(body["error"].as_str().is_some_and(|e| !e.is_empty()));
+            assert!(seen.lock().expect("lock").is_empty(), "node was called");
+        }
     }
 
     #[cfg(not(feature = "test-control"))]

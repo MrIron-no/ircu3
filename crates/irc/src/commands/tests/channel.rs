@@ -229,6 +229,7 @@ impl H {
             request,
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert_eq!(rules::features(self.server.state()), features);
     }
@@ -267,6 +268,7 @@ impl H {
             request,
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert_eq!(self.server.ban_exceptions(), on);
     }
@@ -281,6 +283,7 @@ impl H {
             request,
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert_eq!(rules::nicklen(self.server.state()), usize::from(nicklen));
     }

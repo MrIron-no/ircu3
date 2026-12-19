@@ -267,6 +267,7 @@ impl H {
             request,
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert_eq!(self.server.ban_exceptions(), on);
     }

@@ -171,6 +171,7 @@ async fn a_stopping_service_member_is_split_off_at_once() {
                 request: RequestId(1),
                 config: c,
                 signature,
+                expect_head: None,
             }),
         );
     })

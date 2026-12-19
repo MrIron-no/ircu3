@@ -113,6 +113,7 @@ fn propose(w: &mut World, origin: &str, version: u64) -> RequestId {
             request,
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("known node");

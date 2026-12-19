@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering;
 
 use ircu3_core::ids::{OriginId, ServerId};
+use ircu3_core::netconfig;
 use ircu3_irc::sasl::AuthResult;
 use ircu3_irc::server::{ConnId, ServerInput, ServerOutput, ServerTimer};
 #[cfg(feature = "test-control")]
@@ -14,8 +15,8 @@ use tracing::{debug, info, warn};
 
 use super::{
     Actor, ActorExit, Command, ConnSide, FreezeError, FrozenActor, InjectOutcome, LinkCtl,
-    LinkEntry, LinkPorts, MeshLink, OperControl, PendingInject, REASON_MAX_SENDQ, Timers,
-    host_request, wait_shutdown,
+    LinkEntry, LinkPorts, MeshLink, NetworkHead, OperControl, PendingInject, REASON_MAX_SENDQ,
+    Timers, host_request, wait_shutdown,
 };
 #[cfg(feature = "test-control")]
 use super::{DroppedLink, REASON_DROPPED};
@@ -290,6 +291,7 @@ impl Actor {
             Command::ProposeNetwork {
                 config,
                 signature,
+                expect_head,
                 reply,
                 created,
             } => {
@@ -298,6 +300,7 @@ impl Actor {
                     request,
                     config: *config,
                     signature,
+                    expect_head,
                 };
                 self.feed_node(input, timers);
             }
@@ -306,6 +309,13 @@ impl Actor {
             }
             Command::NetworkChain { reply } => {
                 let _ = reply.send(self.server.node().state().network_chain.clone());
+            }
+            Command::NetworkHead { reply } => {
+                let state = self.server.node().state();
+                let head = netconfig::chain_head_id(&state.network_chain)
+                    .zip(state.network.clone())
+                    .map(|(head, config)| NetworkHead { head, config });
+                let _ = reply.send(head);
             }
             Command::Audit { since, reply } => {
                 let _ = reply.send(self.server.node().audit(since));

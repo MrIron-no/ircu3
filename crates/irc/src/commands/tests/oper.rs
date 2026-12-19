@@ -281,6 +281,7 @@ impl H {
             request: ircu3_node::io::RequestId(1 << 40 | version),
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert_eq!(
             ircu3_core::rules::nick_jupes(self.server.state()),
@@ -309,6 +310,7 @@ impl H {
             request: ircu3_node::io::RequestId(1 << 41 | version),
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert_eq!(
             self.server.state().network.as_ref().map(|n| n.version),

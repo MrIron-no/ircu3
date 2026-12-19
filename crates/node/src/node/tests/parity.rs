@@ -34,6 +34,7 @@ pub(super) fn mesh_with(edit: impl FnOnce(&mut NetConfig)) -> Mesh {
             request: RequestId(900),
             signature: config.sign(&SECRET),
             config,
+            expect_head: None,
         },
     );
     m.absorb(0, out);

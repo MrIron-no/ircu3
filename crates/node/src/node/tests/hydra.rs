@@ -35,6 +35,7 @@ pub(super) fn configured_mesh() -> Mesh {
             request: RequestId(900),
             signature: config.sign(&SECRET),
             config,
+            expect_head: None,
         },
     );
     m.absorb(0, out);

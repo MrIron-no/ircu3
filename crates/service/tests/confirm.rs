@@ -237,6 +237,7 @@ impl Mesh {
                     request: RequestId(1),
                     config: c,
                     signature,
+                    expect_head: None,
                 }),
             );
         })

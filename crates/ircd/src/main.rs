@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use ircu3_host::launch::Profile;
-use ircu3_host::{auth, netadmin, netverify, process, tls, upgrade_cli};
+use ircu3_host::{auth, netadmin, netdiff, netverify, process, tls, upgrade_cli};
 
 const USAGE: &str = "\
 Usage: ircd --config <path> [--pidfile <path>]
@@ -18,6 +18,8 @@ Usage: ircd --config <path> [--pidfile <path>]
        ircd network keygen [--out <secret-file>]
        ircd network sign --key <secret-file> [--current <file>] [--version <n>] [--out <file>] <network.toml>
        ircd network verify --admin-key <hex> [--member-pins yaml|json] <chain.json|->
+       ircd network export [--json] [--out <file>] <config.json|->
+       ircd network diff [--json] <old> <new>
 
 Runs one mesh IRC node, or administers the signed network config.
 
@@ -61,6 +63,21 @@ network verify     verifies a signed network config chain (GET /network-chain, a
                    non-zero if anything does not verify. --member-pins prints instead only
                    cservice-api's irc.member_pins block for the head's members (the summary
                    then goes to stderr).
+network export     writes the network config in a JSON document as network.toml (with --json:
+                   as the config's JSON) to --out, else to stdout: the running config
+                   (GET /network-config), the head of a chain (GET /network-chain, a network
+                   cache; it must verify, though not against an admin key) or a signed
+                   config; - reads stdin. Signing the exported file gives the same config
+                   (the version and admin key aside), so it can replace a stale local copy.
+                   Comments of a hand-written file are not kept.
+network diff       prints what changes from the config in <old> to the one in <new>, field by
+                   field (+ added, - removed, ~ changed; members by name, links as pairs),
+                   then warnings about disruptive changes (DANGER: a member removed, the
+                   admin key or network name changed, the P10 border removed; caution:
+                   links removed, members re-pinned, features switched, the vote total).
+                   Each side is a JSON document as for export, or a network.toml (named
+                   *.toml, or not JSON), which takes the version and admin key of the other
+                   side. --json prints {\"changes\": [..], \"warnings\": [..]} instead.
 
 SIGHUP reloads node.toml as REHASH does; SIGTERM and SIGINT stop the server.
 
@@ -95,6 +112,16 @@ enum Command {
         input: PathBuf,
         member_pins: Option<netverify::PinsFormat>,
     },
+    Export {
+        input: PathBuf,
+        json: bool,
+        out: Option<PathBuf>,
+    },
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+        json: bool,
+    },
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -124,9 +151,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 fn parse_network_args(args: &[String]) -> Result<Command, String> {
     let sub = args
         .first()
-        .ok_or("network needs a subcommand: keygen, sign or verify")?;
-    if sub == "verify" {
-        return parse_verify_args(&args[1..]);
+        .ok_or("network needs a subcommand: keygen, sign, verify, export or diff")?;
+    match sub.as_str() {
+        "verify" => return parse_verify_args(&args[1..]),
+        "export" => return parse_export_args(&args[1..]),
+        "diff" => return parse_diff_args(&args[1..]),
+        _ => {}
     }
     let mut key = None;
     let mut version = None;
@@ -170,8 +200,75 @@ fn parse_network_args(args: &[String]) -> Result<Command, String> {
             out,
         }),
         other => Err(format!(
-            "unknown network subcommand {other:?}: expected keygen, sign or verify"
+            "unknown network subcommand {other:?}: expected keygen, sign, verify, export or diff"
         )),
+    }
+}
+
+/// `ircd network export [--json] [--out <file>] <config.json|->`.
+fn parse_export_args(args: &[String]) -> Result<Command, String> {
+    let mut json = false;
+    let mut out = None;
+    let mut input = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--toml" => json = false,
+            "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a value")?)),
+            other if (other == "-" || !other.starts_with('-')) && input.is_none() => {
+                input = Some(PathBuf::from(other));
+            }
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    Ok(Command::Export {
+        input: input.ok_or("network export needs a config file (or - for stdin)")?,
+        json,
+        out,
+    })
+}
+
+/// `ircd network diff [--json] <old> <new>`.
+fn parse_diff_args(args: &[String]) -> Result<Command, String> {
+    let mut json = false;
+    let mut files = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other == "-" || !other.starts_with('-') => files.push(PathBuf::from(other)),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    if files.iter().filter(|f| f.as_os_str() == "-").count() > 1 {
+        return Err("network diff reads stdin for one side only".into());
+    }
+    match <[PathBuf; 2]>::try_from(files) {
+        Ok([old, new]) => Ok(Command::Diff { old, new, json }),
+        Err(_) => Err("network diff needs two files: <old> <new>".into()),
+    }
+}
+
+/// The bytes of `path`, or of stdin for `-`.
+fn read_input(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    if path.as_os_str() == "-" {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes).context("reading stdin")?;
+        return Ok(bytes);
+    }
+    std::fs::read(path).with_context(|| format!("{}: cannot read", path.display()))
+}
+
+/// `text` to `out`, else to stdout.
+fn write_output(out: Option<PathBuf>, text: &str) -> anyhow::Result<()> {
+    match out {
+        Some(path) => {
+            std::fs::write(&path, text).with_context(|| format!("{}: cannot write", path.display()))
+        }
+        None => {
+            print!("{text}");
+            Ok(())
+        }
     }
 }
 
@@ -280,7 +377,8 @@ fn password_from_input(input: &str) -> anyhow::Result<&str> {
     Ok(line)
 }
 
-/// `ircd hash-password`, `ircd pin` and `ircd network keygen|sign|verify`: offline admin tools, no runtime.
+/// `ircd hash-password`, `ircd pin` and `ircd network keygen|sign|verify|export|diff`: offline admin tools, no
+/// runtime.
 fn run_admin_command(cmd: Command) -> anyhow::Result<()> {
     match cmd {
         Command::HashPassword => {
@@ -319,29 +417,38 @@ fn run_admin_command(cmd: Command) -> anyhow::Result<()> {
             let version = netadmin::signing_version(netadmin::unix_millis()?, version, current)?;
             let signed = netadmin::sign_file(&input, version, &secret)?;
             let json = serde_json::to_string_pretty(&signed)?;
-            match out {
-                Some(path) => std::fs::write(&path, format!("{json}\n"))
-                    .with_context(|| format!("{}: cannot write", path.display()))?,
-                None => println!("{json}"),
-            }
+            write_output(out, &format!("{json}\n"))?;
         }
         Command::Verify {
             admin_key,
             input,
             member_pins,
         } => {
-            let bytes = if input.as_os_str() == "-" {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes)
-                    .context("reading the chain from stdin")?;
-                bytes
-            } else {
-                std::fs::read(&input)
-                    .with_context(|| format!("{}: cannot read", input.display()))?
-            };
+            let bytes = read_input(&input)?;
             let report = netverify::run(&bytes, &admin_key, member_pins)?;
             eprint!("{}", report.stderr);
             print!("{}", report.stdout);
+        }
+        Command::Export { input, json, out } => {
+            let bytes = read_input(&input)?;
+            let doc =
+                netadmin::config_from_json(&bytes).with_context(|| input.display().to_string())?;
+            let text = if json {
+                format!("{}\n", serde_json::to_string_pretty(&doc.config)?)
+            } else {
+                netadmin::to_network_toml(&doc.config)?
+            };
+            write_output(out, &text)?;
+        }
+        Command::Diff { old, new, json } => {
+            let old = netadmin::DiffSide::read(&old, &read_input(&old)?)?;
+            let new = netadmin::DiffSide::read(&new, &read_input(&new)?)?;
+            let diff = netadmin::diff_sides(&old, &new)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&diff)?);
+            } else {
+                print!("{}", netdiff::render(&diff));
+            }
         }
         Command::Help | Command::Run { .. } | Command::Upgrade(_) => {
             unreachable!("not an admin command")
@@ -551,6 +658,54 @@ mod tests {
             parse_args(&args(&["network", "sign", "--help"])),
             Ok(Command::Help)
         );
+    }
+
+    #[test]
+    fn network_export_and_diff_args() {
+        assert_eq!(
+            parse_args(&args(&["network", "export", "running.json"])),
+            Ok(Command::Export {
+                input: PathBuf::from("running.json"),
+                json: false,
+                out: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "network", "export", "--json", "--out", "c.json", "-"
+            ])),
+            Ok(Command::Export {
+                input: PathBuf::from("-"),
+                json: true,
+                out: Some(PathBuf::from("c.json")),
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "network",
+                "diff",
+                "--json",
+                "a.json",
+                "network.toml"
+            ])),
+            Ok(Command::Diff {
+                old: PathBuf::from("a.json"),
+                new: PathBuf::from("network.toml"),
+                json: true,
+            })
+        );
+        for (bad, why) in [
+            (vec!["network", "export"], "needs a config file"),
+            (vec!["network", "export", "a", "b"], "unknown argument"),
+            (vec!["network", "export", "--out"], "--out needs a value"),
+            (vec!["network", "diff", "a"], "needs two files"),
+            (vec!["network", "diff", "a", "b", "c"], "needs two files"),
+            (vec!["network", "diff", "-", "-"], "one side only"),
+            (vec!["network", "diff", "--x", "a", "b"], "unknown argument"),
+        ] {
+            let e = parse_args(&args(&bad)).expect_err("bad");
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
     }
 
     #[test]

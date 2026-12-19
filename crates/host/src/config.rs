@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ircu3_core::ids::ServerId;
-use ircu3_core::netconfig::{self, NetFeatures, NetLimits, NetSettings};
+use ircu3_core::netconfig::{self, NetFeatures, NetLimits, NetQuorum, NetSettings};
 use ircu3_irc::config::{
     AdminInfo, CapToggles, ClientBlock, ConnClass, FloodConfig, FloodOverflow, HisConfig, HisStats,
     ResumeConfig, ServerConfig,
@@ -1266,6 +1266,10 @@ struct NetworkFile {
     /// `features`.
     #[serde(default)]
     limits: NetLimits,
+    /// Quorum recovery parameters for `ircd network sign` (`suspend_ms`, `floor_votes`; the defaults when absent);
+    /// ignored by a node's own config, like `features`.
+    #[serde(default)]
+    quorum: NetQuorum,
     /// Network-wide IRCu settings for `ircd network sign` (`host_hiding`, `hidden_host`,
     /// `hidden_ip`; IRCu's defaults when absent); ignored by a node's own config, like `features`.
     #[serde(default)]
@@ -1537,6 +1541,14 @@ pub fn parse_network_features(path: &Path, text: &str) -> Result<NetFeatures, Co
 pub fn parse_network_limits(path: &Path, text: &str) -> Result<NetLimits, ConfigError> {
     let file: NetworkFile = parse(path, text)?;
     Ok(file.limits)
+}
+
+/// The `[quorum]` table of `network.toml` text (split-semantics.md Addendum A1: `suspend_ms`, one hour, and
+/// `floor_votes`, 1, when absent); `path` is used in error messages. Values are checked when the config is signed
+/// (`NetConfig::check`).
+pub fn parse_network_quorum(path: &Path, text: &str) -> Result<NetQuorum, ConfigError> {
+    let file: NetworkFile = parse(path, text)?;
+    Ok(file.quorum)
 }
 
 /// The `[settings]` table of `network.toml` text (IRCu's defaults when absent: `host_hiding = true`, `hidden_host =

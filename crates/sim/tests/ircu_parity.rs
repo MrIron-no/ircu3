@@ -90,6 +90,7 @@ fn propose_nicklen(w: &mut World, node: &str, version: u64, nicklen: u8) {
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");

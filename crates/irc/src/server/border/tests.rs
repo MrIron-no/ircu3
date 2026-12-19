@@ -251,6 +251,7 @@ impl B {
             request: RequestId(1 << 40),
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
         assert!(b.server.node().is_p10_gateway(), "border");
         assert!(b.server.is_gateway() && !b.server.takes_clients());
@@ -357,6 +358,7 @@ impl B {
             request: RequestId(request),
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         }));
     }
 

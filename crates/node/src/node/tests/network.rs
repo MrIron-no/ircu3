@@ -2,6 +2,8 @@
 
 use ircu3_core::netconfig::{self, NetConfig};
 
+use crate::io::ExpectHead;
+
 use super::*;
 
 const SECRET: [u8; 32] = [7; 32];
@@ -47,6 +49,7 @@ fn propose(n: &mut Node, ms: u64, req: u64, config: &NetConfig, secret: &[u8; 32
             request: RequestId(req),
             config: config.clone(),
             signature: config.sign(secret),
+            expect_head: None,
         },
     )
 }
@@ -240,6 +243,7 @@ fn propose_refused_with_bad_signature() {
             request: RequestId(2),
             config: c,
             signature: vec![1, 2, 3],
+            expect_head: None,
         },
     );
     assert_eq!(refusal(&out).as_deref(), Some("bad signature"));
@@ -278,6 +282,85 @@ fn propose_refused_when_malformed() {
         Some("invalid config: cert_sha256 is not 64 lowercase hex digits")
     );
     assert_eq!(n.state().network, None);
+}
+
+// ---- Compare-and-swap (`expect_head`) ----
+
+fn propose_expecting(
+    n: &mut Node,
+    req: u64,
+    config: &NetConfig,
+    expect_head: Option<ExpectHead>,
+) -> Vec<Output> {
+    n.handle(
+        t(3_000),
+        Input::ProposeNetworkConfig {
+            request: RequestId(req),
+            config: config.clone(),
+            signature: config.sign(&SECRET),
+            expect_head,
+        },
+    )
+}
+
+fn head(n: &Node) -> Option<netconfig::EntryId> {
+    netconfig::chain_head_id(&n.state().network_chain)
+}
+
+#[test]
+fn propose_with_the_current_head_is_accepted() {
+    let mut n = single();
+    let out = propose_expecting(&mut n, 1, &single_config(1), Some(ExpectHead::NoConfig));
+    assert_eq!(refusal(&out), None, "{out:?}");
+    let v1 = head(&n).expect("v1 applied");
+    let out = propose_expecting(&mut n, 2, &single_config(2), Some(ExpectHead::Entry(v1)));
+    assert_eq!(refusal(&out), None, "{out:?}");
+    assert_eq!(n.state().network, Some(single_config(2)));
+    assert_ne!(head(&n), Some(v1));
+}
+
+/// Two proposals made against the same head: the first moves the head, so the second is refused as stale and
+/// creates nothing, although it is newer and well signed.
+#[test]
+fn a_second_proposal_from_the_same_base_is_stale() {
+    let mut n = single();
+    propose_expecting(&mut n, 1, &single_config(1), None);
+    let base = head(&n).expect("v1 applied");
+    let out = propose_expecting(&mut n, 2, &single_config(2), Some(ExpectHead::Entry(base)));
+    assert_eq!(refusal(&out), None, "{out:?}");
+    let out = propose_expecting(&mut n, 3, &single_config(3), Some(ExpectHead::Entry(base)));
+    assert_eq!(refusal(&out).as_deref(), Some("stale"));
+    assert!(created_payloads(&out).is_empty());
+    assert_eq!(n.state().network, Some(single_config(2)));
+    // Without a precondition the same config is taken.
+    let out = propose_expecting(&mut n, 4, &single_config(3), None);
+    assert_eq!(refusal(&out), None, "{out:?}");
+}
+
+/// `NoConfig` holds only while no config is applied; an entry id never holds on an empty chain.
+#[test]
+fn no_config_expectation_holds_only_on_an_empty_chain() {
+    let mut n = single();
+    let other = netconfig::EntryId([3; 32]);
+    let out = propose_expecting(&mut n, 1, &single_config(1), Some(ExpectHead::Entry(other)));
+    assert_eq!(refusal(&out).as_deref(), Some("stale"));
+    assert_eq!(n.state().network, None);
+    propose_expecting(&mut n, 2, &single_config(1), Some(ExpectHead::NoConfig));
+    assert_eq!(n.state().network, Some(single_config(1)));
+    let out = propose_expecting(&mut n, 3, &single_config(2), Some(ExpectHead::NoConfig));
+    assert_eq!(refusal(&out).as_deref(), Some("stale"));
+    assert_eq!(n.state().network, Some(single_config(1)));
+}
+
+/// The node's own refusals come first: a node that may not propose at all says so rather than "stale".
+#[test]
+fn stale_is_checked_after_readiness_and_majority() {
+    let mut n = node(1, 3);
+    tick(&mut n, 3_000);
+    let config = network(3).to_net_config(1, netconfig::public_key(&SECRET));
+    let stale = Some(ExpectHead::Entry(netconfig::EntryId([3; 32])));
+    let out = propose_expecting(&mut n, 1, &config, stale);
+    assert_eq!(refusal(&out).as_deref(), Some("no majority"));
 }
 
 // ---- First-use pin ----

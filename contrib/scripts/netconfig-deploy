@@ -1,27 +1,46 @@
 #!/usr/bin/env bash
 # Sign network.toml as the next version of the running network's config chain and post it to a member.
 #
-#   netconfig-deploy [options] [network.toml]          (default: ./network.toml)
+#   netconfig-deploy pull [options] [network.toml]     (default: ./network.toml)
+#   netconfig-deploy [options] [network.toml]
 #
-# Steps: sign the file (`ircd network sign`; its version is the signing time), post it to a member's admin API, wait
-# until the member reports it as the chain's head, and optionally copy the file to the members'
+# pull: fetch the running config from a member (GET /network-config) and write it as network.toml, with the base
+# file (default ./network.base.json) recording which config it is. A network.toml that differs is kept in the --out
+# directory first. Edit network.toml, then deploy.
+#
+# deploy (no subcommand): sign the file (`ircd network sign`; its version is the signing time), post it to a
+# member's admin API, check the outcome on the chain the member serves, and optionally copy the file to the members'
 # /etc/ircu3/network.toml so a member that starts from disk starts from it.
+#
+# Lost updates: with a base file (written by pull, or given with --base) the post carries `If-Match` with the config
+# it was edited from, and the member refuses it (HTTP 412) when the network's config has changed since; nothing
+# changes then, and the script prints what changed on the network and how the file differs from the running config:
+# pull again and redo the edit. --fetch without a base file guards the same way against changes between the fetch
+# and the post. After the post the chain is read back and the outcome named: applied; applied over a change it had
+# not seen (a config posted at another member at the same moment, whose change this one replaced: the script shows
+# it); or overtaken (that other config came first and this one was not applied). After an applied deploy the base
+# file is updated to the new config.
 #
 # Options (environment variable in brackets):
 #   --key FILE         the network admin key            [IRCU3_ADMIN_KEY, default ./admin.key]
 #   --url URL          a member's admin API             [IRCU3_ADMIN_URL, default http://127.0.0.1:8080]
 #   --token-file FILE  file holding the admin_token     [IRCU3_ADMIN_TOKEN_FILE; or IRCU3_ADMIN_TOKEN itself]
 #   --ssh HOST         reach the admin API through an SSH tunnel to HOST (the URL is then as seen from HOST)
+#   --base FILE        the running config the file was edited from (pull writes it)  [default ./network.base.json,
+#                      used when it exists]
+#   --no-base          ignore the base file: post without checking that the network's config is unchanged
 #   --copy DEST        after it is accepted, copy the file to DEST (scp syntax, e.g. root@hub1:/etc/ircu3/network.toml);
 #                      repeatable
-#   --out DIR          where the signed file (and a fetched chain) are kept  [default ./netconfig-history]
-#   --fetch            sign against the running chain fetched from the member (`--current`), so the new version is
+#   --out DIR          where signed files, fetched configs and replaced files are kept  [default ./netconfig-history]
+#   --fetch            sign against the running config fetched from the member (`--current`), so the new version is
 #                      newer than the running one even if this machine's clock is behind; without it a slow clock
-#                      gets "not newer" from the member and nothing changes
+#                      gets "not newer" from the member and nothing changes. Without a base file the fetched config
+#                      is the base.
 #   --dry-run          sign, but do not post
 #   --yes              do not ask before posting
 #
-# Needs: ircd (on PATH or IRCD=/path/to/ircd), curl, and ssh/scp for --ssh/--copy. The token is never printed.
+# Needs: ircd (on PATH or IRCD=/path/to/ircd), curl, python3, and ssh/scp for --ssh/--copy. The token is never
+# printed. Members older than GET /network-config are posted to without a precondition (a warning says so).
 set -euo pipefail
 
 die() { echo "netconfig-deploy: $*" >&2; exit 1; }
@@ -32,18 +51,27 @@ token_file="${IRCU3_ADMIN_TOKEN_FILE:-}"
 ssh_host=""
 copies=()
 out="./netconfig-history"
+base_file=""
+use_base=1
 dry_run=0
 fetch=0
 yes=0
 input=""
+mode="deploy"
 ircd="${IRCD:-ircd}"
 
+if [ "${1:-}" = "pull" ]; then
+    mode="pull"
+    shift
+fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --key) key="$2"; shift 2;;
         --url) url="$2"; shift 2;;
         --token-file) token_file="$2"; shift 2;;
         --ssh) ssh_host="$2"; shift 2;;
+        --base) base_file="$2"; shift 2;;
+        --no-base) use_base=0; shift;;
         --copy) copies+=("$2"); shift 2;;
         --out) out="$2"; shift 2;;
         --dry-run) dry_run=1; shift;;
@@ -55,11 +83,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 input="${input:-./network.toml}"
+explicit_base="$base_file"
+base_file="${base_file:-./network.base.json}"
 
 command -v "$ircd" >/dev/null || die "ircd not found (put it on PATH or set IRCD=)"
 command -v curl >/dev/null || die "curl not found"
-[ -r "$input" ] || die "cannot read $input"
-[ -r "$key" ] || die "cannot read the admin key $key (--key)"
+command -v python3 >/dev/null || die "python3 not found"
+if [ "$mode" = deploy ]; then
+    [ -r "$input" ] || die "cannot read $input"
+    [ -r "$key" ] || die "cannot read the admin key $key (--key)"
+    [ -z "$explicit_base" ] || [ "$use_base" = 0 ] || [ -r "$explicit_base" ] || die "cannot read $explicit_base (--base)"
+fi
 
 token="${IRCU3_ADMIN_TOKEN:-}"
 if [ -n "$token_file" ]; then
@@ -71,7 +105,11 @@ auth=()
 
 # An SSH tunnel to the member's admin API: a free local port forwarded to the URL's host:port as seen from --ssh.
 tunnel_pid=""
-cleanup() { [ -n "$tunnel_pid" ] && kill "$tunnel_pid" 2>/dev/null || true; }
+scratch="$(mktemp -d)"
+cleanup() {
+    [ -n "$tunnel_pid" ] && kill "$tunnel_pid" 2>/dev/null || true
+    rm -rf "$scratch"
+}
 trap cleanup EXIT
 if [ -n "$ssh_host" ]; then
     hostport="${url#*://}"; hostport="${hostport%%/*}"
@@ -99,19 +137,111 @@ api() {
     esac
 }
 
+# GET /network-config into file $1. Prints "ok", "none" (no config signed yet) or "old" (a member without the
+# endpoint); dies on anything else.
+running_config() {
+    local code
+    code="$(curl -sS -o "$1" -w '%{http_code}' "${auth[@]}" "$url/network-config")" \
+        || die "cannot reach the member's admin API at $url"
+    case "$code" in
+        200) echo ok;;
+        401) die "the admin token is missing or wrong (--token-file, or IRCU3_ADMIN_TOKEN)";;
+        404) if grep -q 'no signed network config' "$1"; then echo none; else echo old; fi;;
+        405) echo old;;
+        *) die "GET /network-config answered HTTP $code: $(cat "$1")";;
+    esac
+}
+
+# A field of a JSON file: json_field FILE head|version.
+json_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
+
 mkdir -p "$out"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-chain="$out/chain-$stamp.json"
-signed="$out/signed-$stamp.json"
 
+if [ "$mode" = pull ]; then
+    pulled="$scratch/running.json"
+    case "$(running_config "$pulled")" in
+        none) die "the network has no signed config yet: write network.toml by hand and deploy it";;
+        old) die "the member is older than GET /network-config: use ircd network export on its /network-chain";;
+    esac
+    exported="$scratch/network.toml"
+    "$ircd" network export --out "$exported" "$pulled"
+    if [ -e "$input" ] && ! cmp -s "$input" "$exported"; then
+        kept="$out/network-$stamp.toml"
+        cp "$input" "$kept"
+        echo "kept the previous $input as $kept"
+    fi
+    cp "$exported" "$input"
+    cp "$pulled" "$base_file"
+    echo "pulled version $(json_field "$base_file" version) (head $(json_field "$base_file" head)):" \
+        "wrote $input and $base_file"
+    exit 0
+fi
+
+# The base: what the file was edited from (If-Match), and a config to sign the new version above (--current).
+base_head=""
+base_none=0
+current=""
+if [ "$use_base" = 1 ] && [ -r "$base_file" ]; then
+    base_head="$(json_field "$base_file" head)" || die "$base_file is not a running config (pull writes it)"
+    current="$base_file"
+    echo "base: version $(json_field "$base_file" version) from $base_file"
+fi
 if [ "$fetch" = 1 ]; then
-    echo "fetching the running chain from the member ..."
-    api /network-chain > "$chain"
-    "$ircd" network sign --key "$key" --current "$chain" --out "$signed" "$input"
+    echo "fetching the running config from the member ..."
+    running="$out/running-$stamp.json"
+    case "$(running_config "$running")" in
+        ok)
+            current="$running"
+            if [ -z "$base_head" ] && [ "$use_base" = 1 ]; then
+                base_head="$(json_field "$running" head)"
+            fi;;
+        none)
+            [ -n "$base_head" ] || [ "$use_base" = 0 ] || base_none=1
+            rm -f "$running";;
+        old)
+            echo "warning: the member has no GET /network-config (an older build); posting without a precondition" >&2
+            base_head=""
+            running="$out/chain-$stamp.json"
+            api /network-chain > "$running"
+            current="$running";;
+    esac
+fi
+
+# After a stale post: the running config, what changed on the network since the base, and the file against it.
+show_stale() {
+    local now="$scratch/now.json"
+    [ "$(running_config "$now")" = ok ] || return 0
+    echo "the network's config is now version $(json_field "$now" version) (head $(json_field "$now" head))"
+    if [ -r "$base_file" ] && [ "$use_base" = 1 ]; then
+        echo "--- changed on the network since $base_file:"
+        "$ircd" network diff "$base_file" "$now" || true
+    fi
+    echo "--- $input against the running config:"
+    "$ircd" network diff "$now" "$input" || true
+    echo "your config is not in force. Pull the running config (netconfig-deploy pull, which keeps your file in"
+    echo "$out), redo your edit on it and deploy again."
+}
+
+if [ -n "$base_head" ] && [ "$fetch" = 1 ] && [ -n "$current" ] && [ "$current" != "$base_file" ]; then
+    now_head="$(json_field "$current" head 2>/dev/null || true)"
+    if [ -n "$now_head" ] && [ "$now_head" != "$base_head" ]; then
+        echo "the network's config changed since $base_file was pulled" >&2
+        show_stale
+        exit 1
+    fi
+fi
+
+signed="$out/signed-$stamp.json"
+if [ -n "$current" ]; then
+    "$ircd" network sign --key "$key" --current "$current" --out "$signed" "$input"
 else
     "$ircd" network sign --key "$key" --out "$signed" "$input"
 fi
 echo "signed $input -> $signed"
+if [ -n "$base_head" ]; then
+    "$ircd" network diff "$current" "$signed" | sed 's/^/  /'
+fi
 
 if [ "$dry_run" = 1 ]; then
     echo "dry run: not posted"
@@ -120,6 +250,15 @@ fi
 if [ "$yes" != 1 ]; then
     read -r -p "post it to the network now? [y/N] " answer
     case "$answer" in y|Y|yes) ;; *) die "not posted";; esac
+fi
+
+precondition=()
+if [ -n "$base_head" ]; then
+    precondition=(-H "If-Match: \"$base_head\"")
+elif [ "$base_none" = 1 ]; then
+    precondition=(-H "If-None-Match: *")
+else
+    echo "no base config: posting without checking that the network's config is unchanged"
 fi
 
 echo "posting to $url ..."
@@ -135,7 +274,7 @@ except ValueError:
 reason = j.get("error", body.strip() or "no answer")
 hints = {
     "not newer": "the version (the signing time) is not newer than the one the network runs: this machine\x27s clock "
-                 "is behind. Fix the clock, or rerun with --fetch to sign against the running chain.",
+                 "is behind. Fix the clock, or rerun with --fetch to sign against the running config.",
     "no majority": "the member does not see a majority of the network\x27s votes (are the hubs linked to each other?). "
                    "Check with: curl -s " + url + "/summary",
     "bad signature": "the signature does not verify: the key is not the network\x27s admin key, or the file changed "
@@ -171,39 +310,91 @@ else:
     print(f"unexpected answer HTTP {code}: {reason}")
 sys.exit(1)
 '
-reply="$(curl -sS -w '\n%{http_code}' "${auth[@]}" -H 'content-type: application/json' \
+reply="$(curl -sS -w '\n%{http_code}' "${auth[@]}" ${precondition[@]+"${precondition[@]}"} -H 'content-type: application/json' \
     --data-binary @"$signed" "$url/network-config")" || die "cannot reach the member's admin API at $url"
 code="${reply##*$'\n'}"
 body="${reply%$'\n'*}"
+if [ "$code" = 412 ]; then
+    echo "refused: the network's config changed since the one $input was edited from (HTTP 412)"
+    show_stale
+    die "nothing changed; the signed file is kept as $signed"
+fi
 python3 -c "$explain" "$code" "$body" "$url" || die "nothing changed; the signed file is kept as $signed"
 
-# The head of the chain the member serves must be what was signed: the highest version of any config in it.
-head_version='
+# The outcome, from the chain the member serves: our entry (found by its signature) and its parent, against the base
+# head. Prints "applied", "unseen <version> <file>" (applied, but on top of another config than the base: the
+# config it replaced, written to <file>, or "-" for a merge entry), "overtaken <head version>" (not in the chain,
+# and the head is as new) or "pending <head version>".
+outcome='
 import json, sys
-def configs(x):
-    if isinstance(x, dict):
-        if "members" in x and "version" in x:
-            yield x["version"]
-        for v in x.values():
-            yield from configs(v)
-    elif isinstance(x, list):
-        for v in x:
-            yield from configs(v)
-print(max(configs(json.load(sys.stdin)), default=""))
+chain = json.load(sys.stdin)["chain"]
+signed = json.load(open(sys.argv[1]))
+base, parent_file = sys.argv[2], sys.argv[3]
+want = signed["config"]["version"]
+sig = bytes.fromhex(signed["signature"].strip())
+def version(e):
+    if "Signed" in e:
+        return e["Signed"]["signed"]["config"]["version"]
+    return e["Merged"]["version"]
+head = max((version(e) for e in chain), default=0)
+at = next((i for i, e in enumerate(chain)
+           if "Signed" in e and bytes(e["Signed"]["signed"]["signature"]) == sig), None)
+if at is None:
+    print(("overtaken " if head >= want else "pending ") + str(head))
+elif not base or chain[at]["Signed"]["parent"] == base:
+    print("applied")
+else:
+    # Entry ids are hashes of the canonical binary encoding, not computable here; the chain is kept in ascending
+    # version order, so the config ours was applied on top of is the entry before it.
+    before = chain[at - 1] if at > 0 else None
+    if before is not None and "Signed" in before:
+        json.dump(before["Signed"]["signed"]["config"], open(parent_file, "w"))
+        print("unseen " + str(version(before)) + " " + parent_file)
+    else:
+        print("unseen " + (str(version(before)) if before else "?") + " -")
 '
-
-want="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config"]["version"])' "$signed" 2>/dev/null || true)"
-if [ -n "$want" ]; then
-    for _ in $(seq 30); do
-        head="$( (api /network-chain | python3 -c "$head_version") 2>/dev/null || true)"
-        [ "$head" = "$want" ] && { echo "the member serves version $want"; break; }
-        sleep 1
-    done
-    [ "$head" = "$want" ] || echo "warning: the member does not serve version $want yet (it may still be confirming)" >&2
-fi
+want="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config"]["version"])' "$signed")"
+# After an applied deploy the base file records the new running config.
+update_base() {
+    if [ "$use_base" = 1 ] && [ -r "$base_file" ] && [ "$(running_config "$scratch/new-base.json")" = ok ]; then
+        cp "$scratch/new-base.json" "$base_file"
+        echo "$base_file now records version $(json_field "$base_file" version)"
+    fi
+}
+result=""
+for _ in $(seq 30); do
+    result="$( (api /network-chain | python3 -c "$outcome" "$signed" "$base_head" "$scratch/parent.json") 2>/dev/null || true)"
+    case "$result" in applied|unseen*|overtaken*) break;; esac
+    sleep 1
+done
+status=0
+case "$result" in
+    applied)
+        echo "applied: the member serves version $want"
+        [ -z "$base_head" ] || update_base;;
+    unseen*)
+        set -- $result
+        echo "warning: applied over a change it had not seen: version $want replaced version $2, which was posted" \
+            "at another member at the same moment; that change is undone now" >&2
+        if [ "$3" != - ] && [ -r "$base_file" ] && [ "$use_base" = 1 ]; then
+            echo "--- the change that was undone ($base_file to version $2):" >&2
+            "$ircd" network diff "$base_file" "$3" >&2 || true
+        fi
+        echo "make it again if it is still wanted: pull, edit, deploy" >&2
+        update_base
+        status=1;;
+    overtaken*)
+        set -- $result
+        echo "not applied: version $2, posted at another member at the same moment, came first" >&2
+        show_stale >&2
+        exit 1;;
+    *)
+        echo "warning: the member does not serve version $want yet (it may still be confirming)" >&2;;
+esac
 
 for dest in "${copies[@]}"; do
     echo "copying $input to $dest"
     scp -q "$input" "$dest" || echo "warning: copying to $dest failed" >&2
 done
 echo "done"
+exit "$status"

@@ -99,6 +99,7 @@ fn world_with(seed: u64, options: WorldOptions) -> World {
             request: PROPOSAL,
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("a exists");
@@ -888,6 +889,7 @@ fn split_world_nodes(
             request: PROPOSAL,
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("h1 exists");
@@ -2150,6 +2152,7 @@ fn dead_hub_removed_from_the_config_lets_a_leaf_failure_migrate() {
                 request: RequestId((1 << 40) + 1),
                 signature: net.sign(&SECRET),
                 config: net,
+                expect_head: None,
             },
         )
         .expect("h2 exists");
@@ -2194,6 +2197,7 @@ fn propose_without(w: &mut World, by: &str, gone: &[&str], version: u64) {
             request: RequestId((1 << 40) + version),
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("proposer exists");
@@ -2415,6 +2419,7 @@ fn relinking_during_a_split_leaves_the_domain_alone() {
                 request: RequestId((1 << 40) + 2),
                 signature: net.sign(&SECRET),
                 config: net,
+                expect_head: None,
             },
         )
         .expect("h2 exists");
@@ -2585,6 +2590,7 @@ fn extra_setup(seed: u64) -> (World, Clients, SessionId, SafetyOracle) {
             request: PROPOSAL,
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("h1 exists");

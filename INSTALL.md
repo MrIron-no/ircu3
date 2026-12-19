@@ -495,7 +495,22 @@ An upgrade of a server with TLS connections needs kTLS: with `[upgrade] enabled 
   ```
 
   `--ssh` reaches the member's admin API (which listens on 127.0.0.1) through an SSH tunnel; `--fetch` signs against
-  the running chain, for a signing machine whose clock may be behind; `--dry-run` signs without posting. See `contrib/scripts/netconfig-deploy --help`.
+  the running config, for a signing machine whose clock may be behind; `--dry-run` signs without posting. See `contrib/scripts/netconfig-deploy --help`.
+
+  To edit the config the network runs rather than a local copy that may be stale, pull it first:
+
+  ```sh
+  just netconfig-deploy pull --ssh hub1.example.net --token-file hub1.token   # writes network.toml, network.base.json
+  $EDITOR network.toml
+  just netconfig-deploy --key admin.key --ssh hub1.example.net --token-file hub1.token network.toml
+  ```
+
+  The deploy then posts with `If-Match` on the config it was pulled from. If someone changed the network's config in
+  the meantime the member refuses it (nothing changes), and the script prints what changed on the network and how your
+  file differs from the running config: pull again and redo the edit. After an accepted post it reads the chain back
+  and reports whether the config was applied, applied over a change posted at another member at the same moment
+  (showing the change it undid), or overtaken by such a change; see
+  [Editing the running config](docs/operating.md#editing-the-running-config-export-diff-and-lost-updates).
 - The order of a rolling upgrade, and how builds of different releases link, are in
   [Upgrading](docs/operating.md#upgrading); the mechanism, its limits and the Docker test builds are in
   [Hot reload](docs/operating.md#hot-reload).

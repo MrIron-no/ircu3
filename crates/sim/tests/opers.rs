@@ -205,6 +205,7 @@ fn an_operator_hears_of_the_whole_mesh() {
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");

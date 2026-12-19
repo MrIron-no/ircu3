@@ -200,6 +200,7 @@ fn a_service_grant_of_a_deleted_class_is_no_operator() {
             request,
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         },
     ));
     let session = h.server.session_of(a).expect("registered");

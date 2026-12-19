@@ -406,6 +406,7 @@ async fn propose(hub: &RunnerHandle<ServerHost>, c: NetConfig) {
                     request: RequestId(request),
                     config: c,
                     signature,
+                    expect_head: None,
                 }),
             );
             h.network_chain().last().map(ChainEntry::version) == Some(version)

@@ -123,6 +123,7 @@ fn incident_world(seed: u64) -> World {
             request: RequestId(1 << 40),
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("hub1 exists");

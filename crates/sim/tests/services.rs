@@ -163,6 +163,7 @@ fn world_configured(
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");
@@ -768,6 +769,7 @@ fn a_config_applied_while_a_member_was_down_stays_one_chain_entry() {
                     request,
                     signature: c.sign(&SECRET),
                     config: c.clone(),
+                    expect_head: None,
                 },
             )
             .expect("h1");
@@ -2188,6 +2190,7 @@ fn a_service_xquery_of_a_p10_server_through_the_border() {
                 request,
                 signature: c.sign(&SECRET),
                 config: c,
+                expect_head: None,
             },
         )
         .expect("known node");

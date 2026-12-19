@@ -199,6 +199,7 @@ async fn a_service_member_queries_another_with_xquery() {
                 request: RequestId(1),
                 config: c,
                 signature,
+                expect_head: None,
             }),
         );
     })

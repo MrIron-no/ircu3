@@ -98,6 +98,7 @@ fn world_with(seed: u64, options: WorldOptions) -> World {
             request: RequestId(1 << 40),
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("h1 exists");

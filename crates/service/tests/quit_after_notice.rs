@@ -234,6 +234,7 @@ async fn a_notice_between_introduction_and_quit_reaches_a_user_of_another_hub() 
                 request: RequestId(1),
                 config: c,
                 signature,
+                expect_head: None,
             }),
         );
     })

@@ -436,6 +436,7 @@ fn admin_mesh() -> Mesh {
             request: RequestId(1),
             signature: v1.sign(&ADMIN),
             config: v1.clone(),
+            expect_head: None,
         },
     );
     m.absorb(0, out);
@@ -584,6 +585,7 @@ fn a_member_checkpoint_with_a_forged_side_state_is_inert() {
                 request: RequestId(2),
                 signature: v2.sign(&ADMIN),
                 config: v2.clone(),
+                expect_head: None,
             },
         );
         m.absorb(1, out);

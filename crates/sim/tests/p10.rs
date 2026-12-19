@@ -226,6 +226,7 @@ fn submit_config(
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");
@@ -3683,6 +3684,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");
@@ -3881,6 +3883,7 @@ fn service_world(seed: u64, grant: ircu3_core::service::ServiceGrant) -> World {
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");

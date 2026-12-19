@@ -176,6 +176,13 @@ b = "hub2.example.net"
 # [limits]
 # nicklen = 12               # IRCu NICKLEN: the longest nick, in bytes; 1 to 15 (MAXNICKLEN). Longer nicks are cut.
 
+# How the majority recovers from members that stay away (docs/design/split-semantics.md, Addendum A1). No IRCu
+# counterpart; the defaults suit most networks.
+# [quorum]
+# suspend_ms = 3600000       # a member absent this long (ms) no longer counts, for a side or in the total; at least
+#                            # 20000
+# floor_votes = 1            # no side has a majority while the counted vote total is below this
+
 [settings]
 # host_hiding = true         # IRCu HOST_HIDING: users may set +x
 hidden_host = "users.example.net"   # IRCu HIDDEN_HOST (default "users.undernet.org"): +x hosts are

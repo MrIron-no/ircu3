@@ -438,6 +438,7 @@ impl SimBackend {
             request,
             config: signed.config,
             signature,
+            expect_head: None,
         };
         s.world.input(node, input)?;
         Ok(s.await_outcome(node, request))

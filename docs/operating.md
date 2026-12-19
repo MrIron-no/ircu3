@@ -13,7 +13,7 @@ How to configure, run, upgrade and try out an ircu3 server. To install one for t
     [Admin API](#admin-api) · [Files](#files) · [Client certificate](#client-certificate)
 - [P10 gateway (`ircu3-gateway`)](#p10-gateway-ircu3-gateway): see [gateway.md](gateway.md)
 - [Network config and membership changes (`network.toml`)](#network-config-and-membership-changes-networktoml)
-  - [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
+  - [Editing the running config: export, diff and lost updates](#editing-the-running-config-export-diff-and-lost-updates) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
 - [Hot reload](#hot-reload)
   - [Rules versions](#rules-versions)
 - [Upgrading](#upgrading)
@@ -631,6 +631,31 @@ on the admin API behind the same guards. To let a service fetch it without the a
 `network_chain_token` (only next to `admin_token`, and different from it): that token reaches `GET /network-chain`
 and nothing else (`401` everywhere else). With `admin_listen` on loopback the service needs a local relay or must run
 on the host; otherwise put the admin listener on a private management network (which needs `admin_token` anyway).
+The chain's head entry id is its `ETag` (`"<64 hex digits>"`; none for an empty chain).
+
+`GET /network-config` returns the config the network runs now and the chain head it is the config of:
+`{"head": "<64 hex digits>", "version": <n>, "config": {...}}`, the head also as `ETag`; `404` before any config was
+signed. `ircd network export` turns the answer into a `network.toml`. `POST /network-config` takes a signed config
+(see the next section) and, to protect against lost updates, a precondition on the config it was edited from:
+
+| Request header | Meaning |
+| --- | --- |
+| `If-Match: "<head>"` | accept only while the chain head is still `<head>` (the `ETag` of the config the edit started from) |
+| `If-None-Match: *` | accept only while no config has been signed (a network's first config) |
+| neither | no check |
+
+The server checks the precondition in the same step that creates the config's event, so of two configs edited from
+the same head and posted to the same server only the first is accepted. The other gets `412 Precondition Failed`,
+`{"accepted": false, "error": "stale", "head": "<the head now>"}` (`null` with no config), with that head as `ETag`;
+nothing changes. A malformed precondition (not one quoted lowercase head id, both headers, `If-None-Match` other than
+`*`) gets `400`. The other answers are as before: `200`/`202` accepted, `409` refused with the reason, `503` stopped.
+
+The check happens on the server posted to. A config posted to *another* server at the same moment (within the time
+the event takes to spread, usually under a second) is not seen by it: both can be accepted, the one signed later
+replacing the other, or the one signed first can arrive second and be refused as `not newer` by every server. Read
+`GET /network-chain` after a post to tell which happened: the new `Signed` entry's `parent` is the head you edited
+(applied), another head (applied over a change you had not seen), or the entry is missing and the head is as new
+(overtaken). `contrib/scripts/netconfig-deploy` does all of this; see the next section.
 
 The test harness gives every node it starts a token (`IRCU3_HARNESS_ADMIN_TOKEN`, else one
 generated once and kept in `~/.config/ircu3/harness-admin-token`) and sends it from `irc-up`, the
@@ -674,7 +699,7 @@ links, the hub lease, moving the link to another gateway and upgrading it are in
 ## Network config and membership changes (`network.toml`)
 
 A complete, commented `network.toml` with every table (members of each role, links, `[features]`, `[limits]`,
-`[settings]`, `[jupe]`, operator classes, `[p10]`, registration checks, `[sline]` and a service grant) is
+`[quorum]`, `[settings]`, `[jupe]`, operator classes, `[p10]`, registration checks, `[sline]` and a service grant) is
 [`examples/network.toml`](../examples/network.toml).
 
 The member list in `network.toml` is where a network starts. To add or remove servers later, the
@@ -720,7 +745,7 @@ ircd network sign --key admin.key --current chain.json --out next.json network.t
 
 Correct the clock, or set the version by hand with `--version <n>` (any number above the current version); the
 override is meant for tests and recovery. Without `--current` the tool does not check, and a server refuses a config
-that is not newer (`not newer`).
+that is not newer (`not newer`). `--current` also takes the answer of `GET /network-config`.
 
 Features beyond IRCu are off unless the signed config enables them for the whole network. The only
 one so far is channel ban exceptions (`MODE #chan +e`, advertised as `EXCEPTS=e`). Enable it in the
@@ -761,11 +786,46 @@ nick = ["X", "W", "Undernet,Services"]
 
 Signing a config without them (or with `nick = []`) frees the nicks again.
  `POST /network-config` answers `200`/`202` when the server accepted the
-config and `409` with the reason when it refused it (`no majority` on the minority side of a split,
-`not newer`, `bad signature`, ...). The signature is the authorization; still keep the admin
+config, `409` with the reason when it refused it (`no majority` on the minority side of a split,
+`not newer`, `bad signature`, ...) and `412` when the network's config changed since the one named in `If-Match`
+(next section). The signature is the authorization; still keep the admin
 listener on loopback or a private network and, with `admin_token` set, add
 `-H "Authorization: Bearer $TOKEN"` to the `curl` call. A removed server cannot link again
 with its old certificate. A new server joins once the config that adds it has been accepted (next section).
+
+### Editing the running config: export, diff and lost updates
+
+A local `network.toml` goes stale when another admin, or another machine, signs a config after it was written. Signing
+the stale file would silently undo their change. Start from the running config instead and post with a precondition:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/network-config > base.json
+ircd network export --out network.toml base.json      # the running config as network.toml
+$EDITOR network.toml
+ircd network diff base.json network.toml              # what the new config changes, with warnings
+ircd network sign --key admin.key --current base.json --out next.json network.toml
+curl -H 'content-type: application/json' -H "Authorization: Bearer $TOKEN" \
+    -H "If-Match: \"$(python3 -c 'import json; print(json.load(open("base.json"))["head"])')\"" \
+    --data-binary @next.json http://127.0.0.1:8080/network-config
+```
+
+`ircd network export` writes the config of a `GET /network-config` answer, of a chain's head (`GET /network-chain`, a
+network cache; it must verify) or of a signed config as `network.toml` (`--json`: as the config's JSON). Signing the
+export gives back exactly the same config, version and admin key aside (neither is in the file): every member with its
+`votes`, every link, and each table that is not at its default, including `[quorum]` (`suspend_ms`, `floor_votes`).
+Comments and layout of a hand-written file are not kept.
+
+`ircd network diff <old> <new>` prints the changes field by field (`+` added, `-` removed, `~` changed), members by
+name and links as unordered pairs, then warnings: `DANGER` for a removed member (its users are dropped), a changed
+admin key or network name and a removed P10 border; `caution` for removed links, re-pinned members, features switched
+on or off, a changed vote total, a role change and a moved P10 gateway. Each side is a JSON document as for export or a
+`network.toml`, which takes the version and admin key of the other side; `--json` prints the diff as JSON.
+
+`contrib/scripts/netconfig-deploy` wraps these steps; see [INSTALL.md](../INSTALL.md#upgrading) and its `--help`:
+`netconfig-deploy pull` writes `network.toml` and the base file `network.base.json`; a later deploy signs against the
+base, posts with `If-Match`, prints both diffs on a `412` (what changed on the network, and the file against the
+running config) and asks you to pull again; after the post it reads the chain back and says whether the config was
+applied, applied over a change it had not seen (showing the change it undid), or overtaken.
 
 ### Registration checks
 

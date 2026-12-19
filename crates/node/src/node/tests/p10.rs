@@ -69,6 +69,7 @@ fn mesh_with(edit: impl FnOnce(&mut NetConfig)) -> Mesh {
             request: RequestId(900),
             signature: config.sign(&SECRET),
             config,
+            expect_head: None,
         },
     );
     assert_eq!(refused(&out), None);
@@ -396,6 +397,7 @@ fn move_link(m: &mut Mesh, at: usize, ms: u64, version: u64, gateway: &str, heav
             request: RequestId(900 + version),
             signature: config.sign(&SECRET),
             config,
+            expect_head: None,
         },
     );
     assert_eq!(refused(&out), None);

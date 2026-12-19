@@ -241,6 +241,7 @@ fn plus_x_needs_host_hiding() {
             request: ircu3_node::io::RequestId(h.next_host_request),
             signature: config.sign(&ADMIN),
             config,
+            expect_head: None,
         },
     ));
     assert!(!rules::settings(h.server.state()).host_hiding);

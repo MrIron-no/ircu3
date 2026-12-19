@@ -70,6 +70,7 @@ fn propose_config(w: &mut World, node: &str, c: NetConfig) {
             request,
             signature: c.sign(&SECRET),
             config: c,
+            expect_head: None,
         },
     )
     .expect("known node");

@@ -6,15 +6,24 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ircu3_core::ids::OriginId;
-use ircu3_core::netconfig::{ChainEntry, NetConfig};
+use ircu3_core::netconfig::{ChainEntry, EntryId, NetConfig};
 use ircu3_irc::config::ServerConfig;
 use ircu3_irc::server::ClientInfo;
-use ircu3_node::io::{AuditPage, InjectOp, NodeSnapshot};
+use ircu3_node::io::{AuditPage, ExpectHead, InjectOp, NodeSnapshot};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Clock, Command, LinkCounts};
 #[cfg(feature = "test-control")]
 use crate::trace::{TraceSettings, TraceSwitch};
+
+/// The running network config and the chain entry it is the config of (`GET /network-config`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkHead {
+    /// The id of the last entry of `State::network_chain`.
+    pub head: EntryId,
+    /// `State::network`: the config of that entry (recomputed for a merge entry).
+    pub config: NetConfig,
+}
 
 /// Final result of an injection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,9 +99,23 @@ impl RuntimeHandle {
         signature: Vec<u8>,
         wait: Duration,
     ) -> Result<InjectOutcome, RuntimeStopped> {
+        self.propose_network_expecting(config, signature, None, wait)
+            .await
+    }
+
+    /// [`RuntimeHandle::propose_network_within`] with a precondition on the chain head: the node refuses the config
+    /// as "stale" unless its chain head is `expect_head` (`Input::ProposeNetworkConfig::expect_head`).
+    pub async fn propose_network_expecting(
+        &self,
+        config: NetConfig,
+        signature: Vec<u8>,
+        expect_head: Option<ExpectHead>,
+        wait: Duration,
+    ) -> Result<InjectOutcome, RuntimeStopped> {
         self.request_within(wait, |reply, created| Command::ProposeNetwork {
             config: Box::new(config),
             signature,
+            expect_head,
             reply,
             created,
         })
@@ -144,6 +167,13 @@ impl RuntimeHandle {
     pub async fn network_chain(&self) -> Result<Vec<ChainEntry>, RuntimeStopped> {
         let (reply, rx) = oneshot::channel();
         self.send(Command::NetworkChain { reply }).await?;
+        rx.await.map_err(|_| RuntimeStopped)
+    }
+
+    /// The applied network config and its chain head id, read together; `None` before any config was signed.
+    pub async fn network_head(&self) -> Result<Option<NetworkHead>, RuntimeStopped> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Command::NetworkHead { reply }).await?;
         rx.await.map_err(|_| RuntimeStopped)
     }
 

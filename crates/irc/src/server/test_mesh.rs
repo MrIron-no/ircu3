@@ -265,6 +265,7 @@ impl Mesh {
                 request: RequestId(1),
                 signature: config.sign(&ADMIN),
                 config,
+                expect_head: None,
             }),
         );
         mesh.advance(mesh.now_ms + 500);

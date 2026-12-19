@@ -294,3 +294,102 @@ async fn the_admin_api_serves_exactly_the_active_chain() {
     }
     r.shutdown().await;
 }
+
+/// Lost-update protection on a running node, through the admin API: two configs signed against the same head
+/// (`If-Match` with `GET /network-config`'s `ETag`) both reach the node, the first is taken and the second refused
+/// with `412` and the head that replaced it. `If-None-Match: *` guards the first config.
+#[tokio::test]
+async fn two_posts_from_the_same_base_the_second_is_412() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    async fn send(
+        h: &RuntimeHandle,
+        method: &str,
+        uri: &str,
+        precondition: Option<(&str, &str)>,
+        body: String,
+    ) -> (StatusCode, Option<String>, serde_json::Value) {
+        let app = crate::admin::router(crate::admin::LiveNode::new(h.clone()), 300);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some((name, value)) = precondition {
+            req = req.header(name, value);
+        }
+        let resp = app
+            .oneshot(req.body(Body::from(body)).expect("request"))
+            .await
+            .expect("infallible");
+        let status = resp.status();
+        let etag = resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .expect("body");
+        (status, etag, serde_json::from_slice(&bytes).expect("JSON"))
+    }
+
+    fn body(net: &NetworkConfig, version: u64) -> String {
+        let (config, _) = signed(net, version);
+        let signed = crate::netadmin::sign(config, &ADMIN_SECRET).expect("sign");
+        serde_json::to_string(&signed).expect("json")
+    }
+
+    let (l1, a1) = loopback().await;
+    let net = network(vec![member("hub1", 1, &a1.to_string())], vec![]);
+    let r = start(admin_cfg("hub1", 1, &net), l1);
+    let h = r.handle();
+    proposable(&h, "hub1").await;
+
+    let (status, etag, _) = send(&h, "GET", "/network-config", None, String::new()).await;
+    assert_eq!((status, etag), (StatusCode::NOT_FOUND, None));
+    let first = Some(("if-none-match", "*"));
+    let (status, _, reply) = send(&h, "POST", "/network-config", first, body(&net, 1)).await;
+    assert!(status.is_success(), "{status} {reply}");
+    eventually(&h, "v1 applied", |s| {
+        s.state.network.as_ref().is_some_and(|c| c.version == 1)
+    })
+    .await;
+    // A second first config is stale.
+    let (status, _, reply) = send(&h, "POST", "/network-config", first, body(&net, 2)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{reply}");
+
+    let (status, base, config) = send(&h, "GET", "/network-config", None, String::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    let base = base.expect("ETag");
+    assert_eq!(
+        base,
+        format!("\"{}\"", config["head"].as_str().expect("head"))
+    );
+    assert_eq!(config["version"], 1);
+
+    // Both admins edited v1; the first post wins.
+    let expect = Some(("if-match", base.as_str()));
+    let (status, _, reply) = send(&h, "POST", "/network-config", expect, body(&net, 2)).await;
+    assert!(status.is_success(), "{status} {reply}");
+    let (status, etag, reply) = send(&h, "POST", "/network-config", expect, body(&net, 3)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{reply}");
+    assert_eq!(reply["error"], "stale");
+    let head = h.network_head().await.expect("head").expect("a config");
+    assert_eq!(head.config.version, 2, "the second post changed nothing");
+    assert_eq!(reply["head"], hex::encode(head.head.0));
+    assert_eq!(etag, Some(crate::admin::etag(head.head)));
+    let (_, chain_etag, _) = send(&h, "GET", "/network-chain", None, String::new()).await;
+    assert_eq!(chain_etag, etag);
+
+    // Re-read, then the change goes in.
+    let expect = Some(("if-match", etag.as_deref().expect("ETag")));
+    let (status, _, reply) = send(&h, "POST", "/network-config", expect, body(&net, 3)).await;
+    assert!(status.is_success(), "{status} {reply}");
+    eventually(&h, "v3 applied", |s| {
+        s.state.network.as_ref().is_some_and(|c| c.version == 3)
+    })
+    .await;
+    r.shutdown().await;
+}

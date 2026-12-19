@@ -92,6 +92,7 @@ fn killed_leaf_is_removed_by_majority_proposal_and_survivors_converge() {
                 request: PROPOSAL,
                 signature: proposal.sign(&SECRET),
                 config: proposal.clone(),
+                expect_head: None,
             },
         )
         .expect("b exists");
@@ -147,6 +148,7 @@ fn proposal_on_minority_side_is_refused() {
             request: PROPOSAL,
             signature: proposal.sign(&SECRET),
             config: proposal,
+            expect_head: None,
         },
     )
     .expect("c exists");

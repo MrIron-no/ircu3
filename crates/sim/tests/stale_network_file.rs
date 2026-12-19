@@ -104,6 +104,7 @@ fn post(w: &mut World, at: &str, config: &NetConfig) {
             request: PROPOSAL,
             signature: config.sign(&SECRET),
             config: config.clone(),
+            expect_head: None,
         },
     )
     .expect("node exists");

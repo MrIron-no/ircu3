@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ircu3_core::event::{Event, ModeChange, SilenceChange, UserModeChange};
 use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{AttachId, Incarnation, OriginId, ServerId, SessionId};
-use ircu3_core::netconfig::NetConfig;
+use ircu3_core::netconfig::{EntryId, NetConfig};
 use ircu3_core::state::{Membership, State, User, UserModes};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,15 @@ pub enum TimerId {
     },
     SnapshotTimeout,
     JoinGrace,
+}
+
+/// The network config chain head a proposal was made against (`Input::ProposeNetworkConfig::expect_head`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpectHead {
+    /// The last entry of `State::network_chain` must be this one.
+    Entry(EntryId),
+    /// No config may be applied yet: the chain must be empty.
+    NoConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,10 +91,16 @@ pub enum Input {
     /// any version from 1, carry this node's pinned `NodeConfig::admin_key` and be signed by it.
     /// On accept the node creates the `NetworkConfig` event (`Created` with `request`) and an
     /// `Exclude` of every removed member's current origin.
+    ///
+    /// With `expect_head` the proposal is a compare-and-swap: it is refused as "stale" unless the head of
+    /// `State::network_chain` is the expected one, checked in the same step that creates the event, so two proposals
+    /// made against the same head cannot both pass at this node.
     ProposeNetworkConfig {
         request: RequestId,
         config: NetConfig,
         signature: Vec<u8>,
+        #[serde(default)]
+        expect_head: Option<ExpectHead>,
     },
     /// An opaque remote query to server `to` (a member other than this one), e.g. a remote
     /// `WHOIS`. Flooded as frame kind 10 with a TTL of the member count and deduplicated by `(origin, id)`; the
@@ -600,7 +615,8 @@ pub enum Output {
     /// (`ResumeRefusal`); for
     /// `ProposeNetworkConfig` also "excluded", "no majority", "no admin key configured",
     /// "admin key mismatch", "invalid config: `<why>`", "first config must be version 1 or above",
-    /// "not newer", "bad signature" and "votes exceed the current total". For the parity ops the reasons of `node/parity.rs`
+    /// "not newer", "bad signature", "votes exceed the current total" and "stale" (the chain head is not the
+    /// `expect_head` given). For the parity ops the reasons of `node/parity.rs`
     /// (`ParityRefusal`); for `P10Ops` the reasons of
     /// `node/p10.rs` (`P10Refusal`); for `Query`, `LinkDial` and `LinkDrop` the reasons
     /// their docs list (a query's `request` is its `id`).

@@ -7,7 +7,7 @@ use ircu3_core::netconfig::{self, NetConfig, Rejection};
 
 use super::{Node, sum_log_counters};
 use crate::config::NetworkConfig;
-use crate::io::{LinkId, Output, Phase, RequestId};
+use crate::io::{ExpectHead, LinkId, Output, Phase, RequestId};
 use crate::rebase;
 
 impl Node {
@@ -19,8 +19,9 @@ impl Node {
         request: RequestId,
         config: NetConfig,
         signature: Vec<u8>,
+        expect_head: Option<ExpectHead>,
     ) {
-        if let Some(reason) = self.propose_refusal(&config, &signature) {
+        if let Some(reason) = self.propose_refusal(&config, &signature, expect_head) {
             self.out.push(Output::Refused { request, reason });
             return;
         }
@@ -58,8 +59,14 @@ impl Node {
         }
     }
 
-    /// Why a proposal is refused, if it is.
-    fn propose_refusal(&self, config: &NetConfig, signature: &[u8]) -> Option<String> {
+    /// Why a proposal is refused, if it is. The `expect_head` check runs in the same `handle` call that creates the
+    /// event, so no other proposal can come between them at this node.
+    fn propose_refusal(
+        &self,
+        config: &NetConfig,
+        signature: &[u8],
+        expect_head: Option<ExpectHead>,
+    ) -> Option<String> {
         let state = self.log.state();
         if self.phase != Phase::Ready {
             return Some("not ready".into());
@@ -72,6 +79,16 @@ impl Node {
         }
         if !self.majority() {
             return Some("no majority".into());
+        }
+        if let Some(expected) = expect_head {
+            let head = netconfig::chain_head_id(&state.network_chain);
+            let holds = match expected {
+                ExpectHead::Entry(id) => head == Some(id),
+                ExpectHead::NoConfig => head.is_none(),
+            };
+            if !holds {
+                return Some("stale".into());
+            }
         }
         // First use: only the pinned admin key may start the signed chain.
         if state.network.is_none() {

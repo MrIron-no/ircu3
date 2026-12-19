@@ -180,6 +180,7 @@ impl Run {
                     request: RequestId(1 << 40),
                     signature: config.sign(&ADMIN),
                     config,
+                    expect_head: None,
                 },
             )
             .expect("known node");

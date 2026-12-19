@@ -12,6 +12,7 @@ pub mod handover;
 pub mod launch;
 pub mod lookup;
 pub mod netadmin;
+pub mod netdiff;
 pub mod netverify;
 pub mod policy;
 pub mod process;

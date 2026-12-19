@@ -72,6 +72,7 @@ fn world(seed: u64) -> World {
             request: PROPOSAL,
             signature: net.sign(&SECRET),
             config: net,
+            expect_head: None,
         },
     )
     .expect("h1 exists");
