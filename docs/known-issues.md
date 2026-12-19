@@ -55,7 +55,8 @@ between two ircu2 servers.
 **How it is tested.** The P10 border fuzz (`p10_fuzz`) checks that both sides hold exactly the same state after
 every settle point. It spaces a channel change from the other side's last change of that channel by the link lag
 plus 3 s, and treats a split, heal, crash or relink as a change of every channel once its effects can have landed, so
-that what it finds is a divergence of ours, not one of these races.
+that what it finds is a divergence of ours, not one of these races. While the P10 link is being linked again it waits
+until both net bursts have ended (`EB` and `EA` both ways) before either side changes a channel.
 
 ## Heavy packet loss on two of three hubs
 

@@ -47,7 +47,12 @@ No zannel ±4 s tolerance needed: empty channels are never kept.
 - Split vs dead: no distinction needed — a gone side costs O(members) bookkeeping, no events. Members are only
   removed by the signed config (majority).
 - Pruning: a final Merge is a prune horizon; a periodic single-side Merge checkpoint bounds memory without
-  splits, replaces invariant H and restores snapshot join.
+  splits, replaces invariant H and restores snapshot join. With the history below a Merge pruned, a node keeps its
+  base right after the latest Merge it folded, and a base conflict (rule R) is rebuilt from there over the events it
+  holds since, as after a snapshot load, instead of adopting a peer's snapshot. Such a conflict comes, for example,
+  from a Merge that reaches the producer of a side state it names after that offer ran out there: the leader heard
+  the offer late over a slow path, and the producer had since folded later events of its own that the Merge places
+  after itself.
 
 ### Client layer
 `diff(shown, project(...))` already produces the lines: split → QUIT `*.net *.split`; recreate → JOIN with `@`;

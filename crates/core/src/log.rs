@@ -1680,6 +1680,18 @@ impl Log {
             .collect()
     }
 
+    /// The stamp of the first effective Merge held at or below `watermark`: compacting to it folds that Merge, and
+    /// with it prunes the history its cut covers.
+    pub fn first_merge_below(&self, watermark: Stamp) -> Option<Stamp> {
+        self.entries
+            .iter()
+            .take_while(|(k, _)| k.stamp <= watermark)
+            .find(|(_, e)| {
+                matches!(e.payload, Payload::Merge { .. }) && !self.branch.inert.contains(&e.id())
+            })
+            .map(|(k, _)| k.stamp)
+    }
+
     /// An effective Merge is held, not yet folded (it is not final).
     pub fn holds_effective_merge(&self) -> bool {
         self.branch

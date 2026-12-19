@@ -395,8 +395,8 @@ pub(crate) fn load_from(
     }
 }
 
-/// The base of a loaded snapshot, kept for rule R (`Node::rebuild_from_history`): the node holds no history
-/// below it, but it holds (placed, unplaced, aside or archived: compaction archives) every event since, until a fold
+/// The base of a loaded snapshot, or right after the last Merge the log folded, kept for rule R
+/// (`Node::rebuild_from_history`): the node holds no history below it, but it holds (placed, unplaced, aside or archived: compaction archives) every event since, until a fold
 /// prunes some of them (`horizon` changes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RebuildBase {

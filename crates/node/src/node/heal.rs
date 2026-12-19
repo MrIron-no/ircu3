@@ -67,7 +67,7 @@ impl Node {
             .unwrap_or_else(|| self.network.member_ids())
     }
 
-    fn offer_ttl_ms(&self) -> u64 {
+    pub(super) fn offer_ttl_ms(&self) -> u64 {
         self.cfg.merge_settle_ms.saturating_mul(OFFER_TTL_SETTLES)
     }
 

@@ -35,9 +35,10 @@ use ircu3_node::config::{NodeConfig, Role};
 use ircu3_node::io::{InjectOp, Input, Output, RequestId};
 use ircu3_p10::base64::{ClientNumeric, ServerNumeric};
 use ircu3_p10::parse::{BurstMember, BurstModes, ChanMode, ChanModeChange, MAX_OPLEVEL, Source};
-use ircu3_sim::p10peer::{NewUser, SimP10Peer, p10_failures};
+use ircu3_sim::p10peer::{NewUser, PeerPhase, SimP10Peer, p10_failures};
 use ircu3_sim::{
-    BOOT_MS, SimNodeSpec, World, WorldOptions, mesh_failures, network_config, seed_range_capped,
+    BOOT_MS, QUIESCE_BUDGET_MS, SimNodeSpec, World, WorldOptions, mesh_failures, network_config,
+    seed_range_capped,
 };
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -731,6 +732,9 @@ const CROSSING_MS: u64 = 3_000;
 /// every channel at the end of this.
 const FAULT_EFFECT_MS: u64 = NETSPLIT_DELAY_MS + 18_000;
 
+/// How long the crossing guard waits at most for a relink's bursts to end ([`Run::await_bursts`]).
+const RELINK_WAIT_MS: u64 = 30_000;
+
 fn channel_of(i: u8) -> &'static str {
     CHANNELS[usize::from(i) % CHANNELS.len()]
 }
@@ -1097,17 +1101,23 @@ impl Run {
             Side::P10 => Side::Mesh,
         };
         let window = self.lag_ms + CROSSING_MS;
-        let last = self
-            .touched
-            .iter()
-            .filter(|((s, c), _)| *s == other && chan.is_none_or(|ch| ch == *c))
-            .map(|(_, at)| *at)
-            .max();
-        let now = self.w.now().mono_ns / 1_000_000;
-        if let Some(at) = last
-            && now < at + window
-        {
-            self.w.run_for_ms(at + window - now);
+        // A relink can begin while this waits: its bursts are then waited for, and the window again after them.
+        loop {
+            let last = self
+                .touched
+                .iter()
+                .filter(|((s, c), _)| *s == other && chan.is_none_or(|ch| ch == *c))
+                .map(|(_, at)| *at)
+                .max();
+            let now = self.w.now().mono_ns / 1_000_000;
+            if let Some(at) = last
+                && now < at + window
+            {
+                self.w.run_for_ms(at + window - now);
+            }
+            if !self.await_bursts() {
+                break;
+            }
         }
         let now = self.w.now().mono_ns / 1_000_000;
         // A fault changes channels when its effects land, not when it is made.
@@ -1116,17 +1126,47 @@ impl Run {
         } else {
             now
         };
-        match chan {
-            Some(c) => {
-                self.touched.insert((side, c), mark);
-            }
-            None => {
-                for c in CHANNELS {
-                    let t = self.touched.entry((side, c)).or_insert(mark);
-                    *t = (*t).max(mark);
-                }
-            }
+        // A mark only moves later: a fault's lies ahead of the changes made right after it.
+        let channels = match chan {
+            Some(c) => vec![c],
+            None => CHANNELS.to_vec(),
+        };
+        for c in channels {
+            self.touch(side, c, mark);
         }
+    }
+
+    fn touch(&mut self, side: Side, chan: &'static str, at: u64) {
+        let t = self.touched.entry((side, chan)).or_insert(at);
+        *t = (*t).max(at);
+    }
+
+    /// While the P10 link is being linked again (its handshake, or either side's net burst not ended yet), runs until
+    /// both bursts ended: the tree took the border's `EB`, and the border answered the tree's with `EA`. A channel
+    /// change of either side made before then can cross the other side's net burst (the border composes its burst
+    /// when the tree's `SERVER` arrives, so a change the tree makes after its own burst is not in it). The end of the
+    /// bursts counts as a change of every channel by both sides. Waits at most [`RELINK_WAIT_MS`]; whether it waited
+    /// for bursts that then ended.
+    fn await_bursts(&mut self) -> bool {
+        let bursting = |w: &World| {
+            w.p10_peer().is_some_and(|p| {
+                p.phase() == PeerPhase::Handshake
+                    || (p.registered() && !(p.got_eob && p.got_eob_ack))
+            })
+        };
+        if !bursting(&self.w) {
+            return false;
+        }
+        let until = self.w.now().mono_ns / 1_000_000 + RELINK_WAIT_MS;
+        while bursting(&self.w) && self.w.now().mono_ns / 1_000_000 < until {
+            self.w.run_for_ms(100);
+        }
+        let now = self.w.now().mono_ns / 1_000_000;
+        for c in CHANNELS {
+            self.touch(Side::Mesh, c, now);
+            self.touch(Side::P10, c, now);
+        }
+        !bursting(&self.w)
     }
 
     fn apply(&mut self, op: &Op) {
@@ -1695,7 +1735,9 @@ impl Run {
         }
     }
 
-    /// Ends every fault, then runs until the mesh and the P10 oracle hold (60 s of virtual time at most).
+    /// Ends every fault, then runs until the mesh and the P10 oracle hold, for at most the virtual time the simulator
+    /// suites give a final heal ([`QUIESCE_BUDGET_MS`]): heal damping can hold a heal for up to `ping_freq` (90 s) after
+    /// splits in a row.
     fn settle(&mut self) -> Result<(), Vec<String>> {
         self.w.heal();
         self.split = false;
@@ -1708,7 +1750,7 @@ impl Run {
         }
         self.w.p10_set_enabled(true);
         let mut last = Vec::new();
-        for _ in 0..120 {
+        for _ in 0..QUIESCE_BUDGET_MS / 500 {
             self.w.run_for_ms(500);
             for c in self.clients.clone() {
                 self.w.client_take_lines(c);
@@ -2011,14 +2053,13 @@ fn p10_fuzz_seed_1856_relayed_mode_of_a_non_member() {
     );
 }
 
-/// Seed 1402, kept for a decision, not a fix: a crossing two ircu2 servers end differently on too. The mesh's
+/// Seed 1402, a crossing two ircu2 servers end differently on too, which the crossing guard must space out. The mesh's
 /// stage-2 split takes `svc3` (the last mesh member of `#a`, `+str`) off the tree while the tree's `X` parts all
 /// (`J 0`) and joins `#a` again. The tree took `X`'s `JOIN` while `svc3` still held `#a`, so it keeps `+str`; the mesh
 /// took the `SQUIT` first, so `X`'s `J 0` emptied and destroyed `#a`, and its `JOIN` created it again without modes
-/// (`ms_join` on a channel it lacks, `ircd/m_join.c`). The fuzz's crossing guard (`Run::uncross`) does not see a
-/// split as a change of the mesh's channels.
+/// (`ms_join` on a channel it lacks, `ircd/m_join.c`). The guard (`Run::uncross`) counts the split as a change of
+/// every channel once its effects can have landed (docs/known-issues.md, "Changes that cross on the P10 link").
 #[test]
-#[ignore = "an ircu2 crossing race; see the comment"]
 fn p10_fuzz_seed_1402_split_crossing_part_all_and_join() {
     regression(
         1402,
@@ -2057,13 +2098,12 @@ fn p10_fuzz_seed_1402_split_crossing_part_all_and_join() {
     );
 }
 
-/// Seed 3668, kept for a decision, not a fix: a crossing two ircu2 servers end differently on too. After the hub
+/// Seed 3668, a crossing two ircu2 servers end differently on too, which the crossing guard must space out. After the hub
 /// squit the mesh, the mesh's net burst (`B #b <608> ann:o`) crosses the tree's `C #b <429>`. The tree created `#b`
 /// first, so the newer `BURST` joins `ann` without op (`ms_burst`, `ircd/m_burst.c` 281-365); the mesh had `#b` when
 /// the `CREATE` came, which lowers the timestamp and keeps `ann`'s op (`ms_create`, `ircd/m_create.c` 160-230). The
-/// crossing guard does not see a relink's burst as a change of the mesh's channels.
+/// guard waits for a relink's bursts and counts them as a change of every channel.
 #[test]
-#[ignore = "an ircu2 crossing race; see the comment"]
 fn p10_fuzz_seed_3668_relink_burst_crossing_a_create() {
     regression(
         3668,
@@ -2154,6 +2194,146 @@ fn p10_fuzz_seed_4811_merged_topic_older_than_the_trees() {
                 text: 222,
             },
             Op::Wait(291),
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 3541: four splits in a row, each settled. By the fourth, every node has seen some server cut off three or
+/// four times within 15 minutes, and heal damping holds the last heal for 60 s (doubling from 15 s, up to
+/// `ping_freq`). The mesh converges once the hold is over; a settle point waits for as long as the longest hold.
+#[test]
+fn p10_fuzz_seed_3541_heal_damping_holds_the_last_heal() {
+    let mode = |add, letter, arg| DrawnMode { add, letter, arg };
+    regression(
+        3541,
+        &[
+            Op::Partition { side: 40 },
+            Op::P10Mode {
+                user: 43,
+                chan: 157,
+                modes: vec![
+                    mode(true, 'k', 6),
+                    mode(true, 't', 1),
+                    mode(false, 'l', 3),
+                    mode(true, 'r', 3),
+                ],
+            },
+            Op::Settle,
+            Op::Partition { side: 214 },
+            Op::P10Burst {
+                chan: 170,
+                ts: TsChoice::Same,
+                modes: vec![mode(true, 'k', 2), mode(true, 'p', 7)],
+            },
+            Op::Settle,
+            Op::Partition { side: 33 },
+            Op::P10Join {
+                user: 167,
+                chan: 19,
+            },
+            Op::Settle,
+            Op::Partition { side: 163 },
+            Op::P10Create {
+                user: 220,
+                chan: 195,
+                older: 198,
+            },
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 4202: a heal under a 2 s egress delay of h2, the producer of its side's offer. The leader (h1) heard the
+/// offer late and took it into its `Merge` only after every server held every side state, 12 s after h2 had made
+/// it; by then the offer had run out on h2, its frontier cap was gone, and h2 had compacted past the offer's cut,
+/// folding the service member's later `TOPIC` into its base. The `Merge` places that event after itself, so it
+/// contradicted h2's base, and with its history pruned by the earlier heal's Merge rule R could not rebuild from
+/// genesis: h2 adopted a snapshot. A node now keeps its base right after each Merge it folds and rebuilds from there
+/// (node `tests/split.rs`, `a_base_conflict_after_a_heal_is_rebuilt_from_the_merges_base`).
+#[test]
+fn p10_fuzz_seed_4202_merge_of_an_offer_that_ran_out() {
+    let mode = |add, letter, arg| DrawnMode { add, letter, arg };
+    regression(
+        4202,
+        &[
+            Op::Connect { node: 2, nick: 8 },
+            Op::Partition { side: 176 },
+            Op::P10Mode {
+                user: 101,
+                chan: 153,
+                modes: vec![
+                    mode(false, 'k', 5),
+                    mode(true, 't', 5),
+                    mode(true, 't', 6),
+                    mode(true, 'l', 1),
+                ],
+            },
+            Op::Settle,
+            Op::Partition { side: 146 },
+            Op::P10Kick {
+                user: 191,
+                chan: 59,
+                member: 164,
+            },
+            Op::Heal,
+            Op::Wait(272),
+            Op::NodeDelay { node: 96, ms: 2000 },
+            Op::P10Opmode {
+                chan: 142,
+                modes: vec![mode(true, 'p', 3)],
+            },
+            Op::Line {
+                client: 82,
+                line: MeshLine::Oper,
+            },
+            Op::SvcTopic {
+                chan: 220,
+                text: 49,
+            },
+            Op::Wait(8000),
+            Op::Settle,
+        ],
+    );
+}
+
+/// Seed 6936, a crossing the guard let through: the hub squits the mesh under 1.5 s of lag, and on the relink the
+/// tree bursts `#a +lk 7`, then its user sets `M #a +n-l+s` before the mesh's own net burst (`+plk 7`, composed before
+/// it took the `-l`) has arrived. The equal-TS burst merges modes in the tree, so it ends with `+l 7` and the mesh
+/// without, as two ircu2 servers would. The guard had counted the relink as a change of the mesh's channels, but the
+/// service's `MODE #a` right after the squit replaced that mark with its own, earlier one, and nothing waited for the
+/// relink's bursts.
+#[test]
+fn p10_fuzz_seed_6936_relink_burst_crossing_a_mode() {
+    let mode = |add, letter, arg| DrawnMode { add, letter, arg };
+    regression(
+        6936,
+        &[
+            Op::PseudoIntro { which: 0 },
+            Op::Wait(84),
+            Op::BurstJoin {
+                which: 12,
+                chan: 171,
+                ts: TsChoice::Newer(29),
+                modes: vec![mode(true, 'k', 4)],
+                op: true,
+            },
+            Op::P10Burst {
+                chan: 252,
+                ts: TsChoice::Same,
+                modes: vec![mode(true, 'l', 2)],
+            },
+            Op::P10Lag { ms: 1500 },
+            Op::P10SquitMesh,
+            Op::SvcMode {
+                chan: 183,
+                modes: vec![mode(true, 'k', 7), mode(true, 'p', 6)],
+            },
+            Op::P10Mode {
+                user: 26,
+                chan: 114,
+                modes: vec![mode(true, 'n', 2), mode(false, 'l', 2), mode(true, 's', 6)],
+            },
             Op::Settle,
         ],
     );

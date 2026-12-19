@@ -483,6 +483,88 @@ fn a_merge_is_emitted_only_once_every_server_holds_every_side_state() {
     m.assert_converged();
 }
 
+/// Ticks every node every 500 ms and delivers everything until node 0 has created `merges` Merges; from then on what
+/// is sent to node `to` is held and returned, unsent (at most `ms` on).
+fn run_until_merge_holding(
+    m: &mut Mesh,
+    merges_wanted: usize,
+    to: usize,
+    ms: u64,
+) -> Vec<(LinkId, Vec<u8>)> {
+    let end = m.now_ms + ms;
+    let mut held = Vec::new();
+    while held.is_empty() {
+        assert!(m.now_ms < end, "no Merge");
+        let at = m.now_ms + 500;
+        m.now_ms = at;
+        for i in 0..m.nodes.len() {
+            let out = tick(&mut m.nodes[i], at);
+            m.absorb(i, out);
+        }
+        let merged = merges(&m.nodes[0]).len() >= merges_wanted;
+        while let Some((x, link, data)) = m.queue.pop_front() {
+            if merged && x == to {
+                held.push((link, data));
+                continue;
+            }
+            let out = m.nodes[x].handle(t(at), Input::Bytes { link, data });
+            m.absorb(x, out);
+        }
+    }
+    held
+}
+
+/// A base conflict after a heal is rebuilt locally. The heal's Merge, once final, pruned the history below its cut,
+/// so rule R can no longer rebuild from genesis; it rebuilds from the base right after that Merge, kept for it.
+///
+/// The conflict: at the next heal, the leader's Merge reaches the producer of a side state it names only after that
+/// offer ran out there (the leader heard the offer late over a slow path, and waited until every server held every
+/// side state). Its frontier cap gone, the producer had compacted past the offer's cut, folding a later event of its
+/// own that the Merge places after itself.
+#[test]
+fn a_base_conflict_after_a_heal_is_rebuilt_from_the_merges_base() {
+    let mut m = healed_2_1();
+    run_ticks(&mut m, 20_000);
+    assert_eq!(merges(&m.nodes[0]).len(), 1);
+    m.assert_converged();
+    assert!(
+        !m.nodes[2].log.history_complete(),
+        "the Merge pruned history"
+    );
+    // hub3 is cut off again; at the heal, what is sent to it after hub1's Merge is held.
+    cut_between(&mut m, &[0, 1], &[2]);
+    run_ticks(&mut m, 6_000);
+    join_between(&mut m, &[0, 1], &[2]);
+    let held = run_until_merge_holding(&mut m, 2, 2, 60_000);
+    let offer = m.nodes[2].split.own_offer().expect("hub3's offer stands");
+    let (cap, ends_ms) = (
+        offer.cap,
+        offer.at_ns / 1_000_000 + m.nodes[2].offer_ttl_ms(),
+    );
+    // hub3 goes on alone: a user connects there, its offer runs out, and it compacts past the offer's cut.
+    m.inject_op(2, 50, connect(9, "late"), m.now_ms);
+    while m.now_ms < ends_ms + 2_000 {
+        m.now_ms += 500;
+        let out = tick(&mut m.nodes[2], m.now_ms);
+        m.absorb(2, out);
+    }
+    assert!(m.nodes[2].split.own_offer().is_none(), "the offer ran out");
+    assert!(
+        m.nodes[2].log.base_frontier() > cap,
+        "compacted past the offer's cut"
+    );
+    for (link, data) in held {
+        m.queue.push_back((2, link, data));
+    }
+    m.run();
+    run_ticks(&mut m, 10_000);
+    let c = m.nodes[2].snapshot().counters;
+    assert!(c.base_conflicts >= 1 && c.history_rebuilds >= 1, "{c:?}");
+    assert_eq!((c.adoptions, c.snapshots_loaded), (0, 0), "rebuilt locally");
+    m.assert_converged();
+    assert_eq!(users(&m.nodes[0]), names(&["u1", "u2", "u3", "late"]));
+}
+
 /// Delivers like `Mesh::run`, but drops every side state request sent to node `deaf`: nobody can fetch its offer.
 fn run_without_blob_requests_to(m: &mut Mesh, deaf: usize) {
     while let Some((to, link, data)) = m.queue.pop_front() {

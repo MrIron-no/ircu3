@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use ircu3_core::event::SideRef;
+use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{OriginId, ServerId};
 
 use crate::buffer::{Buffer, Inputs};
@@ -309,6 +310,23 @@ impl Node {
         let w = self.with_buffer(|b, inp| b.watermark(inp, own_term));
         self.buffer.last_watermark = w;
         let Some(w) = w else { return };
+        // Folding a Merge prunes the history below its cut, so rule R can no longer rebuild from genesis: compacting
+        // to each Merge first, the base right after it is kept to rebuild from instead.
+        while let Some(at) = self.log.first_merge_below(w)
+            && at > self.log.base_frontier()
+        {
+            self.compact_up_to(at);
+            if self.log.base_frontier() < at {
+                // Held back below the Merge (a stalled Merge or Readmit): it is folded later.
+                return;
+            }
+            self.note_rebuild_base();
+        }
+        self.compact_up_to(w);
+    }
+
+    /// Compacts the log up to `w` (`Output::Finalized` with the folded events for a service member).
+    fn compact_up_to(&mut self, w: Stamp) {
         if w > self.log.base_frontier() {
             if self.final_events {
                 let events = self.log.compact_final(w, true);

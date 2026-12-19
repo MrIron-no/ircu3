@@ -398,7 +398,8 @@ impl Node {
             )
             .and_then(|log| log.with_own_server(self.me.server))
         } else if let Some(rb) = self.rebuild_base_intact() {
-            // The node holds every event since the base of the snapshot it loaded: rule R from there.
+            // The node holds every event since the base of the snapshot it loaded, or of the last Merge it folded:
+            // rule R from there.
             // Before, it fell back to adopting a peer's snapshot whenever an event contradicted its base, such as a
             // Partition whose cut left out events it had folded while the Partition's emitter had not held them (P10
             // the sim requires `adoptions` 0).
@@ -411,7 +412,7 @@ impl Node {
                 events,
             )
         } else {
-            // A final Merge pruned the history (or it was loaded from a snapshot): adoption instead.
+            // The history was pruned past the base kept for rule R: adoption instead.
             return false;
         };
         match rebuilt {
@@ -437,10 +438,11 @@ impl Node {
             .filter(|rb| self.log.horizon() == rb.horizon)
     }
 
-    /// A snapshot was loaded: its base is the [`rebase::RebuildBase`]. (The base of the log right after a
-    /// later fold that prunes history would not do: it folded everything up to the watermark, and the event rule R
-    /// must take back in is usually among it.)
-    fn note_rebuild_base(&mut self) {
+    /// A snapshot was loaded, or the log folded a Merge (which prunes the history below its cut): its base is the
+    /// [`rebase::RebuildBase`]. (After a Merge it is the base right after the Merge, not after a fold up to the
+    /// watermark: that would have folded everything up to it, and the event rule R must take back in is usually
+    /// among it.)
+    pub(super) fn note_rebuild_base(&mut self) {
         self.rebuild_base = Some(Box::new(rebase::RebuildBase::of(&self.log)));
     }
 
