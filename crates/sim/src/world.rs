@@ -366,6 +366,10 @@ pub struct World {
     link_failures: u64,
     /// Most bytes ever queued at a sender of a rate-limited direction (`net::Backlog`).
     max_backlog_bytes: u64,
+    /// Sends over direct links are recorded in `sends` (`record_sends`).
+    recording_sends: bool,
+    /// Per direction `(from, to)`: (sent, arrival) of each send since `record_sends`, in send order.
+    sends: BTreeMap<(String, String), Vec<(u64, u64)>>,
     /// The attached P10 tree and its link (`attach_p10_peer`).
     p10: Option<Box<p10::P10Host>>,
     trace: [u8; 32],
@@ -431,6 +435,8 @@ impl World {
             held: BTreeMap::new(),
             link_failures: 0,
             max_backlog_bytes: 0,
+            recording_sends: false,
+            sends: BTreeMap::new(),
             p10: None,
             trace: [0; 32],
             #[cfg(test)]
@@ -1563,6 +1569,9 @@ impl World {
         }
         let at = conn.schedule(to_side, sent_at, latency);
         let to_link = conn.ids[to_side];
+        if self.recording_sends {
+            self.sends.entry(direction).or_default().push((now, at));
+        }
         if let Some(t) = fails_at {
             let link = conn.ids[side];
             self.schedule(t, Scheduled::LinkFail { link });

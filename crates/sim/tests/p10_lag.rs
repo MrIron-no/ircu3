@@ -15,6 +15,7 @@ use ircu3_core::rules;
 use ircu3_irc::server::ConnId;
 use ircu3_node::config::NodeConfig;
 use ircu3_node::io::{Input, Output, RequestId};
+use ircu3_node::node::P10LinkGate;
 use ircu3_p10::base64::{ClientNumeric, ServerNumeric};
 use ircu3_p10::parse::{ChanMode, ChanModeChange, Source};
 use ircu3_sim::net::{Impairment, ramped_triangle_ms};
@@ -459,14 +460,81 @@ fn under(seed: u64, p: Profile) -> Report {
     r
 }
 
-/// Link stability under `p` for `ms`: (drops, time without a link in ms, the gate's reasons when it dropped).
-fn stability(seed: u64, p: Profile, ms: u64) -> (u32, u64, Vec<String>) {
+/// What [`stability`] measured.
+#[derive(Debug, Default)]
+struct Stability {
+    /// Link drops, and the time without a link (ms).
+    drops: u32,
+    down_ms: u64,
+    /// Per drop: when (ms into the run), the gate's reason, and whether the network explains it
+    /// ([`network_lapse`]).
+    why: Vec<(u64, String, bool)>,
+}
+
+impl Stability {
+    /// Drops the network does not explain.
+    fn unexplained(&self) -> usize {
+        self.why.iter().filter(|(_, _, net)| !net).count()
+    }
+}
+
+/// The gateway's hubs, the members its lease rests on.
+const GATEWAY_HUBS: [&str; 2] = ["h2", "h3"];
+
+/// Whether the network alone lapsed the gateway's hub lease at `end_ns` (where it ended), from the sends the world
+/// recorded ([`World::record_sends`]). The lease ran from the latest beacon a hub confirmed; it lapsed because none
+/// sent within `hydra_lease_ms` before `end_ns` was confirmed by then. The network explains that when no hub could
+/// have: for each such beacon (a send of the gateway to both hubs at the same instant; the gateway beacons at the
+/// heartbeat here) and each hub, the beacon reached the hub, and the earliest echo the hub could send back at once
+/// reached the gateway, only after `end_ns`. The echo's earliest arrival is the later of its base delay and the
+/// arrival of what the hub had sent before it: the stream is FIFO, so a lost segment (TCP retransmits it after a
+/// timeout that doubles with each repeated loss) holds back everything behind it.
+fn network_lapse(w: &World, end_ns: u64) -> bool {
+    let lease_ns = ircu3_node::config::DEFAULT_HYDRA_LEASE_MS * 1_000_000;
+    let start_ns = end_ns.saturating_sub(lease_ns);
+    let out: Vec<&[(u64, u64)]> = GATEWAY_HUBS.iter().map(|h| w.sends("h1", h)).collect();
+    let beacons: Vec<u64> = out[0]
+        .iter()
+        .map(|&(sent, _)| sent)
+        .filter(|&s| s > start_ns && s <= end_ns && out[1].iter().any(|&(o, _)| o == s))
+        .collect();
+    let confirmable = |hub: &str, out: &[(u64, u64)], s: u64| {
+        let reached = out
+            .iter()
+            .filter(|&&(sent, _)| sent == s)
+            .map(|&(_, arrived)| arrived)
+            .min()
+            .expect("sent");
+        let base_ns = w.impairment(hub, "h1").delay_ms * 1_000_000;
+        let behind = w
+            .sends(hub, "h1")
+            .iter()
+            .take_while(|&&(sent, _)| sent <= reached)
+            .map(|&(_, arrived)| arrived)
+            .max()
+            .unwrap_or(0);
+        (reached + base_ns).max(behind) <= end_ns
+    };
+    !beacons.is_empty()
+        && beacons.iter().all(|&s| {
+            GATEWAY_HUBS
+                .iter()
+                .zip(&out)
+                .all(|(hub, out)| !confirmable(hub, out, s))
+        })
+}
+
+/// Link stability under `p` for `ms`.
+fn stability(seed: u64, p: Profile, ms: u64) -> Stability {
     let mut w = world(seed);
     w.attach_p10_peer(SimP10Peer::new(HUB, HUB_NUM, MESH, MESH_NUM, PASSWORD));
     tree(&mut w);
     settle(&mut w, &format!("stability {p:?} seed {seed}: linked"));
-    let (mut drops, mut down, mut why) = (0, 0, Vec::new());
+    w.record_sends();
+    let mut r = Stability::default();
     let mut linked = true;
+    // The hub lease's end as of the step before.
+    let mut lease_end = None;
     let mut t = 0;
     while t < ms {
         apply(&mut w, p, t);
@@ -474,16 +542,27 @@ fn stability(seed: u64, p: Profile, ms: u64) -> (u32, u64, Vec<String>) {
         t += 50;
         let now = w.p10_linked_node().is_some();
         if !now {
-            down += 50;
+            r.down_ms += 50;
         }
+        let h1 = w.node("h1").expect("alive");
+        let end = h1.hydra_lease_until(w.now());
         if linked && !now {
-            drops += 1;
-            let gate = w.node("h1").expect("alive").p10_link_gate(w.now());
-            why.push(format!("{t}: {gate:?}"));
+            r.drops += 1;
+            let gate = h1.p10_link_gate(w.now());
+            // A lapsed lease (`NoHub`, or `LeaseSettling` when an echo in the same step renewed it already: then it
+            // ended where it stood the step before).
+            let lapsed = matches!(gate, P10LinkGate::NoHub | P10LinkGate::LeaseSettling);
+            let ended = end
+                .filter(|&e| e <= w.now().mono_ns)
+                .or(lease_end)
+                .filter(|&e| lapsed && e <= w.now().mono_ns);
+            let net = ended.is_some_and(|e| network_lapse(&w, e));
+            r.why.push((t, format!("{gate:?}"), net));
         }
+        lease_end = end;
         linked = now;
     }
-    (drops, down, why)
+    r
 }
 
 #[test]
@@ -499,16 +578,42 @@ fn p10_gateway_under_lag_profiles_a_to_d() {
 /// echoed the gateway's last heartbeat-interval beacons only every 2 s, so with a round trip above about a second the
 /// hub lease lapsed and the gateway dropped its P10 link, about every 35 s (each time the relink's burst woke the
 /// mesh up and it went idle again). Hubs now echo the gateway's beacons at once (`Frame::Echo`), whatever interval
-/// they beacon at themselves: two quiet minutes under profiles A to D keep the link up.
+/// they beacon at themselves: two quiet minutes under profiles A to C keep the link up.
+///
+/// D loses 5% of transmissions. A lost segment arrives only after a retransmission timeout (about 0.8 s on its 400 ms
+/// path, doubling with each repeated loss) and holds back everything sent after it on that link. When such stalls
+/// hold up the round trip to both hubs at once past what the lease covers (one segment lost twice in a row takes
+/// about 3 s alone), no confirmation reaches the gateway within the hub lease and it closes the link, as the lease
+/// requires (docs/gateway.md, "Lag"). Under D the link may drop, but only then ([`network_lapse`]).
 #[test]
 fn p10_link_stays_up_on_a_quiet_lagged_network() {
     for seed in seed_range_capped(2) {
         for p in [Profile::A, Profile::B, Profile::C, Profile::D] {
-            let r = stability(seed, p, 120_000);
-            eprintln!("quiet {p:?} seed {seed}: {r:?}");
-            assert_eq!(r.0, 0, "{p:?} seed {seed}: the link dropped: {r:?}");
+            quiet(seed, p);
         }
     }
+}
+
+/// [`p10_link_stays_up_on_a_quiet_lagged_network`] for one seed and profile.
+fn quiet(seed: u64, p: Profile) {
+    let r = stability(seed, p, 120_000);
+    eprintln!("quiet {p:?} seed {seed}: {r:?}");
+    if p == Profile::D {
+        assert_eq!(
+            r.unexplained(),
+            0,
+            "{p:?} seed {seed}: the link dropped while a hub could have confirmed the gateway: {r:?}"
+        );
+    } else {
+        assert_eq!(r.drops, 0, "{p:?} seed {seed}: the link dropped: {r:?}");
+    }
+}
+
+/// A quiet run under D in which retransmission stalls hold up the round trip to both hubs at once and the hub lease
+/// lapses: the drop is the network's.
+#[test]
+fn p10_link_drop_under_loss_follows_stalls_to_every_hub() {
+    quiet(26, Profile::D);
 }
 
 /// A round trip of 3 s between the gateway and every hub (B2, under the reachability timeout one way) is beyond what
@@ -523,8 +628,8 @@ fn p10_gateway_behind_a_three_second_round_trip() {
     for seed in seed_range_capped(1) {
         let r = stability(seed, Profile::B2, 120_000);
         eprintln!("B2 seed {seed}: {r:?}");
-        assert!(r.1 > 90_000, "seed {seed}: {r:?}");
-        assert!(r.0 <= 5, "seed {seed}: {r:?}");
+        assert!(r.down_ms > 90_000, "seed {seed}: {r:?}");
+        assert!(r.drops <= 5, "seed {seed}: {r:?}");
     }
 }
 

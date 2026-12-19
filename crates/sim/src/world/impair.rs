@@ -168,6 +168,22 @@ impl World {
         self.max_backlog_bytes
     }
 
+    /// From now on, records every send over a direct link with its arrival time ([`World::sends`]), for tests that
+    /// tell what the network did from what the nodes did. Draws no randomness. Sends into a black hole without an end
+    /// are not recorded.
+    pub fn record_sends(&mut self) {
+        self.recording_sends = true;
+    }
+
+    /// The sends `from` -> `to` since [`World::record_sends`], as (sent, arrival) in world ns, in send order. The
+    /// arrival includes the wait behind earlier sends (the stream is FIFO), so arrivals never decrease while a
+    /// connection lasts.
+    pub fn sends(&self, from: &str, to: &str) -> &[(u64, u64)] {
+        self.sends
+            .get(&(from.to_string(), to.to_string()))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Bytes in flight (scheduled, not yet delivered) over every link.
     pub fn in_flight_bytes(&self) -> u64 {
         self.queue

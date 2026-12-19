@@ -638,6 +638,42 @@ fn link_lag_shapes_one_direction() {
 }
 
 #[test]
+fn record_sends_keeps_each_directions_sends_and_arrivals() {
+    let mut w = pair(1);
+    assert!(w.run_until_quiet(QUIET_BUDGET));
+    w.impair(
+        "a",
+        "b",
+        net::Impairment {
+            delay_ms: 700,
+            ..net::Impairment::default()
+        },
+    );
+    // Nothing is recorded before `record_sends`.
+    w.inject("a", InjectOp::Probe { value: 1 }).expect("known");
+    w.run_for_ms(1_000);
+    assert!(w.sends("a", "b").is_empty());
+    w.record_sends();
+    let start = w.now().mono_ns;
+    w.inject("a", InjectOp::Probe { value: 2 }).expect("known");
+    w.inject("b", InjectOp::Probe { value: 3 }).expect("known");
+    w.run_for_ms(1_000);
+    let slow = w.sends("a", "b");
+    assert!(!slow.is_empty());
+    for &(sent, arrived) in slow {
+        assert!(sent >= start, "{slow:?}");
+        assert!(arrived >= sent + 700 * MS, "{slow:?}");
+    }
+    assert!(slow.windows(2).all(|p| p[0].1 <= p[1].1), "{slow:?}");
+    // The unimpaired direction is fast.
+    let fast = w.sends("b", "a");
+    assert!(!fast.is_empty());
+    for &(sent, arrived) in fast {
+        assert!(arrived < sent + 100 * MS, "{fast:?}");
+    }
+}
+
+#[test]
 fn blackhole_holds_bytes_until_released() {
     let mut w = pair(1);
     assert!(w.run_until_quiet(QUIET_BUDGET));
