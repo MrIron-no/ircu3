@@ -248,6 +248,9 @@ struct Changes {
     loaded: bool,
     /// An insert rewound, or applied other events than itself (held entries it released).
     rewound: bool,
+    /// An inserted event was not applied as itself at the end of the log (held, unplaced, foreign, an inert fence).
+    #[serde(default)]
+    not_in_order: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -721,9 +724,11 @@ impl Node {
         if changes.inserted.is_empty() && !changes.loaded {
             return;
         }
+        let full = changes.rewound || changes.loaded || self.phase != phase_before;
         self.out.push(Output::StateChanged {
             inserted: changes.inserted,
-            full: changes.rewound || changes.loaded || self.phase != phase_before,
+            full,
+            in_order: !full && !changes.not_in_order,
         });
     }
 
@@ -731,8 +736,10 @@ impl Node {
     fn log_insert(&mut self, e: &Event) -> InsertOutcome {
         self.release_before_insert();
         let before = applied_entries(&self.log);
+        let events_before = self.log.counters().events_applied;
         let outcome = self.log.insert(e.clone());
         let applied = applied_entries(&self.log) - before;
+        let events_applied = self.log.counters().events_applied - events_before;
         match outcome {
             InsertOutcome::Applied
             | InsertOutcome::Held
@@ -743,6 +750,9 @@ impl Node {
                 let own = u64::from(outcome == InsertOutcome::Applied);
                 if applied != own {
                     self.changes.rewound = true;
+                }
+                if outcome != InsertOutcome::Applied || events_applied != 1 {
+                    self.changes.not_in_order = true;
                 }
                 self.changes.inserted.push(e.clone());
             }

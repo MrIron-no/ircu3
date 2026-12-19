@@ -489,9 +489,12 @@ change only a standby saw during a takeover is not lost. View lines are computed
 events, so the id is derived (`server/hydra/view_ids.rs`) from the replicated event the change is attributed to (the
 last of the flush's events naming one of the line's users or channels, `view::scope::Scope`, else the last that may
 change more than it names, such as a `Partition`) and from the change itself, without its stamp. Every server applies
-the same events in the same order, so servers that flush at the same point of the log give the same id; one that
-coalesced two changes of the same user or channel into one flush shows the net change under the later event, which
-only costs the deduplication of those lines. A change no event explains gets no id. A first burst (an attach's, a
+the same events in the same order, and live events are shown one at a time (`server/delivery.rs`, in-order views:
+a flush steps the views through its events, one P10 op at a time, the op's index then part of the id), so every
+server shows a live change as the same line under the same id however its reads grouped the events. Only a flush that
+shows the net change of its events (a heal, a split, a burst, a rewind or rebuild) attributes it to its last event; a
+server that took the same events one by one shows them under their own ids, which only costs the deduplication of
+those lines. A change no event explains gets no id. A first burst (an attach's, a
 resume's) carries none, and connections outside a Hydra session are unchanged. The ids start with `v` and never
 collide with message ids (`<server>-<incarnation>-<seq>`).
 

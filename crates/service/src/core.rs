@@ -1129,7 +1129,7 @@ impl ServiceCore {
                 self.recompute_dial();
                 Action::NetworkChanged { network: config }
             }
-            Output::StateChanged { inserted, full } => {
+            Output::StateChanged { inserted, full, .. } => {
                 if !self.live_events {
                     return;
                 }

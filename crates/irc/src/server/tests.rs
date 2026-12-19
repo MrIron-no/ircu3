@@ -15,6 +15,7 @@ use super::*;
 use crate::conn::{ConnEvent, derive_session_id};
 
 mod batched_messages;
+mod in_order_views;
 mod nick_collision;
 mod soft_split;
 
@@ -1837,7 +1838,7 @@ fn views_wait_while_not_ready() {
     let (a, sa) = h.client(1, "alice");
     // A state change the server knows about while it acts as if the node were not Ready.
     let now = h.server.now;
-    h.server.node.handle(
+    let out = h.server.node.handle(
         now,
         Input::Inject {
             request: RequestId(500),
@@ -1848,6 +1849,8 @@ fn views_wait_while_not_ready() {
             },
         },
     );
+    h.server.node_outputs(out);
+    h.server.take_out();
     h.server.ready_override = Some(false);
     h.server.dirty = true;
     h.server.flush_views();

@@ -1658,6 +1658,17 @@ impl SimP10Peer {
         }
     }
 
+    /// A well-formed line of ours sent exactly as written (spacing, omitted optional parameters) and applied to the
+    /// mirror as parsed, as a services server that formats its own lines would send it.
+    pub fn send_line(&mut self, line: &str, now: u64) {
+        let m = parse::parse_server(line.as_bytes())
+            .unwrap_or_else(|e| panic!("SimP10Peer cannot parse {line:?}: {e:?}"));
+        self.mirror.apply(&m, now);
+        if self.registered() {
+            self.raw(line.to_string());
+        }
+    }
+
     // ---- queries ----
 
     /// Our user holding `nick`.

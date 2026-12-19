@@ -26,6 +26,7 @@ use ircu3_core::oper::{Authority, OperGrant, OperScope, Target};
 use ircu3_core::p10::{P10Op, P10Source, UserOpMode};
 use ircu3_core::privs::Priv;
 use ircu3_core::rules;
+use ircu3_core::state::State;
 use ircu3_node::io::InjectOp;
 use serde::{Deserialize, Serialize};
 
@@ -787,93 +788,99 @@ impl Server {
     /// batch (`P10Op::Kill`: by a P10 user, or by a P10 server, named as the killer) and a service member's
     /// server-sourced KILLs (`ServiceAct::Kill`, the server named as the killer).
     pub(super) fn applied_kills(&self, events: &[Event]) -> Vec<AppliedKill> {
-        let state = self.node.state();
-        let settings = ircu3_core::rules::settings(state);
-        // IRCu's `cli_user(sptr)->host`: the killer's displayed host (hidden for `+x` with an account).
-        let user = |s: &SessionId| {
-            state.users.get(s).map_or_else(
-                || ("*".to_string(), "*".to_string(), "*".to_string()),
-                |u| {
-                    let host = ircu3_core::rules::displayed_host(u, &settings);
-                    (u.nick.clone(), u.ident.clone(), host.into_owned())
-                },
-            )
-        };
-        let mut out = Vec::new();
-        for e in events {
-            match &e.payload {
-                Payload::UserKill {
-                    session,
-                    target,
-                    reason,
-                } if !state.users.contains_key(target) => out.push(AppliedKill {
+        applied_kills_in(self.node.state(), events)
+    }
+}
+
+/// [`Server::applied_kills`] as of `state`: the state right after `events` (a view flush steps through its events).
+pub(super) fn applied_kills_in(state: &State, events: &[Event]) -> Vec<AppliedKill> {
+    let settings = ircu3_core::rules::settings(state);
+    // IRCu's `cli_user(sptr)->host`: the killer's displayed host (hidden for `+x` with an account).
+    let user = |s: &SessionId| {
+        state.users.get(s).map_or_else(
+            || ("*".to_string(), "*".to_string(), "*".to_string()),
+            |u| {
+                let host = ircu3_core::rules::displayed_host(u, &settings);
+                (u.nick.clone(), u.ident.clone(), host.into_owned())
+            },
+        )
+    };
+    let mut out = Vec::new();
+    for e in events {
+        match &e.payload {
+            Payload::UserKill {
+                session,
+                target,
+                reason,
+            } if !state.users.contains_key(target) => out.push(AppliedKill {
+                target: *target,
+                killer: user(session),
+                reason: reason.clone(),
+                at_ms: e.stamp.wall_ms,
+                server_link: None,
+            }),
+            // A service member's server kills by its name, as a P10 server does.
+            Payload::ServiceAct {
+                act: ServiceAct::Kill { target, reason },
+                ..
+            } if !state.users.contains_key(target) => {
+                let name = state
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.member(e.origin.server).map(|m| n.client_name(m)))
+                    .unwrap_or_else(|| "*".to_string());
+                out.push(AppliedKill {
                     target: *target,
-                    killer: user(session),
+                    killer: (name.clone(), String::new(), String::new()),
                     reason: reason.clone(),
                     at_ms: e.stamp.wall_ms,
-                    server_link: None,
-                }),
-                // A service member's server kills by its name, as a P10 server does.
-                Payload::ServiceAct {
-                    act: ServiceAct::Kill { target, reason },
-                    ..
-                } if !state.users.contains_key(target) => {
-                    let name = state
-                        .network
-                        .as_ref()
-                        .and_then(|n| n.member(e.origin.server).map(|m| n.client_name(m)))
-                        .unwrap_or_else(|| "*".to_string());
+                    server_link: Some(name),
+                });
+            }
+            Payload::P10Ops { ops } => {
+                for op in ops {
+                    let P10Op::Kill { by, target, reason } = op else {
+                        continue;
+                    };
+                    if state.users.contains_key(target) {
+                        continue;
+                    }
+                    let server_name = |n: &ircu3_core::p10::ServerNumeric| {
+                        state
+                            .p10
+                            .servers
+                            .get(n)
+                            .map_or_else(|| "*".to_string(), |s| s.name.clone())
+                    };
+                    let (killer, server_link) = match by {
+                        P10Source::User(s) => (user(s), None),
+                        // A server kills by its name (an empty user makes the prefix the bare name).
+                        P10Source::Server(n) => (
+                            (server_name(n), String::new(), String::new()),
+                            Some(server_name(&p10_link_of(&state.p10, *n))),
+                        ),
+                    };
+                    // P10 carries `<path> (<reason>)`: the reason without its parentheses.
+                    let reason = reason
+                        .strip_prefix('(')
+                        .and_then(|r| r.strip_suffix(')'))
+                        .unwrap_or(reason);
                     out.push(AppliedKill {
                         target: *target,
-                        killer: (name.clone(), String::new(), String::new()),
-                        reason: reason.clone(),
+                        killer,
+                        reason: reason.to_string(),
                         at_ms: e.stamp.wall_ms,
-                        server_link: Some(name),
+                        server_link,
                     });
                 }
-                Payload::P10Ops { ops } => {
-                    for op in ops {
-                        let P10Op::Kill { by, target, reason } = op else {
-                            continue;
-                        };
-                        if state.users.contains_key(target) {
-                            continue;
-                        }
-                        let server_name = |n: &ircu3_core::p10::ServerNumeric| {
-                            state
-                                .p10
-                                .servers
-                                .get(n)
-                                .map_or_else(|| "*".to_string(), |s| s.name.clone())
-                        };
-                        let (killer, server_link) = match by {
-                            P10Source::User(s) => (user(s), None),
-                            // A server kills by its name (an empty user makes the prefix the bare name).
-                            P10Source::Server(n) => (
-                                (server_name(n), String::new(), String::new()),
-                                Some(server_name(&p10_link_of(&state.p10, *n))),
-                            ),
-                        };
-                        // P10 carries `<path> (<reason>)`: the reason without its parentheses.
-                        let reason = reason
-                            .strip_prefix('(')
-                            .and_then(|r| r.strip_suffix(')'))
-                            .unwrap_or(reason);
-                        out.push(AppliedKill {
-                            target: *target,
-                            killer,
-                            reason: reason.to_string(),
-                            at_ms: e.stamp.wall_ms,
-                            server_link,
-                        });
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
-        out
     }
+    out
+}
 
+impl Server {
     /// Who a kill is shown as coming from: the hidden server name under `HIS_KILLWHO`, else the killer's nick.
     fn kill_who(&self, kill: &AppliedKill) -> String {
         if self.cfg.his.killwho {

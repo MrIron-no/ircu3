@@ -401,6 +401,21 @@ impl B {
         self.input(ServerInput::P10(P10Input::Line { link: LINK, line }));
     }
 
+    /// Lines from the peer in one read: the gateway translates them in one pass, into one batch of ops (one event).
+    fn peer_read(&mut self, lines: &[&str]) {
+        let (last, first) = lines.split_last().expect("lines");
+        for line in first {
+            let line = match self.alice_numnick() {
+                Some(real) => line.replace(ALICE_NN, &real),
+                None => line.to_string(),
+            };
+            let l = self.server.border.links.get_mut(&LINK).expect("link");
+            l.proto.queued += line.len();
+            l.proto.queue.push_back(line);
+        }
+        self.peer(last);
+    }
+
     /// Alice's numnick in the gateway's state ([`B::alice`]), kept once known.
     fn alice_numnick(&mut self) -> Option<String> {
         if self.alice.is_none() {
@@ -1396,6 +1411,69 @@ fn mesh_clients_see_p10_part_reasons() {
         lines
             .iter()
             .any(|l| l.ends_with(":Clone!clone@fake.p10.example PART #chan :Left all channels")),
+        "{lines:?}"
+    );
+}
+
+/// Client lines without their prefix.
+fn unprefixed(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|l| l.split_once(' ').map_or(l.as_str(), |(_, rest)| rest))
+        .collect()
+}
+
+/// A uworld server's `CLEARMODE`, `MODE +m` and `KICK` in one read (one batch, one event) on a `+m` channel: alice
+/// sees each in turn, as ircu2 relays them, though the mode ends where it began.
+#[test]
+fn a_uworld_clearmode_mode_and_kick_in_one_read_are_shown_in_turn() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    let (bob, bob_sid) = b.client(2, "bob");
+    b.cmd(alice, "JOIN #chan");
+    b.cmd(bob, "JOIN #chan");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("Az M #chan +m");
+    b.take(alice);
+    let bob_nn = b.numeric(bob_sid);
+    b.peer_read(&[
+        "Az CM #chan ovpsmikbl",
+        "Az M #chan +m",
+        &format!("Az K #chan {bob_nn} :go away"),
+    ]);
+    assert!(b.hub.state().channels["#chan"].modes.moderated);
+    let lines = b.take(alice);
+    assert_eq!(
+        unprefixed(&lines),
+        [
+            "MODE #chan -mo X",
+            "MODE #chan +m",
+            "KICK #chan bob :go away"
+        ],
+        "{lines:?}"
+    );
+}
+
+/// The same in one read on a channel alice just created, alone: she sees the `+m` before the `KICK` that empties it.
+#[test]
+fn a_uworld_mode_before_a_kick_that_empties_the_channel_is_shown() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.cmd(alice, "JOIN #new");
+    b.take(alice);
+    b.peer_read(&[
+        "Az CM #new v",
+        "Az M #new +m",
+        &format!("Az K #new {ALICE_NN} :closed"),
+    ]);
+    assert!(!b.hub.state().channels.contains_key("#new"));
+    let lines = b.take(alice);
+    assert_eq!(
+        unprefixed(&lines),
+        ["MODE #new +m", "KICK #new alice :closed"],
         "{lines:?}"
     );
 }

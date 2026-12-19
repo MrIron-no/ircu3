@@ -42,6 +42,7 @@ fn confirmed_only_after_peer_ack() {
             Output::StateChanged {
                 inserted: vec![ev],
                 full: false,
+                in_order: true,
             },
         ]
     );
@@ -117,6 +118,7 @@ fn ack_sent_once_per_event() {
             Output::StateChanged {
                 inserted: vec![e.clone()],
                 full: false,
+                in_order: true,
             },
         ]
     );

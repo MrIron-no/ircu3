@@ -460,6 +460,7 @@ fn inject_before_any_link_creates_without_send_and_awaits_ack() {
             Output::StateChanged {
                 inserted: vec![ev.clone()],
                 full: false,
+                in_order: true,
             },
         ]
     );
@@ -656,7 +657,8 @@ fn received_event_is_applied_and_forwarded_to_other_links() {
         out.last(),
         Some(&Output::StateChanged {
             inserted: vec![ev],
-            full: false
+            full: false,
+            in_order: true,
         })
     );
     let snap = n.snapshot();

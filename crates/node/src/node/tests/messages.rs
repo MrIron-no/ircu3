@@ -77,7 +77,7 @@ fn message_sends(out: &[Output]) -> BTreeMap<LinkId, Vec<(u32, u64)>> {
 fn state_changes(out: &[Output]) -> Vec<(Vec<(OriginId, u64)>, bool)> {
     out.iter()
         .filter_map(|o| match o {
-            Output::StateChanged { inserted, full } => {
+            Output::StateChanged { inserted, full, .. } => {
                 Some((inserted.iter().map(|e| (e.origin, e.seq)).collect(), *full))
             }
             _ => None,
@@ -934,6 +934,43 @@ fn state_changed_is_full_on_a_rebuild_from_history() {
     let out = n.handle(t(60), bytes(1, &Frame::Event(x)));
     assert_eq!(n.snapshot().counters.history_rebuilds, 1);
     assert_eq!(state_changes(&out), vec![(vec![], true)]);
+}
+
+/// `in_order` of each `StateChanged` in `out`.
+fn in_order(out: &[Output]) -> Vec<bool> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::StateChanged { in_order, .. } => Some(*in_order),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn state_changed_is_in_order_only_when_each_event_applied_at_the_end() {
+    let mut n = node(1, 3);
+    establish(&mut n, 1, 2);
+    establish(&mut n, 2, 3);
+    let out = n.handle(t(50), bytes(1, &Frame::Event(event_at(2, 1, 40))));
+    assert_eq!(in_order(&out), [true]);
+    // Two events of one read, applied in turn at the end of the log.
+    let mut data = Frame::Event(event_at(2, 2, 41)).encode();
+    data.extend(Frame::Event(event_at(2, 3, 42)).encode());
+    let out = n.handle(
+        t(51),
+        Input::Bytes {
+            link: LinkId(1),
+            data,
+        },
+    );
+    assert_eq!(
+        state_changes(&out),
+        vec![(vec![(origin(2), 2), (origin(2), 3)], false)]
+    );
+    assert_eq!(in_order(&out), [true]);
+    // hub3's event sorts before hub2's: the log rewinds.
+    let out = n.handle(t(52), bytes(2, &Frame::Event(event_at(3, 1, 30))));
+    assert_eq!(in_order(&out), [false]);
 }
 
 #[test]

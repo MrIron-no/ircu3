@@ -5,17 +5,19 @@
 //!
 //! The id must be the same on every server that shows the change to a connection of the session. View lines are
 //! computed from the state, not carried by events, so the id is derived from the replicated event that caused the
-//! change and from the change itself: per flush, every event among the flush's events is recorded against the users
-//! and channels it names (`view::Scope`), and an event that changes more than it names (a `Partition`, a `Merge`, a
-//! config) against everything. A line takes the last such event naming one of its users or channels, else the last
-//! one naming everything. Its id is a hash of that event's id, the line's content (its stamp left out: an unhinted
-//! line is stamped with the local time) and its position among the wire lines it renders to.
+//! change and from the change itself: per flush (or per step of a flush that shows its events one by one), every
+//! event among its events is recorded against the users and channels it names (`view::Scope`), and an event that
+//! changes more than it names (a `Partition`, a `Merge`, a config) against everything. A line takes the last such event
+//! naming one of its users or channels, else the last one naming everything. Its id is a hash of that event's id (with
+//! the op's index when the step is one op of a P10 batch of several), the line's content (its stamp left out: an
+//! unhinted line is stamped with the local time) and its position among the wire lines it renders to.
 //!
-//! Every server applies the same events in the same order, so two servers that flush at the same point of the log
-//! give a change the same id. One that coalesced two changes of the same user or channel into one flush shows the
-//! net change under its last event; the client then sees two ids for related lines, which costs nothing but the
-//! deduplication of those lines. A change no event explains (visibility alone, the server's view of a split) gets no
-//! id: it is not the same change on another server.
+//! Every server applies the same events in the same order. Live events are shown one at a time
+//! (`server/delivery.rs`, "in-order views"), so every server gives such a change the same id however its reads
+//! grouped the events. A flush that shows the net change of its events (a heal, a burst, a rebuild) attributes it to
+//! its last event; a server that took the same events in one by one shows them under their own ids, which costs the
+//! client nothing but the deduplication of those lines. A change no event explains (visibility alone, the server's
+//! view of a split) gets no id: it is not the same change on another server.
 
 use std::collections::BTreeMap;
 
@@ -43,6 +45,9 @@ pub(crate) struct Anchors {
     channels: BTreeMap<String, (usize, EventId)>,
     /// The last event that may change more than it names.
     global: Option<(usize, EventId)>,
+    /// The index of the op shown, when the flush step is one op of a P10 batch of several: two ops of one batch may
+    /// make the same line.
+    part: Option<u32>,
 }
 
 impl Anchors {
@@ -63,6 +68,12 @@ impl Anchors {
             }
         }
         a
+    }
+
+    /// [`Anchors::of_events`] of one op, at index `part`, of a P10 batch of several ops.
+    pub(crate) fn with_part(mut self, part: Option<u32>) -> Anchors {
+        self.part = part;
+        self
     }
 
     /// The event `line` is attributed to, if any; `nicks` finds the users the line names (the views it goes between).
@@ -104,6 +115,10 @@ impl Anchors {
             h.update(&origin.server.0.to_be_bytes());
             h.update(&origin.incarnation.0.to_be_bytes());
             h.update(&seq.to_be_bytes());
+            if let Some(part) = self.part {
+                h.update(b"op");
+                h.update(&part.to_be_bytes());
+            }
             h.update(content.as_bytes());
             h.update(&(i as u64).to_be_bytes());
             let hex = h.finalize().to_hex();

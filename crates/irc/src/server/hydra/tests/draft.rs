@@ -167,3 +167,60 @@ fn state_changes_carry_one_msgid_on_every_connection() {
         assert_eq!(msgid(&w, needle), None, "{needle}: {w:?}");
     }
 }
+
+/// Changes that reach the standby's server in one read (its links lagged) and the primary's one by one are shown the
+/// same on both connections, line for line and id for id: each change in turn, as ircu2 relays them.
+#[test]
+fn changes_in_one_read_show_the_same_lines_and_ids_as_one_by_one() {
+    let (mut m, alice, standby, bob, _e) = setup();
+    m.send(alice, "MODE #c +o bob\r\n");
+    m.run(100);
+    m.take(alice);
+    m.take(standby);
+    m.pause(2, 1);
+    m.pause(0, 1);
+    m.send(
+        bob,
+        "MODE #c +m\r\nMODE #c -m\r\nTOPIC #c :one\r\nTOPIC #c :two\r\nNICK robert\r\nPART #c :bye\r\n",
+    );
+    m.run(5);
+    let standby_server = m.server(1).state().clone();
+    m.resume_in_one_read(2, 1);
+    m.resume(0, 1);
+    m.run(200);
+    assert!(
+        standby_server.users.values().any(|u| u.nick == "bob"),
+        "the standby's server took the changes in one read"
+    );
+    let (a, s) = (m.take(alice), m.take(standby));
+    // Each line without its `time` tag (an unhinted line is stamped with the local time).
+    let strip = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| {
+                let Some(rest) = l.strip_prefix('@') else {
+                    return l.clone();
+                };
+                let (tags, line) = rest.split_once(' ').expect("tagged line");
+                let kept: Vec<&str> = tags
+                    .split(';')
+                    .filter(|t| !t.starts_with("time="))
+                    .collect();
+                format!("@{} {line}", kept.join(";"))
+            })
+            .collect()
+    };
+    let needles = [
+        " MODE #c +m",
+        " MODE #c -m",
+        " TOPIC #c :one",
+        " TOPIC #c :two",
+        " NICK robert",
+        " PART #c :bye",
+    ];
+    for needle in needles {
+        assert!(msgid(&a, needle).is_some(), "{needle}: {a:?}");
+    }
+    assert_eq!(strip(&a), strip(&s));
+    assert_eq!(a.len(), needles.len(), "{a:?}");
+}

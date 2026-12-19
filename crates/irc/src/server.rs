@@ -25,6 +25,15 @@
 //!   a P10 `NICK`, a `Merge`; `State::nick_kills`) is closed at once with `436` and IRCu's `ERROR :Closing Link:
 //!   <nick> by <servername> (Killed (…))`. A Merge's kills and Net Riders are diff hints (`merge::merge_sides` recomputed from the side states the node holds), and
 //!   the flush carrying it is marked [`ServerOutput::ClientSend`] `burst` (split-semantics.md).
+//! - **In-order views**: live events are shown one by one, in log order, as ircu2 relays each line it processes, also
+//!   when several reach the server in one read (one node call, one flush): a change and the change that undoes it are
+//!   both shown, and a `KICK` after a `MODE` comes after it. The server keeps the state its views were last brought up
+//!   to (`views_base`); when every event since was applied in turn at the end of the log (`StateChanged::in_order`),
+//!   the flush applies them to it one at a time (a P10 batch one op at a time) and diffs the views after each, with
+//!   that event's hints, so a change apply ignores (a TS-ignored mode) shows nothing. A flush shows the net change of
+//!   its events, as IRCu shows a netjoin, for a heal (`Merge`), a split (`Partition`, `Netsplit`, a change of the
+//!   shown servers), a P10 link, burst or split (or any P10 batch while a P10 server bursts), a rewind or rebuild
+//!   (`StateChanged::full`), and past `MAX_VIEW_STEPS` steps; the base is then copied from the node state.
 //! - **Deliveries** (`Output::Deliver`) are queued and rendered after the views: a channel message to every client
 //!   whose shown view has the channel, except the sender (no echo-message); a private message to the target's client.
 //!   `msgid`/client tags with `message-tags`, `time` with `server-time`; `TAGMSG` only to `message-tags` clients. The
@@ -173,6 +182,9 @@ fn user_modes(state: &State) -> &'static str {
 const MS: u64 = 1_000_000;
 /// Diff hints kept for the next view flush; past this the flush diffs without hints (no quit/part/kick reasons).
 const MAX_HINT_EVENTS: usize = 10_000;
+/// Steps (events, a P10 batch counting one per op) above which a view flush shows the net change of its events, as for
+/// a burst, instead of each change in turn: every step diffs the views it touches.
+const MAX_VIEW_STEPS: usize = 256;
 /// `Merge`s kept for a later flush while this node lacks their side states (`delivery::merge_hints`).
 const MAX_PENDING_MERGES: usize = 4;
 
@@ -862,6 +874,19 @@ pub struct Server {
     /// a change projects every whole view. Not handed over: the first flush after a hot reload projects every view.
     #[serde(skip)]
     views_nick_kills: u64,
+    /// The state the clients' views were last brought up to (`server/delivery.rs`, "in-order views"): the next
+    /// flush steps it through the events inserted meanwhile, showing each change in turn. `None` while no client is
+    /// registered, and after a hot reload.
+    #[serde(skip)]
+    views_base: Option<State>,
+    /// Every `StateChanged` since the last view flush was `in_order` (and not `full`): `step_events` holds every
+    /// event inserted meanwhile, as applied.
+    #[serde(skip)]
+    views_in_order: bool,
+    /// The events inserted since the last view flush, as the log applied them (`hint_events` holds them as shown), while
+    /// `views_in_order`; at most [`MAX_VIEW_STEPS`].
+    #[serde(skip)]
+    step_events: Vec<Event>,
     /// A lasting visibility gap under watch (`server/visibility.rs`).
     #[serde(default)]
     visibility: visibility::VisibilityWatch,
@@ -1012,6 +1037,9 @@ impl Server {
             views_full: false,
             views_visible: None,
             views_nick_kills: 0,
+            views_base: None,
+            views_in_order: false,
+            step_events: Vec::new(),
             visibility: Default::default(),
             client_ops: 0,
             pending_merges: Vec::new(),

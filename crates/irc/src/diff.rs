@@ -1,8 +1,9 @@
 //! `diff`: the typed client lines that take a client from the view it has been shown to a target view.
 //!
 //! One pure function serves join echoes, split QUITs and heal reconciliation. Reasons and actors
-//! come from [`Hints`] built from the events inserted in the same `Node::handle` call; without a hint the line uses a
-//! generic reason or the server as actor.
+//! come from [`Hints`] built from the events the change is made of (a whole flush's, or one live event when the
+//! flush shows its events one by one, `server/delivery.rs`); without a hint the line uses a generic reason or the
+//! server as actor.
 //!
 //! Fixed order:
 //! 1. (none: the client's own nick change is part of step 5);

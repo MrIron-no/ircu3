@@ -652,6 +652,11 @@ pub enum Output {
         /// snapshot was loaded or the log rebuilt, or the phase changed: the state may differ from
         /// the previous one by more than `inserted`.
         full: bool,
+        /// Not `full`, and every event of `inserted` was applied as itself, at the end of the log, in this order (none
+        /// held, unplaced, foreign or an inert fence): the state is the previous one with each of them applied in turn
+        /// (`apply`), which lets a client layer show the changes one by one.
+        #[serde(default)]
+        in_order: bool,
     },
     /// The effective network config (`Node::network`) changed: a signed config applied (or,
     /// after a rewind, un-applied). A first config that does not carry the pinned admin key is

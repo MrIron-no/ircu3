@@ -1367,6 +1367,118 @@ fn gnuworld_flows(seed: u64) -> [u8; 32] {
     w.trace_hash()
 }
 
+/// A channel `#ddtestg` that alice (h2) and bob (h3) joined, and the services server's numeric.
+fn uworld_mode_world(seed: u64) -> (World, ConnId, ConnId, ServerNumeric) {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let alice = client(&mut w, "h2", "alice");
+    let bob = client(&mut w, "h3", "bob");
+    for c in [alice, bob] {
+        send(&mut w, c, "JOIN #ddtestg");
+        w.run_for_ms(100);
+    }
+    settle(&mut w, seed, "uworld mode: joined");
+    (w, alice, bob, sn(SERVICES_NUM))
+}
+
+/// GNUWorld's `CLEARMODE`, `M +m` and `KICK` from its (uworld) server, as it writes them: the `MODE` without a channel
+/// TS and with trailing spaces (`A0 M #chan +m   `), which ircu2's `ms_mode` applies with a server's rights. Members
+/// see each line in turn, as ircu2 sends them (a server's mode under `HIS_MODEWHO` names the member's own server),
+/// also on a channel the `KICK` empties; the channel is `+m` everywhere and the tree agrees.
+fn uworld_mode_without_ts(seed: u64) -> [u8; 32] {
+    let (mut w, alice, bob, svc) = uworld_mode_world(seed);
+    w.client_take_lines(alice);
+    w.with_p10_peer(|p, now| p.send_line(&format!("{svc} M #ddtestg +m   "), now));
+    settle(&mut w, seed, "uworld mode: +m");
+    assert!(
+        chan(&w, "h4", "#ddtestg")
+            .expect("#ddtestg")
+            .modes
+            .moderated
+    );
+    let lines = w.client_take_lines(alice);
+    assert_eq!(lines, [":h2.simnet MODE #ddtestg +m"], "alice");
+
+    let bob_n = w.p10_peer().expect("peer").user("bob").expect("bob");
+    w.with_p10_peer(|p, now| {
+        p.send_line(&format!("{svc} CM #ddtestg ovpsmikbl"), now);
+        p.send_line(&format!("{svc} M #ddtestg +m   "), now);
+        p.send_line(&format!("{svc} K #ddtestg {bob_n} :go away"), now);
+    });
+    settle(&mut w, seed, "uworld mode: clearmode, mode, kick");
+    assert!(
+        chan(&w, "h4", "#ddtestg")
+            .expect("#ddtestg")
+            .modes
+            .moderated
+    );
+    let lines = w.client_take_lines(alice);
+    assert_eq!(
+        lines,
+        [
+            ":h2.simnet MODE #ddtestg -mo alice",
+            ":h2.simnet MODE #ddtestg +m",
+            ":h2.simnet KICK #ddtestg bob :go away",
+        ],
+        "alice"
+    );
+
+    // A channel the KICK empties: its last member still sees the mode before the KICK.
+    send(&mut w, bob, "JOIN #ddempty");
+    settle(&mut w, seed, "uworld mode: #ddempty");
+    w.client_take_lines(bob);
+    w.with_p10_peer(|p, now| {
+        p.send_line(&format!("{svc} CM #ddempty ovpsmikbl"), now);
+        p.send_line(&format!("{svc} M #ddempty +m   "), now);
+        p.send_line(&format!("{svc} K #ddempty {bob_n} :closed"), now);
+    });
+    settle(&mut w, seed, "uworld mode: emptied");
+    assert!(chan(&w, "h4", "#ddempty").is_none());
+    let lines = w.client_take_lines(bob);
+    assert_eq!(
+        lines,
+        [
+            ":h3.simnet MODE #ddempty -o bob",
+            ":h3.simnet MODE #ddempty +m",
+            ":h3.simnet KICK #ddempty bob :closed",
+        ],
+        "bob"
+    );
+    w.trace_hash()
+}
+
+/// The same `CLEARMODE`, `M +m` and `KICK` on a channel that is already `+m`, their three events reaching alice's
+/// server in one read (one view flush): she still sees each change in turn, `-m` and `+m` as two lines before the
+/// `KICK`, as ircu2 sends them.
+fn uworld_mode_coalesced(seed: u64) -> [u8; 32] {
+    let (mut w, alice, _bob, svc) = uworld_mode_world(seed);
+    w.with_p10_peer(|p, now| p.send_line(&format!("{svc} M #ddtestg +m   "), now));
+    settle(&mut w, seed, "uworld mode coalesced: +m");
+    w.client_take_lines(alice);
+    let bob_n = w.p10_peer().expect("peer").user("bob").expect("bob");
+    w.pause("h2");
+    w.with_p10_peer(|p, now| {
+        p.send_line(&format!("{svc} CM #ddtestg ovpsmikbl"), now);
+        p.send_line(&format!("{svc} M #ddtestg +m   "), now);
+        p.send_line(&format!("{svc} K #ddtestg {bob_n} :go away"), now);
+    });
+    w.run_for_ms(1000);
+    w.resume_coalesced("h2");
+    settle(&mut w, seed, "uworld mode coalesced: clearmode, mode, kick");
+    let lines = w.client_take_lines(alice);
+    assert_eq!(
+        lines,
+        [
+            ":h2.simnet MODE #ddtestg -mo alice",
+            ":h2.simnet MODE #ddtestg +m",
+            ":h2.simnet KICK #ddtestg bob :go away",
+        ],
+        "alice"
+    );
+    w.trace_hash()
+}
+
 /// X invites a mesh user over P10 (`<X> I alice #chan <chan-ts>`, GNUWorld's `INVITE`): ircu2's `ms_invite` sends
 /// the target `:X!user@host INVITE alice :#chan` whatever the channel's modes, and the invite lets it past `+i`.
 /// The channel's operators with `invite-notify` see `:X!user@host INVITE alice #chan`.
@@ -2658,6 +2770,16 @@ fn p10_gnuworld_flows() {
 }
 
 #[test]
+fn p10_uworld_mode_without_ts() {
+    uworld_mode_without_ts(24);
+}
+
+#[test]
+fn p10_uworld_mode_coalesced() {
+    uworld_mode_coalesced(24);
+}
+
+#[test]
 fn p10_gnuworld_invites() {
     gnuworld_invites(22);
 }
@@ -3147,7 +3269,7 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 32] = [
+    let scenarios: [(&str, Scenario); 33] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
@@ -3180,6 +3302,7 @@ fn the_scenarios_are_deterministic() {
         ),
         ("config_moves_border", config_moves_border),
         ("gnuworld_flows", gnuworld_flows),
+        ("uworld_mode_without_ts", uworld_mode_without_ts),
         ("gnuworld_invites", gnuworld_invites),
         ("gnuworld_invite_checks", gnuworld_invite_checks),
         ("mesh_invites_p10_user", mesh_invites_p10_user),

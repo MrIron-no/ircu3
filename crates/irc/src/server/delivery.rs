@@ -2,16 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ircu3_core::apply::apply;
 use ircu3_core::event::{Event, Payload};
 use ircu3_core::ids::{ServerId, SessionId};
 use ircu3_core::merge::{SideState, merge_sides_at};
+use ircu3_core::p10::P10Op;
 use ircu3_core::rules::{self, casefold_rfc1459};
 use ircu3_core::state::{Membership, State, User};
 use ircu3_node::io::{Message, MsgKind, MsgTarget, Output, RequestId};
 
 use super::{
-    ConnId, MAX_HINT_EVENTS, MAX_PENDING_MERGES, MS, Queued, QueuedInvite, Server, ServerOutput,
-    is_server_request,
+    ConnId, MAX_HINT_EVENTS, MAX_PENDING_MERGES, MAX_VIEW_STEPS, MS, Queued, QueuedInvite, Server,
+    ServerOutput, is_server_request,
 };
 use crate::caps::Cap;
 use crate::conn::ConnState;
@@ -23,7 +25,7 @@ use crate::view::scope::{Narrow, Narrowed, Scope};
 use crate::view::{ShownView, project};
 
 use super::hydra::{DETACHED_SESSION_ENDED, HydraRole};
-use super::oper::AppliedKill;
+use super::oper::{AppliedKill, applied_kills_in};
 
 impl Server {
     /// Route node outputs: server-request answers are consumed, everything else goes to the host.
@@ -52,8 +54,13 @@ impl Server {
                 Output::Refused { request, reason } if is_server_request(request) => {
                     refused.push((request, reason));
                 }
-                Output::StateChanged { ref inserted, full } => {
+                Output::StateChanged {
+                    ref inserted,
+                    full,
+                    in_order,
+                } => {
                     self.views_full |= full;
+                    self.keep_steps(inserted, in_order && !full);
                     // A service act with a source pseudo-user is shown as that pseudo-user's event (its KILL, KICK,
                     // MODE, TOPIC and INVITE come from it, to clients and to the P10 side alike).
                     let shown: std::borrow::Cow<'_, [Event]> = if inserted
@@ -164,6 +171,27 @@ impl Server {
             return;
         }
         self.hint_events.extend(inserted.iter().cloned());
+    }
+
+    /// Keep `inserted`, as applied, for the next flush to show one by one ([`Server::flush_diffs`]) while every
+    /// `StateChanged` since the last flush was `in_order` and the steps stay within [`MAX_VIEW_STEPS`]; else that flush
+    /// shows the net change.
+    fn keep_steps(&mut self, inserted: &[Event], in_order: bool) {
+        if !self.views_in_order {
+            return;
+        }
+        let steps: usize = self
+            .step_events
+            .iter()
+            .chain(inserted)
+            .map(step_count)
+            .sum();
+        if !in_order || steps > MAX_VIEW_STEPS {
+            self.views_in_order = false;
+            self.step_events = Vec::new();
+            return;
+        }
+        self.step_events.extend(inserted.iter().cloned());
     }
 
     /// Queue the invites in `inserted` that apply let through (see the module docs): for the invited client if it is
@@ -332,6 +360,9 @@ impl Server {
                 self.hint_events.clear();
                 self.hints_overflow = false;
                 self.views_full = true;
+                self.views_base = None;
+                self.views_in_order = false;
+                self.step_events = Vec::new();
             }
             return;
         }
@@ -351,16 +382,20 @@ impl Server {
             self.dirty = false;
             self.observe_whowas();
             let events = std::mem::take(&mut self.hint_events);
+            let steps = std::mem::take(&mut self.step_events);
+            let in_order = std::mem::replace(&mut self.views_in_order, true);
             self.observe_mesh(&events);
             self.sync_deopered();
             self.observe_bans();
             self.observe_slines();
             self.hints_overflow = false;
             if has_clients {
-                self.flush_diffs(&events);
+                self.flush_diffs(&events, in_order.then_some(steps));
                 self.sync_user_opmodes(&events);
                 self.close_glined();
                 self.monitor_flush();
+            } else {
+                self.views_base = None;
             }
         }
         self.hydra_announce();
@@ -521,9 +556,8 @@ impl Server {
         burst
     }
 
-    /// Client-facing names of every server a split quit may name (`HIS_NETSPLIT` off).
-    fn split_names(&self) -> BTreeMap<ServerId, String> {
-        let state = self.node.state();
+    /// Client-facing names of every server a split quit may name (`HIS_NETSPLIT` off), as of `state`.
+    fn split_names(&self, state: &State) -> BTreeMap<ServerId, String> {
         let servers: BTreeSet<ServerId> = self
             .node
             .network()
@@ -538,11 +572,86 @@ impl Server {
             .collect()
     }
 
-    pub(super) fn flush_diffs(&mut self, events: &[Event]) {
+    /// Bring every registered client's view up to date with the state (see the module docs, "in-order views").
+    /// `steps`: the events inserted since the last flush as the log applied them, when each was applied in turn at the
+    /// end of the log (`StateChanged::in_order`); `events` are the same as shown (`Event::presented`), or more.
+    pub(super) fn flush_diffs(&mut self, events: &[Event], steps: Option<Vec<Event>>) {
+        let mut out = FlushOut::default();
+        match self.view_steps(steps) {
+            Some((mut base, steps)) => {
+                if steps.is_empty() {
+                    self.flush_step(Some(&base), &[], None, &mut out);
+                }
+                for (event, part) in steps {
+                    apply(&mut base, &event);
+                    let shown = event.presented().into_owned();
+                    self.flush_step(Some(&base), std::slice::from_ref(&shown), part, &mut out);
+                }
+                debug_assert!(
+                    base == *self.node.state(),
+                    "the stepped view base left the node state"
+                );
+                self.views_base = Some(base);
+            }
+            None => {
+                self.flush_step(None, events, None, &mut out);
+                self.views_base = Some(self.node.state().clone());
+            }
+        }
+        self.flush_send(out);
+    }
+
+    /// The base to step the views through and the steps (an event, or one op of a P10 batch of several with its
+    /// index), if this flush shows its events one by one: every event since the last flush was applied in turn at the
+    /// end of the log, the shown servers are those of the last flush, and no event is a heal, a split or a burst
+    /// (`is_net_change`), nor are there more than [`MAX_VIEW_STEPS`]. Else the flush shows the net change.
+    fn view_steps(&mut self, steps: Option<Vec<Event>>) -> Option<(State, Vec<Step>)> {
+        let steps = steps?;
+        let base = self.views_base.as_ref()?;
+        if self.views_full
+            || !self.pending_merges.is_empty()
+            || self.views_visible.as_ref() != Some(self.node.shown())
+            || steps.iter().any(|e| is_net_change(base, e))
+            || steps.iter().map(step_count).sum::<usize>() > MAX_VIEW_STEPS
+        {
+            return None;
+        }
+        let base = self.views_base.take()?;
+        let mut split = Vec::with_capacity(steps.len());
+        for e in steps {
+            match &e.payload {
+                Payload::P10Ops { ops } if ops.len() > 1 => {
+                    for (i, op) in ops.iter().enumerate() {
+                        let one = Event {
+                            payload: Payload::P10Ops {
+                                ops: vec![op.clone()],
+                            },
+                            ..e.clone()
+                        };
+                        split.push((one, u32::try_from(i).ok()));
+                    }
+                }
+                _ => split.push((e, None)),
+            }
+        }
+        Some((base, split))
+    }
+
+    /// One pass of the view flush over every client: the change from what it was shown to the projection of `base`
+    /// (the node state if `None`), explained by `events` (the hints, kills and Hydra ids). `part`: the op's index when
+    /// `events` is one op of a P10 batch of several. The lines, kills and ends go to `out`.
+    fn flush_step(
+        &mut self,
+        base: Option<&State>,
+        events: &[Event],
+        part: Option<u32>,
+        out: &mut FlushOut,
+    ) {
         let mut hints = Hints::from_events(events);
+        out.burst |= self.merge_hints(events, &mut hints);
+        let state = base.unwrap_or_else(|| self.node.state());
         {
             // IRCu's `HIS_KILLWHO`: the killer is the HIS server name.
-            let state = self.node.state();
             let killwho = self.cfg.his.killwho;
             let his = self.cfg.his.servername.clone();
             hints.resolve_kills(|by| {
@@ -555,16 +664,10 @@ impl Server {
                     .map_or_else(|| his.clone(), |u| u.nick.clone())
             });
         }
-        let burst = self.merge_hints(events, &mut hints);
         // Users a nick collision removed (a claim in the log, a P10 `NICK`, a merge): IRCu's kill.
-        hints.add_nick_kills(
-            self.node.state(),
-            self.now.wall_ms,
-            &self.cfg.his.servername,
-        );
+        hints.add_nick_kills(state, self.now.wall_ms, &self.cfg.his.servername);
         // Operator kills quit their victims with IRCu's reason; their own clients are closed below.
-        let kills: BTreeMap<SessionId, AppliedKill> = self
-            .applied_kills(events)
+        let kills: BTreeMap<SessionId, AppliedKill> = applied_kills_in(state, events)
             .into_iter()
             .map(|k| (k.target, k))
             .collect();
@@ -585,10 +688,9 @@ impl Server {
         let names = if self.cfg.his.netsplit {
             BTreeMap::new()
         } else {
-            self.split_names()
+            self.split_names(state)
         };
         let visible = self.node.shown();
-        let state = self.node.state();
         // C1: narrowed to what the events name unless the state may have changed by more (`view::scope`).
         let nick_kills = state.nick_kills.recorded();
         let full = std::mem::take(&mut self.views_full)
@@ -624,13 +726,9 @@ impl Server {
         } else {
             &self.cfg.server_name
         };
-        let mut sends = Vec::new();
-        let mut killed: Vec<(ConnId, String)> = Vec::new();
-        let mut oper_killed: Vec<(ConnId, AppliedKill)> = Vec::new();
-        let mut ended: Vec<ConnId> = Vec::new();
         let held_views = self.hydra_held_views();
         // Message ids on the changes shown to Hydra connections (`hydra::view_ids`).
-        let anchors = super::hydra::view_ids::Anchors::of_events(events);
+        let anchors = super::hydra::view_ids::Anchors::of_events(events).with_part(part);
         let render_ids = |lines: &[crate::diff::ClientLine],
                           rctx: &RenderCtx,
                           views: &[&crate::view::ShownView]| {
@@ -689,7 +787,7 @@ impl Server {
                         } else {
                             render_all(lines, &rctx)
                         };
-                        sends.push((id, wire));
+                        out.send(id, wire);
                     }
                     if let Some(shown) = c.shown.as_mut() {
                         p.patch(shown);
@@ -710,15 +808,15 @@ impl Server {
                     .get(&me)
                     .filter(|_| !state.users.contains_key(&me))
                 {
-                    killed.push((id, reason.clone()));
+                    out.kill(id, reason.clone());
                 } else if let Some(k) = kills.get(&me).filter(|_| !state.users.contains_key(&me)) {
-                    oper_killed.push((id, k.clone()));
+                    out.oper_kill(id, k.clone());
                 } else if (hints.partition.is_some() || !hints.netsplit.is_empty()) && hydra_primary
                 {
                     // This side's Partition or Netsplit ended the Hydra session: told at once, not left frozen. (A
                     // Partition keeps every session whose owner is on its side, so this is a
                     // safety net.)
-                    ended.push(id);
+                    out.end(id);
                 }
                 c.ghost_since.get_or_insert(self.now.mono_ns);
                 continue;
@@ -745,10 +843,22 @@ impl Server {
                 } else {
                     render_all(&lines, &rctx)
                 };
-                sends.push((id, wire));
+                out.send(id, wire);
             }
             c.shown = Some(target);
         }
+    }
+
+    /// Send what the passes of a view flush gathered in `out`, each connection's lines at once, then close the
+    /// connections whose sessions were killed and end the Hydra sessions that ended.
+    fn flush_send(&mut self, out: FlushOut) {
+        let FlushOut {
+            sends,
+            killed,
+            oper_killed,
+            ended,
+            burst,
+        } = out;
         let resuming: BTreeSet<ConnId> = self.resume_batch_conns().into_iter().collect();
         for (id, lines) in sends {
             // A labeled command's capture waiting for this flush, and a resume replay's batch, take these lines.
@@ -1112,6 +1222,86 @@ pub(crate) fn flush_gate(
         Gate::Flush
     } else {
         Gate::Defer
+    }
+}
+
+/// One step of a view flush that shows its events one by one: an event as applied, and the index of its op when it is
+/// one op of a P10 batch of several.
+type Step = (Event, Option<u32>);
+
+/// What the passes of one view flush gathered for [`Server::flush_send`].
+#[derive(Default)]
+struct FlushOut {
+    /// Each connection's lines, in the order the passes made them.
+    sends: BTreeMap<ConnId, Vec<IrcLine>>,
+    /// Connections whose session lost a nick collision, with the kill reason.
+    killed: Vec<(ConnId, String)>,
+    /// Connections whose session an operator (or a server) killed.
+    oper_killed: Vec<(ConnId, AppliedKill)>,
+    /// Hydra primaries whose session this side's `Partition` or `Netsplit` ended.
+    ended: Vec<ConnId>,
+    /// The flush carries a net merge ([`ServerOutput::ClientSend::burst`]).
+    burst: bool,
+}
+
+impl FlushOut {
+    fn send(&mut self, conn: ConnId, lines: Vec<IrcLine>) {
+        self.sends.entry(conn).or_default().extend(lines);
+    }
+
+    fn kill(&mut self, conn: ConnId, reason: String) {
+        if !self.closes(conn) {
+            self.killed.push((conn, reason));
+        }
+    }
+
+    fn oper_kill(&mut self, conn: ConnId, kill: AppliedKill) {
+        if !self.closes(conn) {
+            self.oper_killed.push((conn, kill));
+        }
+    }
+
+    fn end(&mut self, conn: ConnId) {
+        if !self.closes(conn) {
+            self.ended.push(conn);
+        }
+    }
+
+    /// An earlier pass already closes or ends `conn`.
+    fn closes(&self, conn: ConnId) -> bool {
+        self.killed.iter().any(|(c, _)| *c == conn)
+            || self.oper_killed.iter().any(|(c, _)| *c == conn)
+            || self.ended.contains(&conn)
+    }
+}
+
+/// The steps `e` takes in a view flush that shows its events one by one: one per op of a P10 batch, else one.
+pub(super) fn step_count(e: &Event) -> usize {
+    match &e.payload {
+        Payload::P10Ops { ops } => ops.len().max(1),
+        _ => 1,
+    }
+}
+
+/// Whether `e`, applied to `base`, is a change a view flush shows as a whole (as IRCu shows a netjoin or a burst), not
+/// step by step: a heal (`Merge`), a split (`Partition`, `Netsplit`), and a P10 server's link, burst, end of burst or
+/// split, or any P10 batch while a P10 server is still bursting (ircu2 `IsBurst`).
+fn is_net_change(base: &State, e: &Event) -> bool {
+    match &e.payload {
+        Payload::Merge { .. } | Payload::Partition { .. } | Payload::Netsplit { .. } => true,
+        Payload::P10Ops { ops } => {
+            base.p10.servers.values().any(|s| s.bursting)
+                || ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        P10Op::Server { .. }
+                            | P10Op::Squit { .. }
+                            | P10Op::EndOfBurst { .. }
+                            | P10Op::Burst { .. }
+                    )
+                })
+        }
+        _ => false,
     }
 }
 

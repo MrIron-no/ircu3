@@ -21,6 +21,12 @@ This page lists what differs on purpose. There are three kinds:
   of equal timestamp the merge is three-way against the state before the split, so one-sided removals (`-i`, an
   unban, `-k`) survive and members who were opped in the older instance keep their op.
   Where ircu3 meets a real ircu2 server (the P10 gateway), the strict IRCu outcome is used.
+- **Changes in order, except when reordered.** Clients see each change as its own line, in the order the network
+  applies them, as IRCu relays them, also when several arrive together. A server that learns of a change ordered
+  before changes it already showed (two servers changed the same channel at the same moment) shows the net result,
+  as it does for a netjoin. Toward an ircu2 server, the P10 gateway sends the net change of what the mesh did since
+  its last update (see "Outbound coalescing" in [the gateway guide](gateway.md)), so a change undone within it is
+  not sent.
 - **A lagging server is not split at once.** For the first seconds of silence the server's users stay on the network
   and clients see no `QUIT`; the full netsplit follows after twice the ping frequency (see
   [Netsplits](operating.md#netsplits)).

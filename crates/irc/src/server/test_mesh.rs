@@ -522,6 +522,39 @@ impl Mesh {
         }
     }
 
+    /// The lag on the link between `from` and `to` ends: what `from` sent `to` meanwhile arrives in one `Bytes` input
+    /// (one read: the node takes it in one call), what went the other way arrives as sent; the mesh runs on.
+    pub(crate) fn resume_in_one_read(&mut self, from: usize, to: usize) {
+        let key = (from.min(to), from.max(to));
+        self.paused.remove(&key);
+        let mut data = Vec::new();
+        for (t, f, d) in std::mem::take(&mut self.parked) {
+            if (t, f) == (to, from) {
+                data.extend(d);
+            } else if (t.min(f), t.max(f)) == key {
+                self.schedule(
+                    self.now_ms,
+                    Item::Bytes {
+                        to: t,
+                        from: f,
+                        data: d,
+                    },
+                );
+            } else {
+                self.parked.push((t, f, d));
+            }
+        }
+        assert!(!data.is_empty(), "something was parked");
+        self.input(
+            to,
+            ServerInput::Node(Input::Bytes {
+                link: LinkId(from as u64 + 1),
+                data,
+            }),
+        );
+        self.run(100);
+    }
+
     pub(crate) fn server(&self, hub: usize) -> &Server {
         &self.hubs[hub].server
     }
