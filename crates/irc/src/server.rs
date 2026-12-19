@@ -1674,7 +1674,9 @@ impl Server {
         Lusers {
             users,
             invisible,
-            servers: visible.len() as u64,
+            // Every server LINKS lists: the mesh's and the P10 tree behind its gateway (IRCu counts every server it
+            // knows, `UserStats.servers`).
+            servers: (visible.len() + crate::commands::servers::p10_tree(self).len()) as u64,
             // Operator status is replicated; every operator is `+o` (there are no local operators), a service's
             // pseudo-user shown `+o` included.
             opers: state

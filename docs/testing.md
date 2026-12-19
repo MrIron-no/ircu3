@@ -93,6 +93,9 @@ Test-only; never reuse them.
 | `IRCU2_DIR` | ircu2 source tree `just ircu2-diff` builds its Docker image from (default `../ircu2`) |
 | `IRCU2_IMAGE` | Tag of that image (default `ircu2:diff`) |
 | `IRCU3_IRCU2_IMAGE` | The ircu2 image of `gateway_ircu2`; the suite runs only when it is set (`just gateway-ircu2` builds it from `IRCU2_DIR` and sets it), see "P10 gateway against ircu2" |
+| `IRCU3_SOAK_SEED` | Seeds of `gateway_ircu2`'s soak phase, comma-separated (default `1,2`: one seed that sets `+D`, one that drops the link), see "Soak" under "P10 gateway against ircu2" |
+| `IRCU3_SOAK_OPS` | Operations per soak seed (default 200; `0` skips the soak) |
+| `IRCU3_SOAK_ONLY` | `1` runs only the link and the soak phase of `gateway_ircu2` |
 | `IRCU3_UPGRADES` | Upgrades of the `upgrade_under_load` scenario (default 100 with `IRCU3_TOPOLOGY=full`, else 10; it always runs the quick topology) |
 | `DOCKER_CONTEXT` | Without `DOCKER_HOST`, the Docker backend talks to this CLI context's daemon (as `docker` does; e.g. `colima-rekey`) |
 | `IRCU3_RELEASE_IMAGE` | Image for the release-build probe in `docker_adversarial` (default `ircu3:release`) |
@@ -465,6 +468,58 @@ DOCKER_CONTEXT=colima-rekey IRCU3_IMAGE=<ircu3 image> just gateway-ircu2
 
 `just gateway-ircu2` builds ircu2 from `IRCU2_DIR` (default `../ircu2`, target `runtime-tree`) as `IRCU3_IRCU2_IMAGE`
 (default `ircu2:conf`) and runs both tests; the ircu3 image comes from `just docker-build`.
+
+#### Soak
+
+After the scripted phases each test runs a soak phase (`crates/scenarios/tests/gateway_ircu2/soak.rs`): a seeded
+random driver with clients on every mesh server that takes clients and on ircu2, all drawing nicks from one pool of
+twelve, on four channels. It draws connects, quits, nick changes (to free nicks, and races of a client on each side
+taking one nick, or registering with it, at the same moment, which collide and are settled with kills as ircu2's
+`ms_nick` does), joins (with keys, after invites), parts, kicks, channel modes from channel operators (`o v b k l i m n
+t s p r D`, up to three per line, and now and then from a non-operator, which its server refuses), topics, invites,
+`AWAY`, `+i`, operators' `OPMODE`, `CLEARMODE` and `KILL` from both sides, and ircu2's operator dropping the gateway
+link (`SQUIT`) and linking it again, with both sides acting while it is down (nicks taken on both sides then collide in
+the net bursts). Odd seeds set `+D` and keep the link up, even seeds drop the link and never set `+D`: a net burst
+does not say which members of a `+D` channel are hidden (known-issues.md, "What a P10 net burst does not carry").
+
+Observers, one on every mesh server and one on ircu2, sit in two of the channels and never act. Every 100 operations
+and at the end the driver lets the network settle and compares, between clients that must see the same thing:
+
+- per channel, among its operators, among its other members and among outsiders (each viewer's standing from its own
+  server's `NAMES`), on both sides: `NAMES` with prefixes, `MODE` with its parameters and `329`, `TOPIC` with `333`,
+  the ban list with setter and time, and `WHO` of the channel (sorted);
+- from every observer against the one on ircu2: `WHOIS` of every nick of the pool (a user one side has and the other
+  lacks shows as `401` against `311`), of the observers and of the operators, all but the idle time; `LIST` (sorted);
+  and `LUSERS`'s global counts (`251` without its server count, which differs by design: each side counts the
+  other's servers as the border presents them; `252`, `254`).
+
+Replies that differ between ircu2 and the mesh without saying anything different about the state are compared as
+equal: for a secret or private channel the viewer is not on, ircu2 answers `NAMES` with nothing at all where the
+mesh sends `366`, and for a secret one `TOPIC` with `442` where the mesh sends `403`. A member that joined a `+D`
+channel and has not been revealed sees itself in `NAMES` and `WHO` and nobody else does, so each viewer's own
+hidden entry is left out. A ban either side holds from a net burst is compared without setter and time (and the
+list then without its order), and the driver clears no topic while the link is down (known-issues.md, "What a P10
+net burst does not carry").
+
+A difference still there after five comparisons over about 25 s is a failed check named `soak seed=<seed> …` in the
+table, its `got` column the line diff (`-` only in the reference view, `+` only in this one). Every seed's operations
+and comparisons go to `tests-output/gateway-ircu2/soak-features-<off|on>-<seed>.log`.
+
+Changes of one channel that cross on the P10 link end differently on two linked ircu2 servers too (known-issues.md,
+"Changes that cross on the P10 link"). As the P10 border fuzz does, the driver spaces a channel change from the other
+side's last change of that channel by 3 s, counts a quit or a kill as a change of every channel the user was in, and a
+link drop or relink as a change of every channel by both sides once the relink's net bursts ended (ircu2's `MAP`
+shows no server bursting). Each channel has a side that mostly acts on it and changes now and then, so the spacing
+holds few operations back. Nick changes, connects and everything else run concurrently.
+
+The seed fixes the draws; which client a draw picks follows the network's state, so a seed replays what it did, not
+its timing.
+
+```sh
+# Only the link and the soak, three seeds of 2000 operations each:
+DOCKER_CONTEXT=colima-rekey IRCU3_IMAGE=<ircu3 image> IRCU3_SOAK_ONLY=1 IRCU3_SOAK_SEED=1,2,3 IRCU3_SOAK_OPS=2000 \
+    just gateway-ircu2
+```
 
 `p10_random_link_run_hard` adds node crashes and restarts and lets both sides draw nicks from one pool; `p10_random_link_run_regressions` runs the seeds of
 each of those fixes.

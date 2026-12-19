@@ -607,6 +607,40 @@ fn mode_diff_sends_member_changes_in_event_order() {
     );
 }
 
+/// The key and the limit go in the order the mode event made them: ircu2 queues both while parsing, in command order
+/// (`mode_parse_limit` and `mode_parse_key`, `channel.c`), so `MODE #c +kl key 30` reaches every server as `+kl`.
+#[test]
+fn key_and_limit_keep_the_order_they_were_made_in() {
+    let mut m = mirror();
+    let users = [("ABAAA", muser("Alice", 1000))];
+    let base = chan("#c", 2000, &[(cn("ABAAA"), op())]);
+    let t = target(&users, std::slice::from_ref(&base), &[]);
+    run_diff(&mut m, &t, &Hints::default());
+    let mut c = base.clone();
+    c.modes.key = Some("key".into());
+    c.modes.limit = Some(30);
+    let made = |order: &[char]| Hints {
+        mode_actors: BTreeMap::from([("#c".to_string(), SessionId(1))]),
+        param_modes: BTreeMap::from([("#c".to_string(), order.to_vec())]),
+        ..Hints::default()
+    };
+    let t2 = target(&users, std::slice::from_ref(&c), &[]);
+    assert_eq!(
+        run_diff(&mut m, &t2, &made(&['k', 'l'])),
+        vec!["ABAAA M #c +kl key 30 2000"]
+    );
+    // `MODE #c -lk key`, then `MODE #c +lk 30 key`.
+    let t3 = target(&users, std::slice::from_ref(&base), &[]);
+    assert_eq!(
+        run_diff(&mut m, &t3, &made(&['l', 'k'])),
+        vec!["ABAAA M #c -lk key 2000"]
+    );
+    assert_eq!(
+        run_diff(&mut m, &t2, &made(&['l', 'k'])),
+        vec!["ABAAA M #c +lk 30 key 2000"]
+    );
+}
+
 #[test]
 fn mode_lines_carry_at_most_six_arguments() {
     let mut m = mirror();

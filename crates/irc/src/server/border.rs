@@ -2679,6 +2679,22 @@ fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
         if !members.is_empty() {
             out.member_modes.insert(chan.clone(), members);
         }
+        let params: Vec<char> = modes
+            .iter()
+            .filter_map(|m| match &m.made {
+                crate::diff::ModeMade::Changes(changes) => Some(changes),
+                crate::diff::ModeMade::Removals => None,
+            })
+            .flatten()
+            .filter_map(|c| match c {
+                ircu3_core::event::ModeChange::Key(_) => Some('k'),
+                ircu3_core::event::ModeChange::Limit(_) => Some('l'),
+                _ => None,
+            })
+            .collect();
+        if !params.is_empty() {
+            out.param_modes.insert(chan.clone(), params);
+        }
     }
     for (chan, a) in &h.topic_actor {
         out.topic_actors.insert(chan.clone(), a.by);

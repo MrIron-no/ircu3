@@ -56,7 +56,34 @@ between two ircu2 servers.
 every settle point. It spaces a channel change from the other side's last change of that channel by the link lag
 plus 3 s, and treats a split, heal, crash or relink as a change of every channel once its effects can have landed, so
 that what it finds is a divergence of ours, not one of these races. While the P10 link is being linked again it waits
-until both net bursts have ended (`EB` and `EA` both ways) before either side changes a channel.
+until both net bursts have ended (`EB` and `EA` both ways) before either side changes a channel. The real-ircu2 soak
+(`gateway_ircu2`, testing.md "Soak") spaces its changes the same way.
+
+## What a P10 net burst does not carry
+
+**What happens.** After the P10 link is linked again, two things can differ between the sides, as they do between
+two ircu2 servers relinking:
+
+- **Ban setter and time.** A `BURST` carries ban masks only. ircu2 records a ban it learns from a burst as set by `*`
+  at the time the burst arrived (`ms_burst`, `ircd/m_burst.c`), so its ban list shows `*` and the relink time where
+  the mesh shows who set the ban and when. Each server appends the bans of a burst to its own, so the two sides can
+  also list a channel's bans in another order.
+- **A cleared topic.** A server bursts a channel's topic only when there is one (`send_channel_modes`,
+  `ircd/channel.c`). If one side cleared a channel's topic while the link was down and the other side set one
+  earlier, the side that cleared it refuses the older topic and sends nothing back: one side keeps the topic, the
+  other has none.
+- **Hidden members of a `+D` channel.** A burst does not say which members are still hidden. The receiving server
+  hides every member without op or voice that the burst brings into a channel it holds as `+D` (`ms_burst`), whether
+  or not the sending side shows it (a member revealed by speaking or setting the topic stays shown there), and it
+  shows every one when it does not hold the channel as `+D` (a member still hidden on the sending side included).
+
+**What a network sees.** The ban list's setter column, a topic present on one side only, or a member of a `+D` (or
+`+d`) channel listed in `NAMES` and `WHO` on one side and hidden on the other, until the ban is set again, the topic
+is set or cleared again, or the member speaks, is voiced or opped, or leaves.
+
+**How it is tested.** The soak compares ban lists without setter and time for a ban either side holds from a burst
+(and then without their order), does not clear topics while the link is down, and drops the link only in seeds that
+do not set `+D` (even seeds; odd seeds set `+D` and keep the link up).
 
 ## Heavy packet loss on two of three hubs
 

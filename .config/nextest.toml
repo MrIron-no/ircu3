@@ -10,3 +10,9 @@ docker = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = "package(ircu3-scenarios) & kind(test)"
 test-group = "docker"
+
+# The real-ircu2 gateway suite runs its scripted phases and then a soak whose length the environment sets
+# (IRCU3_SOAK_SEED, IRCU3_SOAK_OPS): up to four hours.
+[[profile.default.overrides]]
+filter = "package(ircu3-scenarios) & binary(gateway_ircu2)"
+slow-timeout = { period = "60s", terminate-after = 240 }

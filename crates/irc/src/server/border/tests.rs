@@ -1148,6 +1148,44 @@ fn whois_shows_the_p10_server_and_links_lists_it() {
     );
 }
 
+/// A mesh user's key and limit reach the peer in the order the user gave them, as ircu2 relays a `MODE` (key and
+/// limit queued in command order by `mode_parse`, `ircd/channel.c`).
+#[test]
+fn key_and_limit_reach_the_peer_in_command_order() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.cmd(alice, "JOIN #kl");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.take_link();
+    b.cmd(alice, "MODE #kl +kl key 30");
+    let lines = b.take_link();
+    assert!(has(&lines, " M #kl +kl key 30 "), "{lines:?}");
+    b.cmd(alice, "MODE #kl -kl key");
+    let lines = b.take_link();
+    assert!(has(&lines, " M #kl -kl key "), "{lines:?}");
+    b.cmd(alice, "MODE #kl +lk 20 other");
+    let lines = b.take_link();
+    assert!(has(&lines, " M #kl +lk 20 other "), "{lines:?}");
+}
+
+/// LUSERS counts every server LINKS lists, the P10 tree's included, as IRCu counts every server it knows
+/// (`UserStats.servers`, `m_lusers.c`).
+#[test]
+fn lusers_counts_the_p10_servers() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.take(alice);
+    let lines = b.cmd(alice, "LUSERS");
+    assert!(has(&lines, " invisible on 4 servers"), "{lines:?}");
+    b.peer("Az SQ fake.p10.example 0 :Unloading server");
+    b.settle();
+    let lines = b.cmd(alice, "LUSERS");
+    assert!(has(&lines, " invisible on 3 servers"), "{lines:?}");
+}
+
 #[test]
 fn a_squit_of_us_drops_the_p10_side() {
     let mut b = B::new();

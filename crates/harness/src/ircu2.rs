@@ -63,7 +63,8 @@ pub struct Ircu2Conf {
 /// The `ircd.conf` of [`Ircu2Conf`]: one client port ([`CLIENT_PORT`]), a `Server` class pinging every 90 s (the
 /// gateway's `ping_freq_secs` default), a `Connect` block to the gateway without autoconnect (the test connects
 /// with the operator's `CONNECT`), the operator, and the features. No DNS lookups (`NODNS`), operator commands on
-/// (`CONFIG_OPERCMDS`, for `GLINE`), and no input lag for scripted clients (`maxflood` above `CLIENT_FLOOD`).
+/// (`CONFIG_OPERCMDS`, for `GLINE`), no input lag for scripted clients (`maxflood` above `CLIENT_FLOOD`), and no
+/// reconnect throttling (`IPCheck` exempts every IPv4 address: every test client connects from the test host).
 pub fn render_conf(c: &Ircu2Conf) -> String {
     let flag = |b: bool| if b { "TRUE" } else { "FALSE" };
     let mut out = format!(
@@ -93,6 +94,7 @@ pub fn render_conf(c: &Ircu2Conf) -> String {
          \tmaxlinks = 100;\n\
          }};\n\n\
          Client {{ ip = \"*\"; class = \"Local\"; maxlinks = 100; }};\n\n\
+         IPCheck {{ except \"0.0.0.0/0\"; }};\n\n\
          Connect {{\n\
          \tname = \"{up_name}\";\n\
          \thost = \"{up_host}\";\n\
@@ -194,6 +196,7 @@ mod tests {
             "\"HIS_SERVERNAME\" = \"*.testnet\";",
             "\"HIS_MAP\" = \"FALSE\";",
             "\"HIS_WHOIS_SERVERNAME\" = \"FALSE\";",
+            "IPCheck { except \"0.0.0.0/0\"; };",
         ] {
             assert!(text.contains(want), "{want} missing from:\n{text}");
         }

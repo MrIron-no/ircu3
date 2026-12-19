@@ -12,6 +12,10 @@
 //! got), also written to `tests-output/gateway-ircu2/<features>.txt` with every check, passed or not. It fails when a
 //! check fails that is not a known failure ([`KNOWN`]).
 //!
+//! After the scripted phases, a soak phase ([`soak`]) drives clients of both sides at random from a seed and compares
+//! the full visible state of both sides at settle points (`IRCU3_SOAK_SEED`, `IRCU3_SOAK_OPS`; `IRCU3_SOAK_ONLY=1`
+//! skips the scripted phases).
+//!
 //! Two runs: `[p10] network_features` and ircu2's `FEATURE NETWORK_FEATURES` both off (the production pairing), and
 //! both on. Head-in-sand for server names is off on both sides (`HisEntry::OFF`, [`Ircu2Conf::servers_visible`]).
 //!
@@ -31,6 +35,9 @@ use ircu3_harness::topology::{
     GatewaySetup, P10_ACCEPT_FROM, P10_NAME, P10_PORT, P10LinkSection, TEST_OPER,
 };
 use ircu3_harness::{DockerBackend, InjectResult, IrcConnectOpts, Network, Topology};
+
+#[path = "gateway_ircu2/soak.rs"]
+mod soak;
 
 /// The ircu2 server's name: the `[[p10_link]]` name the gateway accepts, and the only `[p10] uplinks` entry.
 const IRCU2_NAME: &str = "ircu2.testnet";
@@ -281,7 +288,7 @@ impl Report {
 // ---------------------------------------------------------------------------------------------------------------
 // Clients.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
     Mesh,
     Ircu2,
@@ -717,10 +724,19 @@ impl Suite<'_> {
     /// the NAMES and WHOIS channel lists sorted, WHOIS idle seconds dropped.
     async fn view(&mut self, viewer: usize, line: &str, end: &[&str]) -> Vec<String> {
         let end: Vec<String> = end.iter().map(|s| s.to_string()).collect();
+        self.view_until(viewer, line, &move |l: &IrcLine| end.contains(&l.command))
+            .await
+    }
+
+    /// [`Self::view`] up to the first line satisfying `end`.
+    async fn view_until(
+        &mut self,
+        viewer: usize,
+        line: &str,
+        end: &dyn Fn(&IrcLine) -> bool,
+    ) -> Vec<String> {
         let me = self.c[viewer].nick.clone();
-        let lines = self.c[viewer]
-            .query(line, &move |l: &IrcLine| end.contains(&l.command))
-            .await;
+        let lines = self.c[viewer].query(line, end).await;
         lines
             .into_iter()
             .map(|l| {
@@ -1214,6 +1230,24 @@ async fn scenario(net: &mut DockerBackend, features: bool, r: &mut Report) -> an
     );
     tree_checks(&mut s, &expected_links, "after link").await;
 
+    let soak_config = soak::SoakConfig::from_env()?;
+    if !soak::SoakConfig::only() {
+        scripted(&mut s, net, &ircu2, &expected_links, &mesh_names).await?;
+    }
+
+    s.r.phase("soak");
+    let cluster = net.cluster().context("cluster")?;
+    soak::soak(&mut s, cluster, &ircu2, &mesh_names, features, &soak_config).await
+}
+
+/// The scripted phases: every event from every side, then the state.
+async fn scripted(
+    s: &mut Suite<'_>,
+    net: &mut DockerBackend,
+    ircu2: &str,
+    expected_links: &BTreeMap<String, String>,
+    mesh_names: &[String],
+) -> anyhow::Result<()> {
     // ---- Registration and introduction.
     s.r.phase("introduction");
     for target in [A, B, C, G, H] {
@@ -1254,7 +1288,7 @@ async fn scenario(net: &mut DockerBackend, features: bool, r: &mut Report) -> an
     // ---- Channels.
     s.r.phase("channels");
     for x in ACTORS {
-        channel_suite(&mut s, x).await;
+        channel_suite(s, x).await;
     }
     for x in ACTORS {
         let chan = chan_of(x);
@@ -1264,19 +1298,19 @@ async fn scenario(net: &mut DockerBackend, features: bool, r: &mut Report) -> an
 
     // ---- Messages to users, AWAY, NICK, SILENCE, user modes.
     s.r.phase("users");
-    user_suite(&mut s).await;
+    user_suite(s).await;
 
     // ---- Operators: KILL, QUIT, WALLOPS, $mask, GLINE.
     s.r.phase("operators");
-    oper_suite(&mut s, cluster, &ircu2).await?;
+    oper_suite(s, net.cluster().context("cluster")?, ircu2).await?;
 
     // ---- Netsplit of leaf2 and its netjoin.
     s.r.phase("netsplit");
-    netsplit_suite(&mut s, net, &expected_links).await?;
+    netsplit_suite(s, net, expected_links).await?;
 
     // ---- ircu2 SQUIT and relink.
     s.r.phase("relink");
-    relink_suite(&mut s, &expected_links, &mesh_names).await?;
+    relink_suite(s, expected_links, mesh_names).await?;
 
     s.r.phase("final state");
     for x in ACTORS {

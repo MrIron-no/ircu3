@@ -68,6 +68,9 @@ pub struct Hints {
     /// The member changes of a channel's mode events, in event order: the target and `o` or `v`. A `MODE` sends its
     /// member changes in this order (ircu2 `mode_process_clients`, `channel.c` 3215-3330).
     pub member_modes: BTreeMap<String, Vec<(SessionId, char)>>,
+    /// The key and limit changes of a channel's mode events, in event order: `k` or `l`. ircu2 queues both while
+    /// parsing, in command order (`mode_parse_limit`, `mode_parse_key`, `channel.c`), so `+kl key 30` stays `+kl`.
+    pub param_modes: BTreeMap<String, Vec<char>>,
     /// The last topic setter of a channel.
     pub topic_actors: BTreeMap<String, SessionId>,
     /// Channels a service member's pseudo-user burst-joined (`ServiceAct::BurstJoin`), with the P10 server of that
@@ -848,19 +851,33 @@ fn diff_modes(
             _ => {}
         }
     }
-    if tc.modes.limit != mc.modes.limit {
-        match tc.modes.limit {
-            Some(l) => add.push(ChanMode::Limit(Some(l))),
-            None => del.push(ChanMode::Limit(None)),
+    let limit = |del: &mut Vec<ChanMode>, add: &mut Vec<ChanMode>| {
+        if tc.modes.limit != mc.modes.limit {
+            match tc.modes.limit {
+                Some(l) => add.push(ChanMode::Limit(Some(l))),
+                None => del.push(ChanMode::Limit(None)),
+            }
         }
-    }
-    if tc.modes.key != mc.modes.key {
-        if let Some(k) = &mc.modes.key {
-            del.push(ChanMode::Key(k.clone()));
+    };
+    let key_change = |del: &mut Vec<ChanMode>, add: &mut Vec<ChanMode>| {
+        if tc.modes.key != mc.modes.key {
+            if let Some(k) = &mc.modes.key {
+                del.push(ChanMode::Key(k.clone()));
+            }
+            if let Some(k) = &tc.modes.key {
+                add.push(ChanMode::Key(k.clone()));
+            }
         }
-        if let Some(k) = &tc.modes.key {
-            add.push(ChanMode::Key(k.clone()));
-        }
+    };
+    // The limit first, unless the mode events changed the key before it.
+    let params = hints.param_modes.get(key).map_or(&[][..], Vec::as_slice);
+    let first = |c: char| params.iter().position(|&m| m == c).unwrap_or(usize::MAX);
+    if first('k') < first('l') {
+        key_change(&mut del, &mut add);
+        limit(&mut del, &mut add);
+    } else {
+        limit(&mut del, &mut add);
+        key_change(&mut del, &mut add);
     }
     let tbans: BTreeMap<String, &String> =
         tc.bans.iter().map(|b| (casefold_rfc1459(b), b)).collect();
