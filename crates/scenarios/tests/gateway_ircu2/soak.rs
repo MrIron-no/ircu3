@@ -17,7 +17,8 @@
 //! observers, who share their channels):
 //!
 //! - per channel: `NAMES` with prefixes, `MODE` with its parameters and `329`, `TOPIC` with setter and time (`333`),
-//!   the ban list with setter and time, and `WHO` of the channel;
+//!   the ban list with setter and time, and `WHO` of the channel, in the default reply and as Irssi's WHOX join
+//!   query ([`WHOX_IRSSI`]);
 //! - per nick of the pool, observer and operator: `WHOIS` (every line but the idle time `317`), so a user one side has
 //!   and the other lacks shows as `401` against `311`;
 //! - `LIST`, and the global counts of `LUSERS` (`251` without its server count, `252`, `254`).
@@ -81,6 +82,9 @@ const BAN_MASKS: [&str; 5] = [
     "*!*@*.soak.example",
 ];
 const KEYS: [&str; 3] = ["k1", "k2", "key3"];
+/// The WHOX fields and query type Irssi asks for when it joins a channel (`WHOX_CHANNEL_FULL_CMD` in Irssi's
+/// `src/irc/core/channels-query.c`); it takes a `354` as its own only with this query type.
+const WHOX_IRSSI: &str = "%tcuhnfdar,743";
 /// A channel that never exists, named after the channel in each `NAMES` query ([`Soak::names_view`]).
 const NAMES_SENTINEL: &str = "#soak-sentinel";
 
@@ -1152,11 +1156,21 @@ impl Soak<'_, '_> {
                 let mut whos = Vec::new();
                 for (v, names) in &mut group {
                     let mut who = self.soak_view(*v, &format!("WHO {chan}"), &["315"]).await;
+                    let mut whox = self
+                        .soak_view(*v, &format!("WHO {chan} {WHOX_IRSSI}"), &["315"])
+                        .await;
                     let me = self.s.c[*v].nick.clone();
+                    // The nick and the flags are the sixth and seventh fields of both replies: `352 <me> <channel>
+                    // <user> <host> <server> <nick> <flags>`, and `354 <me> <querytype> <channel> <user> <host>
+                    // <nick> <flags>` for Irssi's query.
                     let hidden = |l: &String| {
                         let f: Vec<&str> = l.split(" | ").collect();
-                        f.len() > 6 && f[0] == "352 $me" && eq_ic(f[5], &me) && f[6].contains('<')
+                        f.len() > 6
+                            && (f[0] == "352 $me" || f[0] == "354 $me")
+                            && eq_ic(f[5], &me)
+                            && f[6].contains('<')
                     };
+                    whox.retain(|l| !hidden(l));
                     if who.iter().any(hidden) {
                         who.retain(|l| !hidden(l));
                         for l in names.iter_mut().filter(|l| l.starts_with("353 ")) {
@@ -1169,10 +1183,10 @@ impl Soak<'_, '_> {
                             }
                         }
                     }
-                    whos.push(who);
+                    whos.push((who, whox));
                 }
                 let (rv, rnames) = group[reference].clone();
-                let rwho = whos[reference].clone();
+                let (rwho, rwhox) = whos[reference].clone();
                 for (i, (v, names)) in group.iter().enumerate() {
                     if *v != rv {
                         out.push(self.compared(
@@ -1187,7 +1201,14 @@ impl Soak<'_, '_> {
                             rv,
                             *v,
                             rwho.clone(),
-                            whos[i].clone(),
+                            whos[i].0.clone(),
+                        ));
+                        out.push(self.compared(
+                            format!("WHOX {chan} ({class})"),
+                            rv,
+                            *v,
+                            rwhox.clone(),
+                            whos[i].1.clone(),
                         ));
                     }
                 }

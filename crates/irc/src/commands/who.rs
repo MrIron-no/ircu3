@@ -13,7 +13,9 @@
 //! itself and operators). Addresses (`%i` and the `i` selector) are replicated; a user with a hidden host (`+x` with an
 //! account) shows the network's `HIDDEN_IP` and its displayed host, and is matched by the displayed host only, except
 //! by an operator. Flags `d` (deaf) and `x` (hidden host) follow the replicated user modes; `%o` is `999` for a
-//! channel operator (IRCu's `MAXOPLEVEL`: oplevels are off), else `n/a`. Head-in-sand: WHO shows the hidden server
+//! channel operator of the channel the reply is about (IRCu's `MAXOPLEVEL`: oplevels are off), else `n/a`; a user listed
+//! by nick or by a mask outside the asker's channels is about a channel only when the reply shows one (no fields, `c`
+//! or `f`) and the user is no channel service (`+k`). Head-in-sand: WHO shows the hidden server
 //! name, hop count 0 (self) or 3, no idle time of others and ignores `s`.
 
 pub(crate) mod whox;
@@ -305,13 +307,19 @@ impl<'a> Query<'a> {
     }
 
     /// The first channel of `user` that is neither `+s` nor `+p` (IRCu's `do_who` without a channel), skipping a
-    /// delayed membership the asker may not see ([`Query::membership_shown`]).
+    /// delayed membership the asker may not see ([`Query::membership_shown`]). As `do_who` (`whocmds.c` 91-97), none
+    /// is looked for unless the reply shows it (the default reply, or the `c` or `f` field), nor for a channel
+    /// service (`+k`): the oplevel field then has no channel either.
     fn public_channel_of(
         &self,
         id: SessionId,
         user: &User,
         args: &WhoArgs,
     ) -> Option<(&'a Channel, Membership)> {
+        let shown = args.fields == 0 || args.fields & (field::CHA | field::FLA) != 0;
+        if !shown || user.umodes.chserv {
+            return None;
+        }
         let server = self.server;
         user.channels.iter().find_map(|key| {
             let chan = server.state().channels.get(key)?;

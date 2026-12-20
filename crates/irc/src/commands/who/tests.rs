@@ -351,8 +351,9 @@ fn whox_fields_in_ircu_order() {
         ("d", "0"),
         ("l", "7"),
         ("a", "0"),
-        // `whocmds.c` 250-264: a channel operator's oplevel, `MAXOPLEVEL` (999) without OPLEVELS; `n/a` otherwise.
-        ("o", "999"),
+        // `whocmds.c` 91-97: a user listed by nick has a channel only with no fields or `c` or `f` among them, so
+        // `%o` alone is `n/a` (with them, a channel operator's oplevel: `MAXOPLEVEL`, 999, without OPLEVELS).
+        ("o", "n/a"),
         ("r", ":Real alice"),
     ];
     for (f, want) in table {
@@ -682,4 +683,61 @@ mod selectors {
         assert!(!has(&lines, " 416 "), "{lines:?}");
         assert!(has(&lines, &format!(":{S} 315 op * ")), "{lines:?}");
     }
+}
+
+/// `whocmds.c` 91-97: without a shared channel to report, `do_who` looks for one only when the reply shows it (the
+/// default reply, `%c` or `%f`); otherwise the oplevel field has no channel and is `n/a`.
+#[test]
+fn whox_oplevel_of_a_user_by_nick_needs_the_channel_or_flags_field() {
+    let (mut h, a, _) = whox_pair(open_cfg());
+    let reply = |h: &mut H, q: &str| -> String {
+        let lines = h.ask(a, q);
+        assert_eq!(codes(&lines), vec!["354", "315"], "{q}: {lines:?}");
+        lines[0]
+            .strip_prefix(&format!(":{S} 354 alice "))
+            .expect("354")
+            .to_string()
+    };
+    assert_eq!(reply(&mut h, "WHO alice %no"), "alice n/a");
+    assert_eq!(reply(&mut h, "WHO alice %tnao,5"), "5 alice 0 n/a");
+    assert_eq!(reply(&mut h, "WHO alice %co"), "#c 999");
+    assert_eq!(reply(&mut h, "WHO alice %fo"), "H@z 999");
+    // Listed by channel, the channel is the one asked for.
+    let lines = h.ask(a, "WHO #c %no");
+    assert!(
+        has(&lines, &format!(":{S} 354 alice alice 999")),
+        "{lines:?}"
+    );
+}
+
+/// `whocmds.c` 91-92: a channel service (`+k`) listed without a shared channel shows none: `*`, and no channel
+/// status in its flags. Listed by channel it shows that channel as anyone does.
+#[test]
+fn who_channel_service_by_nick_shows_no_channel() {
+    use ircu3_core::event::{Payload, UserModeChange};
+    let (mut h, mut p, a, _) = with_peer();
+    p.event(
+        &mut h,
+        Payload::UserMode {
+            session: FAR,
+            changes: vec![UserModeChange::ChServ { on: true }],
+        },
+    );
+    p.live_until(&mut h, 800);
+    assert!(h.server.state().users[&FAR].umodes.chserv);
+    let lines = h.ask(a, "WHO far");
+    assert!(
+        has(
+            &lines,
+            &format!(":{S} 352 alice * ~far far.example hub2.testnet far H :1 Far Away")
+        ),
+        "{lines:?}"
+    );
+    let lines = h.ask(a, "WHO far %cnf");
+    assert_eq!(lines[0], format!(":{S} 354 alice * far H"), "{lines:?}");
+    let lines = h.ask(a, "WHO #c %cnf");
+    assert!(
+        has(&lines, &format!(":{S} 354 alice #c far H")),
+        "{lines:?}"
+    );
 }

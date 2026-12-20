@@ -4,7 +4,7 @@
 //! QUIT, KILL, AWAY, OPER, user modes, JOIN/PART/KICK, channel modes, TOPIC, INVITE, messages, oper broadcasts,
 //! WALLOPS, SILENCE, GLINE) and the suite checks the exact line every receiving client sees on the other side, then
 //! that the visible state (NAMES, MODE with `329`, TOPIC with `333`, the ban list with setter and time, WHOIS) is the
-//! same from a client on every mesh server and on ircu2. Server-level checks: the flat tree in ircu2's LINKS and MAP,
+//! same from a client on every mesh server and on ircu2, and WHO and WHOX replies too ([`who_suite`]). Server-level checks: the flat tree in ircu2's LINKS and MAP,
 //! the stage-2 netsplit of a leaf and its netjoin (no server left bursting, the net.burst server notices), and an
 //! ircu2 SQUIT and relink of the gateway link.
 //!
@@ -517,6 +517,30 @@ fn from_cmd(nick: &str, command: &str, p0: Option<&str>) -> Pred {
     })
 }
 
+/// The WHOX fields a `WHO <mask> [<selectors>]%<fields>[,<querytype>]` query asks for, in the order a `354` reply
+/// shows them (IRCu's `t c u i h s n f d l a o r`, `whocmds.c` `do_who`, whatever order they are asked in); empty for
+/// any other query and for the default `352` reply.
+fn whox_fields(query: &str) -> Vec<char> {
+    let mut words = query.split_whitespace();
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case("WHO")) {
+        return Vec::new();
+    }
+    let Some((_, after)) = words.nth(1).and_then(|o| o.split_once('%')) else {
+        return Vec::new();
+    };
+    let asked: BTreeSet<char> = after
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    "tcuihsnfdlaor"
+        .chars()
+        .filter(|c| asked.contains(c))
+        .collect()
+}
+
 fn show(l: &Option<String>) -> String {
     l.clone().unwrap_or_else(|| "<nothing>".to_string())
 }
@@ -736,6 +760,7 @@ impl Suite<'_> {
         end: &dyn Fn(&IrcLine) -> bool,
     ) -> Vec<String> {
         let me = self.c[viewer].nick.clone();
+        let whox = whox_fields(line);
         let lines = self.c[viewer].query(line, end).await;
         lines
             .into_iter()
@@ -759,6 +784,20 @@ impl Suite<'_> {
                             && let Some((_, real)) = last.split_once(' ')
                         {
                             *last = format!("<hops> {real}");
+                        }
+                    }
+                    // WHOX: the hop count (`d`) as in `352`; the idle time (`l`) is shown only for the viewer's own
+                    // server's users (`whocmds.c` 227-237), so it depends on where the viewer is too.
+                    "354" => {
+                        for (i, f) in whox.iter().enumerate() {
+                            let value = match f {
+                                'd' => "<hops>",
+                                'l' => "<idle>",
+                                _ => continue,
+                            };
+                            if let Some(p) = params.get_mut(i + 1) {
+                                *p = value.to_string();
+                            }
                         }
                     }
                     _ => {}
@@ -1285,6 +1324,10 @@ async fn scripted(
         );
     }
 
+    // ---- WHO and WHOX, before any other channel exists.
+    s.r.phase("who");
+    who_suite(s).await;
+
     // ---- Channels.
     s.r.phase("channels");
     for x in ACTORS {
@@ -1650,6 +1693,189 @@ async fn channel_suite(s: &mut Suite<'_>, x: usize) {
     s.mode(x, &chan, "+b *!*@keep.example").await;
     s.mode(x, &chan, &format!("+v {zn}")).await;
     s.mode(x, &chan, "+kl keepkey 77").await;
+}
+
+/// The channel of [`who_suite`]: the only channel while it runs, so the channel a reply shows for a user listed by
+/// nick or by mask is the same on both sides (with several, ircu2 shows the one joined last, the mesh the first by
+/// name: docs/ircu-differences.md).
+const WHO_CHAN: &str = "#conf-who";
+
+impl Suite<'_> {
+    /// What `viewer` sees for a WHO `query`: [`Self::view`] with the `352`/`354` lines sorted (each side lists in
+    /// its own order) and the end lines (`416`, `315`) after them in the order received.
+    async fn who_view(&mut self, viewer: usize, query: &str) -> Vec<String> {
+        let lines = self.view(viewer, query, &["315"]).await;
+        let (mut replies, ends): (Vec<String>, Vec<String>) = lines
+            .into_iter()
+            .partition(|l| l.starts_with("352 ") || l.starts_with("354 "));
+        replies.sort();
+        replies.extend(ends);
+        replies
+    }
+
+    /// Compares the WHO `query` of every one of `viewers` with what `reference` sees ([`Self::who_view`]).
+    async fn same_who(&mut self, query: &str, reference: usize, viewers: &[usize]) {
+        let want = self.who_view(reference, query).await;
+        let ref_label = self.c[reference].label();
+        for &v in viewers {
+            if v == reference {
+                continue;
+            }
+            let got = self.who_view(v, query).await;
+            let on = self.c[v].label();
+            self.r.check(
+                &format!("WHO: {query}"),
+                &format!("view of {ref_label}"),
+                &on,
+                &want.join(" ; "),
+                &got.join(" ; "),
+                got == want,
+            );
+        }
+    }
+
+    /// The output cap of `query` as `viewer` sees it: how many replies, then the `416` and the `315` that follow.
+    /// `416` is an error numeric, which ends [`Self::view`], so the `315` after it is awaited on its own.
+    async fn who_cap_view(&mut self, viewer: usize, query: &str) -> Vec<String> {
+        let lines = self.view(viewer, query, &["315"]).await;
+        let replies = lines
+            .iter()
+            .filter(|l| l.starts_with("352 ") || l.starts_with("354 "))
+            .count();
+        let mut out = vec![format!("{replies} replies")];
+        out.extend(
+            lines
+                .into_iter()
+                .filter(|l| !(l.starts_with("352 ") || l.starts_with("354 "))),
+        );
+        if out.last().is_some_and(|l| l.starts_with("416 ")) {
+            let end = self.c[viewer].wait(&|l| l.command == "315", SEE).await;
+            let me = self.c[viewer].nick.clone();
+            out.push(match end.as_deref().and_then(parsed) {
+                Some(mut l) => {
+                    if l.params.first().is_some_and(|p| eq_ic(p, &me)) {
+                        l.params[0] = "$me".to_string();
+                    }
+                    format!("{} {}", l.command, l.params.join(" | "))
+                }
+                None => "<no 315>".to_string(),
+            });
+        }
+        out
+    }
+}
+
+/// WHO and WHOX as a client on ircu2 and clients on the mesh see them (`ircd/m_who.c`, `ircd/whocmds.c`): the default
+/// `352` reply and `354` with field lists (Irssi's join query `%tcuhnfdar,743` and account query `%tna,745`
+/// included), query type edge cases, unknown field letters, lists, masks, the `o` and `x` selectors, the end mask of
+/// `315`, and the `416` output cap. Only what depends on where the viewer is, not on the state, is normalised: the
+/// order of the replies, the hop count (`352`, `%d`) and the idle time (`%l`, shown for the viewer's own server's users
+/// only).
+async fn who_suite(s: &mut Suite<'_>) {
+    // C creates the channel on ircu2 (op); A gets voice and B goes away, so the flags show `@`, `+` and `G`.
+    s.join(C, WHO_CHAN, None).await;
+    for m in [A, B, D, F] {
+        s.join(m, WHO_CHAN, None).await;
+    }
+    let (an, bn, cn, en) = (
+        s.c[A].nick.clone(),
+        s.c[B].nick.clone(),
+        s.c[C].nick.clone(),
+        s.c[E].nick.clone(),
+    );
+    s.mode(C, WHO_CHAN, &format!("+v {an}")).await;
+    s.c[B].clear();
+    s.c[B].send("AWAY :out for WHO");
+    s.c[B].wait(&|l| l.command == "306", SEE).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Members of the channel: ircu2's against the mesh's.
+    let members = [F, A, B, C, D];
+    let mut queries: Vec<String> = vec![
+        format!("WHO {WHO_CHAN}"),
+        format!("WHO {WHO_CHAN} %tcuhnfdar,743"),
+        format!("WHO {WHO_CHAN} %cuhsnfdlaor,1"),
+        format!("WHO {WHO_CHAN} %tnuhiraf,99"),
+        format!("WHO {WHO_CHAN} %tcuihsnfdlaor,777"),
+        format!("WHO {WHO_CHAN} %ROALDFNSHIUCT,12"),
+        // An unknown field letter: alone it leaves the default reply, among known ones it is ignored.
+        format!("WHO {WHO_CHAN} %q"),
+        format!("WHO {WHO_CHAN} %nqf"),
+        // The query type: none, more than three digits, not digits, empty, and given without the `t` field.
+        format!("WHO {WHO_CHAN} %tn"),
+        format!("WHO {WHO_CHAN} %tn,1234"),
+        format!("WHO {WHO_CHAN} %tn,x1"),
+        format!("WHO {WHO_CHAN} %tn,"),
+        format!("WHO {WHO_CHAN} %n,5"),
+        // The channel name in another case: `315` echoes the mask as given.
+        format!("WHO {}", WHO_CHAN.to_uppercase()),
+        // Lists: two nicks, a channel and a nick, a nick that does not exist.
+        format!("WHO {cn},{an}"),
+        format!("WHO {WHO_CHAN},{en}"),
+        format!("WHO {an},nobody-here %tnf,2"),
+        // Masks and selectors.
+        "WHO ob*".to_string(),
+        "WHO OB* n%tcnf,4".to_string(),
+        "WHO nobody-here*".to_string(),
+        "WHO 0 o".to_string(),
+        "WHO * o%tnf,3".to_string(),
+        "WHO".to_string(),
+    ];
+    for nick in [&an, &bn, &cn] {
+        queries.push(format!("WHO {nick}"));
+        queries.push(format!("WHO {nick} %na"));
+        queries.push(format!("WHO {nick} %tna,745"));
+        queries.push(format!("WHO {nick} %tnfo,6"));
+    }
+    for q in &queries {
+        s.same_who(q, F, &members).await;
+    }
+
+    // Operators outside the channel: `x` lifts `+s` and `+i`, and operators see the `i`, `w`, `g` flags.
+    for q in [
+        "WHO * x".to_string(),
+        "WHO 0 o".to_string(),
+        format!("WHO {WHO_CHAN} x%tcuihsnfdlaor,7"),
+        format!("WHO {WHO_CHAN}"),
+        format!("WHO {bn} %tcuihsnfdlaor,8"),
+    ] {
+        s.same_who(&q, H, &[G]).await;
+    }
+
+    // The output cap: 407 field letters leave a budget of 2048 / 411 = 4, so five replies, then `416` before `315`.
+    let cap = format!("WHO * %t{},5", "n".repeat(406));
+    let want = s.who_cap_view(F, &cap).await;
+    let fl = s.c[F].label();
+    for v in [A, D, E] {
+        let got = s.who_cap_view(v, &cap).await;
+        let on = s.c[v].label();
+        s.r.check(
+            "WHO: output cap (416)",
+            &format!("view of {fl}"),
+            &on,
+            &want.join(" ; "),
+            &got.join(" ; "),
+            got == want,
+        );
+    }
+    let ok = want.first().map(String::as_str) == Some("5 replies")
+        && want.iter().any(|l| l.starts_with("416 "))
+        && want.last().is_some_and(|l| l.starts_with("315 "));
+    s.r.check(
+        "WHO: output cap (416) on ircu2",
+        &fl,
+        &fl,
+        "5 replies ; 416 ; 315",
+        &want.join(" ; "),
+        ok,
+    );
+
+    s.c[B].clear();
+    s.c[B].send("AWAY");
+    s.c[B].wait(&|l| l.command == "305", SEE).await;
+    for m in [A, B, D, F, C] {
+        s.part(m, WHO_CHAN, "WHO done").await;
+    }
 }
 
 /// After `victim` left `chan`, ircu2's clients see it neither in NAMES nor in WHO nor in its WHOIS channels.
