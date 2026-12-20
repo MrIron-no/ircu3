@@ -3602,6 +3602,7 @@ fn stats_l_lists_the_p10_link() {
     assert!(words[0] > 0 && words[2] > 0, "lines both ways: {line}");
 }
 
+mod p10_checks;
 mod sasl;
 mod sline;
 mod xquery;

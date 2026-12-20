@@ -27,6 +27,8 @@
 //!
 //! The tokens are in the handover blob ([`XqRelay`] is a field of the server), so replies keep reaching their askers
 //! across a hot reload.
+//!
+//! The other direction, a P10 server's `XQ` with `iauth:` routing for a service member, is `border/p10_checks.rs`.
 
 use std::collections::BTreeMap;
 
@@ -102,6 +104,10 @@ pub(crate) struct XqToken {
 pub(crate) struct XqRelay {
     pub(super) next_token: u64,
     pub(crate) tokens: BTreeMap<u64, XqToken>,
+    /// The registration checks P10 servers asked service members, by the gateway's check key
+    /// (`border/p10_checks.rs`).
+    #[serde(default)]
+    pub(crate) inbound: BTreeMap<u64, super::p10_checks::P10Check>,
 }
 
 impl Server {

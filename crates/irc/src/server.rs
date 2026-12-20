@@ -656,6 +656,11 @@ enum Pending {
     XQueryAck {
         key: u64,
     },
+    /// Registration check `key` a P10 server asked, sent to the service member named (`RemoteRequest::Iauth`,
+    /// `server/border/p10_checks.rs`): anything but `Sent`, a refusal or a timeout answers the P10 server `402`.
+    P10CheckAck {
+        key: u64,
+    },
     /// Account lookup `key` of this service member sent to a member that may have a policy backend
     /// (`RemoteRequest::AccountLookup`, `server/account_lookup.rs`): its answer, or the next member.
     AccountLookup {

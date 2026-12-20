@@ -415,9 +415,11 @@ impl Server {
             }
             RemoteRequest::IauthReply { key, text } => {
                 // Only the P10 border relays replies, and a service member with `query.answer` gives its own
-                // (`check_reply` also checks it is the member asked).
-                if self.node.p10_gateway() == Some(from.server)
-                    || self.service_may(from.server, ircu3_core::service::Scope::QueryAnswer)
+                // (`check_reply` also checks it is the member asked), to a check of this server's client or, on the
+                // P10 border, to one a P10 server asked (`border/p10_checks.rs`).
+                if (self.node.p10_gateway() == Some(from.server)
+                    || self.service_may(from.server, ircu3_core::service::Scope::QueryAnswer))
+                    && !self.p10_check_reply(from, *key, text)
                 {
                     self.check_reply(from, *key, text);
                 }

@@ -289,6 +289,13 @@ server's `node.toml` has `[sasl] backend = "service"` naming you; a directed mes
 `name@<your server name>`. All are directed mesh queries: only your answer counts, and for checks and SASL only while
 your grant holds `query.answer` / `sasl.answer`.
 
+Checks also come from ircu2 servers behind the P10 gateway whose iauthd is configured to ask your server: the
+gateway passes iauthd's line on unchanged (`from` is the gateway member) and your `reply_check` answers go back to
+iauthd as `XR`. Answer them like any check; the query is iauthd-c's (`CHECK <nick> <user> <ip> <host> <account|*>
+:<realname>`, `VERIFY …`, or what that iauthd is configured to send). `CheckDone` follows when the client left
+(`disconnect`, iauthd's `DISCONNECT`), registered on the ircu2 server, or its server left, or after 10 minutes
+without a reply; a check you answered `OK` or `NO` gets none.
+
 ## XQUERY and account lookups
 
 ```rust

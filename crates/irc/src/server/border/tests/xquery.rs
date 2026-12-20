@@ -7,7 +7,7 @@ use ircu3_node::frame::{FrameDecoder, QueryFrame};
 use super::*;
 use crate::remote::{IauthAck, RemoteReply, RemoteRequest};
 
-fn check(name: &str, server: &str, kind: CheckKind) -> RegCheck {
+pub(super) fn check(name: &str, server: &str, kind: CheckKind) -> RegCheck {
     RegCheck {
         name: name.into(),
         server: server.into(),
@@ -21,7 +21,7 @@ fn check(name: &str, server: &str, kind: CheckKind) -> RegCheck {
 }
 
 /// The signed config again, as `version`, with `checks`.
-fn set_checks(b: &mut B, version: u64, checks: Vec<RegCheck>) {
+pub(super) fn set_checks(b: &mut B, version: u64, checks: Vec<RegCheck>) {
     let mut config = b.server.state().network.clone().expect("config");
     config.version = version;
     config.registration_checks = checks;
@@ -614,7 +614,7 @@ fn a_forced_nick_taken_before_registration() {
 }
 
 /// The border linked to GNUWorld with leaf1 a service member holding `scopes`.
-fn service_leaf(leaf: &mut Leaf, scopes: &[ircu3_core::service::Scope]) -> B {
+pub(super) fn service_leaf(leaf: &mut Leaf, scopes: &[ircu3_core::service::Scope]) -> B {
     let mut b = B::with_leaf(leaf);
     b.gnuworld_links();
     b.gnuworld_bursts();
@@ -652,7 +652,7 @@ fn service_leaf(leaf: &mut Leaf, scopes: &[ircu3_core::service::Scope]) -> B {
     b
 }
 
-fn ask_frame(id: u64, request: RemoteRequest) -> Frame {
+pub(super) fn ask_frame(id: u64, request: RemoteRequest) -> Frame {
     Frame::Query(QueryFrame {
         origin: Leaf::ORIGIN,
         id: RequestId(id),

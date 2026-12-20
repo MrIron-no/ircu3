@@ -423,6 +423,10 @@ impl Server {
                 self.xquery_ack(key, Some(payload));
                 return true;
             }
+            Some(Pending::P10CheckAck { key }) => {
+                self.p10_check_ack(key, Some(payload));
+                return true;
+            }
             Some(Pending::AccountLookup { key }) => {
                 self.account_lookup_reply(key, Some(payload));
                 return true;
@@ -509,6 +513,7 @@ impl Server {
                 self.stealth_reply(conn, &name, kind, None)
             }
             Some(Pending::XQueryAck { key }) => self.xquery_ack(key, None),
+            Some(Pending::P10CheckAck { key }) => self.p10_check_ack(key, None),
             Some(Pending::AccountLookup { key }) => self.account_lookup_reply(key, None),
             _ => {}
         }

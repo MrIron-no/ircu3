@@ -628,6 +628,20 @@ server on the P10 side, e.g. mod.cservice's `ISUSER`: the gateway sends `XQ <ser
 that member's P10 server and relays every `XR` back to it. GNUWorld answers to the server the `XQ` came from, which
 it knows from the burst; nothing needs configuring.
 
+**Registration checks from ircu2 servers to service members (the iauth relay).** An ircu2 server's iauthd can send
+its registration checks to a mesh service member, e.g. a dronescan service: configure iauthd-c's `iauth_xquery` with
+the member's client-visible server name (as shown on the P10 side, e.g. `dronescan.example.net`). ircu2 sends
+`XQ <member> iauth:<routing> :<query>` to the gateway, which passes the line unchanged to the member as a
+registration check and sends each answer (`OK`, `NO`, `MORE`, `AGAIN`) back as `XR <server> iauth:<routing>
+:<answer>` from the member's P10 server, which ircu2 hands to iauthd. `OK` and `NO` end the check. Only a service
+member whose grant holds `query.answer` and that a `[[registration.check]]` of the signed config names answers;
+any other target, and a member that cannot be reached, gets ircu2's `402 * :Server has disconnected` at once (ircu2
+does not pass a numeric to iauthd, so iauthd still ends that check at its own timeout, as for a lost query). The
+member is told when the check is over: when iauthd sends `DISCONNECT` (the client left), when the client registers
+(the ircu2 server introduces a user with the check's IP and nick), when the ircu2 server leaves the P10 side, or
+after 10 minutes without an answer. See operating.md
+"[Registration checks](operating.md#registration-checks)".
+
 For an **ircu2 server**, the same `[p10]` table (the ircu2 hub in `uplinks`) and an entry with `address` (dialled) or
 `accept_from`; on the ircu2
 side a `Connect` block for `<p10.name>` with the same password (and `hub = "*"`), and `UWorld { name = "<p10.name>"; }`

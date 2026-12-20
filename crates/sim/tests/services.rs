@@ -2288,6 +2288,176 @@ fn a_service_xquery_of_a_p10_server_through_the_border() {
     }
 }
 
+/// h2 made the P10 border (signed config 2, mesh numeric 9: x's P10 server is `AS`, y's `AT`, h2's `AJ`) and
+/// linked to a scripted ircu2 hub, `hub.p10.test` (`AB`).
+fn p10_border(w: &mut World, seed: u64) {
+    use ircu3_core::p10::P10Config;
+    use ircu3_sim::p10peer::SimP10Peer;
+    let mut c = w
+        .node("h1")
+        .expect("alive")
+        .state()
+        .network
+        .clone()
+        .expect("config");
+    c.version = 2;
+    for m in &mut c.members {
+        if m.name == "h2" {
+            m.role = netconfig::NetRole::Gateway;
+            m.votes = 0;
+            m.address = None;
+        }
+    }
+    c.p10 = Some(Box::new(P10Config {
+        name: "mesh.p10.test".into(),
+        numeric: ircu3_core::p10::ServerNumeric(9),
+        description: "the mesh".into(),
+        gateway: "h2".into(),
+        oper_class: "oper".into(),
+        uworld: Vec::new(),
+        servers: Vec::new(),
+        uplinks: vec!["hub.p10.test".into()],
+        network_features: false,
+        network_time: false,
+    }));
+    assert_eq!(c.check(), Ok(()));
+    let request = RequestId(1 << 40 | 2);
+    w.input(
+        "h1",
+        Input::ProposeNetworkConfig {
+            request,
+            signature: c.sign(&SECRET),
+            config: c,
+            expect_head: None,
+        },
+    )
+    .expect("known node");
+    w.run_for_ms(3_000);
+    w.attach_p10_peer(SimP10Peer::new(
+        "hub.p10.test",
+        1,
+        "mesh.p10.test",
+        9,
+        "linkpass",
+    ));
+    let mut linked = false;
+    for _ in 0..120 {
+        w.run_for_ms(500);
+        if w.p10_peer().is_some_and(|p| {
+            p.registered() && p.got_eob && p.mirror.ours.values().any(|s| s.name == "x.simnet")
+        }) {
+            linked = true;
+            break;
+        }
+    }
+    assert!(linked, "seed {seed}: the border linked and shows x");
+}
+
+/// The lines the P10 hub received since `mark` that contain `needle`.
+fn p10_received(w: &World, mark: usize, needle: &str) -> Vec<String> {
+    w.p10_peer().expect("peer").received[mark..]
+        .iter()
+        .filter(|l| l.contains(needle))
+        .cloned()
+        .collect()
+}
+
+/// The check events of service member `name`'s server: each `Check`'s query, and each `CheckDone` as `None` with its
+/// `disconnect`.
+fn check_events(w: &World, name: &str) -> Vec<(Option<String>, bool)> {
+    w.service_events(name)
+        .iter()
+        .filter_map(|e| match e {
+            ServiceEvent::Check { query, .. } => Some((Some(query.clone()), false)),
+            ServiceEvent::CheckDone { disconnect, .. } => Some((None, *disconnect)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An ircu2 server's iauthd asks the service member x its registration checks (iauthd-c's `iauth_xquery` configured
+/// with x's server name): the hub sends `AB XQ AS iauth:<routing> :CHECK …` (ircu2's `iauth_cmd_xquery`), x gets it
+/// as a check with the line unchanged, and its answer comes back as `AS XR AB iauth:<routing> :<reply>`, which
+/// ircu2's `ms_xreply` hands to iauthd. An unanswered check ends when its client registers (the hub's `N` with the
+/// check's IP and nick) or when iauthd sends `DISCONNECT`, and x hears it (`CheckDone`). y has no `query.answer`: a
+/// check for it is answered `402` at once and never reaches it.
+#[test]
+fn an_ircu2_servers_iauthd_asks_a_service_member() {
+    use ircu3_sim::p10peer::NewUser;
+    use std::net::{IpAddr, Ipv4Addr};
+    for seed in seed_range_capped(3) {
+        let mut w = world(seed, WorldOptions::default(), vec![limits_check()]);
+        w.attach_fake_service(
+            "x",
+            FakeService {
+                check_reply: Some("OK".into()),
+                ..FakeService::default()
+            },
+        );
+        p10_border(&mut w, seed);
+        let drone = "CHECK drone ~drone 10.1.2.3 drone.example * :Drone";
+        let mark = w.p10_peer().expect("peer").received.len();
+        w.with_p10_peer(|p, _| p.send_raw(&format!("AB XQ AS iauth:5/10.1.2.3/6667 :{drone}")));
+        w.run_for_ms(1_000);
+        assert_eq!(
+            check_events(&w, "x"),
+            [(Some(drone.to_string()), false)],
+            "seed {seed}"
+        );
+        assert_eq!(
+            p10_received(&w, mark, " XR "),
+            ["AS XR AB iauth:5/10.1.2.3/6667 :OK"],
+            "seed {seed}"
+        );
+
+        // Unanswered: the client registers.
+        w.fake_service_mut("x").expect("x").check_reply = None;
+        let human = "CHECK human ~human 10.1.2.4 human.example * :Human";
+        w.with_p10_peer(|p, _| p.send_raw(&format!("AB XQ AS iauth:6/10.1.2.4/6667 :{human}")));
+        w.run_for_ms(1_000);
+        w.with_p10_peer(|p, now| {
+            p.add_user(
+                None,
+                &NewUser {
+                    ip: IpAddr::V4(Ipv4Addr::new(10, 1, 2, 4)),
+                    ..NewUser::plain("human")
+                },
+                now,
+            );
+        });
+        w.run_for_ms(1_000);
+        // Unanswered: the client leaves before registering.
+        let gone = "CHECK gone ~gone 10.1.2.5 gone.example * :Gone";
+        w.with_p10_peer(|p, _| p.send_raw(&format!("AB XQ AS iauth:7/10.1.2.5/6667 :{gone}")));
+        w.run_for_ms(1_000);
+        w.with_p10_peer(|p, _| p.send_raw("AB XQ AS iauth:7/10.1.2.5/6667 :DISCONNECT"));
+        w.run_for_ms(1_000);
+        assert_eq!(
+            check_events(&w, "x")[1..],
+            [
+                (Some(human.to_string()), false),
+                (None, false),
+                (Some(gone.to_string()), false),
+                (None, true),
+            ],
+            "seed {seed}"
+        );
+
+        // y may not answer checks: ircu2's `402` at once, and y hears nothing.
+        let mark = w.p10_peer().expect("peer").received.len();
+        w.with_p10_peer(|p, _| {
+            p.send_raw("AB XQ AT iauth:8/10.1.2.6/6667 :CHECK y y 10.1.2.6 y * :y");
+        });
+        w.run_for_ms(1_000);
+        assert_eq!(
+            p10_received(&w, mark, " 402 "),
+            ["AJ 402 AB * :Server has disconnected"],
+            "seed {seed}"
+        );
+        assert!(check_events(&w, "y").is_empty(), "seed {seed}");
+    }
+}
+
 /// The account lookups x's server answered: `(request, name, result)`.
 fn account_lookups(
     w: &World,

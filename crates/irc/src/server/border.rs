@@ -121,6 +121,7 @@ use super::delivery::{Step, is_net_change, split_steps, step_count};
 use super::remote::Asker;
 use super::{ConnId, LocalUser, MAX_HINT_EVENTS, MS, Pending, Server, ServerOutput};
 
+mod p10_checks;
 mod sasl;
 mod steps;
 mod xquery;
@@ -1060,6 +1061,7 @@ impl Server {
         }
         for op in inbound.ops {
             self.p10_hack4(&op);
+            self.p10_checks_on_op(&op);
             self.p10_push_op(link, op);
         }
         if !inbound.messages.is_empty() {
@@ -1491,8 +1493,9 @@ impl Server {
 
     /// A routed command without a typed form: `WHOIS <us> :<nicks>` (ircu2 `ms_whois`) and the other remote queries
     /// aimed at us ([`Server::p10_server_query`]), are answered as the mesh server (§4.5); a P10 server's `XR` with
-    /// `iauth:` routing answers a registration check (`border/xquery.rs`); a server's `RPING` of us is answered
-    /// `RPONG`; everything else (other `XR`s, `XQ`, `ASLL`, `OPER`, …) is ignored (p10-border.md).
+    /// `iauth:` routing answers a registration check (`border/xquery.rs`); its `XQ` with `iauth:` routing asks a
+    /// service member one (`border/p10_checks.rs`); a server's `RPING` of us is answered `RPONG`; everything else
+    /// (other `XR`s and `XQ`s, `ASLL`, `OPER`, …) is ignored (p10-border.md).
     fn p10_routed(&mut self, link: P10LinkId, from: P10Source, m: &Message) {
         let Body::Other { command, params } = &m.body else {
             return;
@@ -1500,6 +1503,12 @@ impl Server {
         if *command == Command::Xreply {
             if let P10Source::Server(n) = from {
                 self.xq_reply(n, params);
+            }
+            return;
+        }
+        if *command == Command::Xquery {
+            if let P10Source::Server(n) = from {
+                self.p10_xquery(link, n, params);
             }
             return;
         }
@@ -2964,6 +2973,7 @@ impl Server {
         self.p10_expire_queries();
         self.sasl_border_sweep();
         self.xq_expire();
+        self.p10_checks_expire();
         let now = self.now.mono_ns;
         // A link still in its handshake past the deadline (ircu2 `check_pings`: "Registration Timeout").
         let stale: Vec<P10LinkId> = self

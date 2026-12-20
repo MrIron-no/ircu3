@@ -1040,6 +1040,15 @@ query = "FOO {nick} {user} {ip} {host} {account|*} :{realname}"
   service that cannot be reached (the other side of a split): the check is unreachable, and `on_unreachable` decides
   (ircu2's unlinked dronecheck accepts). S-line verdicts take the same route to the spam filter. Pending checks
   survive a hot reload.
+- **Service members answering P10 servers' checks.** A service member that a check names (holding `query.answer`)
+  also answers the checks of ircu2 servers behind the P10 gateway whose iauthd sends them to it (iauthd-c's
+  `iauth_xquery` configured with the member's server name): the gateway relays ircu2's `XQ <member> iauth:<routing>
+  :<query>` to it as an ordinary check, the line unchanged, and its replies back as `XR`, so the service answers both
+  with the same code. The service hears that such a check is over (`CheckDone`) when iauthd sends `DISCONNECT`
+  (`disconnect` set: the client left before registering), when the client registers on the ircu2 server (matched by
+  the IP and nick of a `CHECK`/`VERIFY` line), when that server leaves the P10 side, or after 10 minutes without a
+  reply. A target that may not answer (no service member, no `query.answer`, named by no check) or cannot be
+  reached gets ircu2's `402 * :Server has disconnected` at once ([gateway.md](gateway.md)).
 - **A node may switch a check off** for its own clients, never add or change one, in its `node.toml` (reloaded by
   `REHASH`):
 

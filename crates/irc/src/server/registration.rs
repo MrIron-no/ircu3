@@ -280,6 +280,7 @@ impl Server {
             Pending::SaslRelayStatus => self.sasl_relay_status_reply(None),
             Pending::Stealth { conn, name, kind } => self.stealth_reply(conn, &name, kind, None),
             Pending::XQueryAck { key } => self.xquery_ack(key, None),
+            Pending::P10CheckAck { key } => self.p10_check_ack(key, None),
             Pending::AccountLookup { key } => self.account_lookup_reply(key, None),
             hydra => self.hydra_refused(request, hydra, reason),
         }

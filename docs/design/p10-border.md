@@ -430,6 +430,18 @@ service members' `XQUERY`s under `service:` (see "Service members' XQUERY").
   another server ignored, the relay for another member, `DISCONNECT`, a handover), `crates/sim/tests/p10.rs`
   (`p10_checks_refuse_and_accept`, `p10_checks_peer_gone`, with `SimP10Peer`'s ccontrol-like `CheckService`), and the
   opt-in `crates/scenarios/tests/ccontrol.rs` against real GNUWorld `mod.ccontrol`.
+- **From a P10 server to a service member** (`crates/irc/src/server/border/p10_checks.rs`). An ircu2 server whose
+  iauthd asks a mesh service member sends `<asker> XQ <member YY> iauth:<routing> :<query>` (`iauth_cmd_xquery`,
+  `s_auth.c` 2475-2476). The border sends it to the member as `RemoteRequest::Iauth { key, server, query }` with a
+  key of its own and the line unchanged, and each `RemoteRequest::IauthReply` of that member back as `<member YY> XR
+  <asker> iauth:<routing> :<reply>` (`ms_xreply` hands it to iauthd as `X <member's name> …`, `m_xreply.c` 129-130);
+  `OK`/`NO` end the check. Only a service member with `query.answer` that a check of the signed config names may be
+  asked; any other target, a refused or unacknowledged query, gets `ms_xquery`'s `402 * :Server has disconnected`
+  (`m_xquery.c` 135-137) at once. `IauthDone` tells the member the check is over: with `disconnect` on iauthd-c's
+  `DISCONNECT`; without it when the asker introduces a user with the check line's IP and nick (or the only one of
+  that IP), when the asker leaves the P10 side, or after 10 idle minutes. Existing query frames and payloads only; the
+  open checks are a `serde(default)` field of `XqRelay`. Tests `crates/irc/src/server/border/tests/p10_checks.rs`,
+  `crates/sim/tests/services.rs` (`an_ircu2_servers_iauthd_asks_a_service_member`).
 
 ## Service members' XQUERY: the `service:` relay
 
