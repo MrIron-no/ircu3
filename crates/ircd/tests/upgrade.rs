@@ -517,7 +517,10 @@ impl Client {
         };
         c.expect(" 001 ").await;
         c.send("JOIN #x").await;
-        c.expect(&format!(":{nick}!")).await;
+        // Wait for the end of the NAMES reply, which only follows the join. A line with the client's own prefix is
+        // no sign of it: a TLS client's registration burst already has one (`MODE <nick> :+z`), and the first
+        // message to `#x` could then be handled before the JOIN and never reach this client.
+        c.expect(&format!(" 366 {nick} #x ")).await;
         c
     }
 
