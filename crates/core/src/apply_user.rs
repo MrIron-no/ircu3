@@ -25,6 +25,11 @@ use crate::state::{AccountMeta, State, User, UserModes};
 /// The shown `+o` (`UserModes::pseudo_oper`) is kept only from a service member (a pseudo-user).
 /// A user an active G-line matches at the event's stamp is not introduced (ircu2 refuses it at connect and kills it
 /// at a burst).
+///
+/// The account (here, in `HydraIntroduce` and in `UserRegister`) is stored as given, unlike `UserAccount` and the P10 border, which take only a name that passes
+/// [`rules::valid_account`]. Applying that check here changes replicated behaviour and belongs to the next rules
+/// version; until then the node that creates an introduction checks it (`introduction_account` and the service
+/// members' refusal in `ircu3-node`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn introduce(
     state: &mut State,

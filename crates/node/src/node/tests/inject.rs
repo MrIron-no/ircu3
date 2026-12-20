@@ -40,6 +40,39 @@ fn connect_inject_creates_user() {
     assert_eq!(n.audit(0).events, vec![ev]);
 }
 
+/// `UserRegister` carries only an account `UserAccount` would take (`rules::valid_account`); the node drops any
+/// other and registers the user without an account.
+#[test]
+fn register_inject_drops_an_invalid_account() {
+    let mut n = node(1, 3);
+    for (s, account, kept) in [
+        (1, "abcdefghijklm", None),
+        (2, "a b", None),
+        (3, "abcdefghijkl", Some("abcdefghijkl")),
+    ] {
+        let ev = created_event(&inject(
+            &mut n,
+            u64::from(s),
+            InjectOp::Register {
+                session: sid(s),
+                nick: format!("user{s}"),
+                ident: "a".into(),
+                host: "h".into(),
+                realname: "r".into(),
+                account: Some(account.into()),
+                invisible: false,
+            },
+        ));
+        match ev.payload {
+            Payload::UserRegister { account, .. } => {
+                assert_eq!(account.as_deref(), kept, "{account:?}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(n.snapshot().state.users[&sid(s)].account.as_deref(), kept);
+    }
+}
+
 #[test]
 fn nick_change_inject_renames_user() {
     let mut n = node(1, 3);

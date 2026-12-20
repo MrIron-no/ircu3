@@ -59,6 +59,25 @@ pub enum ParityRefusal {
     InvalidAddress,
 }
 
+/// The account a user of this server is introduced with (`UserIntroduce`, `HydraIntroduce`, `UserRegister`), with
+/// its id and flags: only a name `UserAccount` would take ([`rules::valid_account`]: at most ACCOUNTLEN, ircu2
+/// `m_account.c` 164-169), as the P10 border keeps an `N`'s account. Any other name is dropped with its id and flags,
+/// and the user is introduced without an account, as `UserAccount` ignores such a login.
+///
+/// Apply still stores an introduction's account as given; checking it there changes replicated behaviour and is
+/// left to the next rules version. Until then every node checks at creation: here for its own users, in
+/// `service_inject` for a service member.
+pub(super) fn introduction_account(
+    account: Option<String>,
+    id: u64,
+    flags: u64,
+) -> (Option<String>, u64, u64) {
+    match account {
+        Some(name) if rules::valid_account(&name) => (Some(name), id, flags),
+        _ => (None, 0, 0),
+    }
+}
+
 /// The parity inject ops of a session.
 pub(super) fn is_parity_op(op: &InjectOp) -> bool {
     matches!(
@@ -197,6 +216,8 @@ impl Node {
                 if state.users.contains_key(&session) {
                     return Err(ParityRefusal::SessionExists);
                 }
+                let (account, account_id, account_flags) =
+                    introduction_account(account, account_id, account_flags);
                 // What `gline_matches` reads: nick, ident, host, IP, realname, account.
                 let candidate = User {
                     nick: nick.clone(),

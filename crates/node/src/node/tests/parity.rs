@@ -406,6 +406,59 @@ fn an_account_is_set_once_and_only_its_flags_change() {
     }
 }
 
+/// An introduction carries only an account `UserAccount` would take ([`rules::valid_account`]: 1 to ACCOUNTLEN of
+/// IRCu's account characters, ircu2 `m_account.c` 164-169): the node drops any other, with its id and flags, and
+/// introduces the user without an account, as the P10 border does with an `N`'s account.
+#[test]
+fn an_introduction_drops_an_invalid_account() {
+    let with_account = |s: u8, name: &str| {
+        let mut op = introduce(s, &format!("user{s}"));
+        if let InjectOp::Introduce {
+            account,
+            account_id,
+            account_flags,
+            ..
+        } = &mut op
+        {
+            *account = Some(name.into());
+            *account_id = 5;
+            *account_flags = 2;
+        }
+        op
+    };
+    let mut m = parity_mesh();
+    for (s, name) in [(1, "abcdefghijklm"), (2, "a b"), (3, ""), (4, "acct\u{e9}")] {
+        let out = hinject(&mut m, 0, 100 + u64::from(s), with_account(s, name));
+        assert_eq!(refused(&out), None, "{name:?}");
+        match created_event(&out).payload {
+            Payload::UserIntroduce {
+                account,
+                account_id,
+                account_flags,
+                ..
+            } => assert_eq!(
+                (account, account_id, account_flags),
+                (None, 0, 0),
+                "{name:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        for n in &m.nodes {
+            let u = &n.state().users[&sid(s)];
+            assert_eq!(u.account, None, "{name:?}");
+            assert_eq!(u.account_meta, Default::default(), "{name:?}");
+        }
+    }
+    // ACCOUNTLEN itself is fine and keeps its id and flags.
+    let out = hinject(&mut m, 0, 109, with_account(9, "abcdefghijkl"));
+    assert_eq!(refused(&out), None);
+    for n in &m.nodes {
+        let u = &n.state().users[&sid(9)];
+        assert_eq!(u.account.as_deref(), Some("abcdefghijkl"));
+        assert_eq!((u.account_meta.id, u.account_meta.flags), (5, 2));
+    }
+}
+
 #[test]
 fn a_hydra_session_keeps_its_account() {
     let mut m = parity_mesh();

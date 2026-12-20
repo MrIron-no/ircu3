@@ -774,6 +774,9 @@ impl ServiceCore {
 
     /// Sets the account of any user (`account.set`; ircu2's `AC`: set once, never renamed; the same name brings a
     /// first non-zero `id`, and `flags` replace the old ones unless `None`). A server act: no pseudo-user needed.
+    /// An account name longer than ACCOUNTLEN or outside IRCu's account characters
+    /// ([`ircu3_core::rules::valid_account`]) is refused at once (`SubmitError::Refused` with
+    /// [`ircu3_node::node::INVALID_ACCOUNT_REFUSED`]), as is an `InjectOp::Introduce` carrying one.
     pub fn set_account(
         &mut self,
         now: Time,

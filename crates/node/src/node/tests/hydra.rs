@@ -1030,6 +1030,53 @@ fn introduce_with_a_token_hash_starts_a_hydra_session() {
     }
 }
 
+/// A Hydra session's introduction drops an account `UserAccount` would not take, as a plain introduction does. A
+/// session needs an account, so apply introduces the user without one and without the session.
+#[test]
+fn introduce_with_a_token_hash_drops_an_invalid_account() {
+    let mut m = configured_mesh();
+    let out = hinject(
+        &mut m,
+        1,
+        10,
+        InjectOp::Introduce {
+            account_id: 5,
+            account_flags: 2,
+            session: sid(1),
+            nick: "alice".into(),
+            ident: "i".into(),
+            host: "h".into(),
+            ip: IP.into(),
+            realname: "r".into(),
+            account: Some("abcdefghijklm".into()),
+            umodes: Default::default(),
+            tls: true,
+            invisible: false,
+            hydra: Some(TOKEN),
+        },
+    );
+    assert_eq!(refused(&out), None);
+    match created_event(&out).payload {
+        Payload::HydraIntroduce {
+            account,
+            account_id,
+            account_flags,
+            token_hash,
+            ..
+        } => assert_eq!(
+            (account, account_id, account_flags, token_hash),
+            (None, 0, 0, TOKEN)
+        ),
+        other => panic!("{other:?}"),
+    }
+    for n in &m.nodes {
+        let u = &n.state().users[&sid(1)];
+        assert!(u.hydra.is_none());
+        assert_eq!(u.account, None);
+        assert_eq!(u.account_meta, Default::default());
+    }
+}
+
 /// `HYDRA ENABLE` on a server that declares no uplink is refused: the domain would be empty.
 #[test]
 fn enable_is_refused_without_an_uplink() {

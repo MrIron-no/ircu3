@@ -277,29 +277,30 @@ fn short_partitions_cutting_off_a_service_member_hold_no_link_down() {
 }
 
 fn introduce_x(w: &mut World) -> RequestId {
-    w.inject(
-        "x",
-        InjectOp::Introduce {
-            account_id: 0,
-            account_flags: 0,
-            session: X,
-            nick: "X".into(),
-            ident: "cservice".into(),
-            host: "undernet.org".into(),
-            ip: "127.0.0.1".into(),
-            realname: "For help type: /msg X help".into(),
-            account: None,
-            umodes: UserModes {
-                chserv: true,
-                ..UserModes::default()
-            },
-            // `+z`, as `ServiceCore` introduces a pseudo-user by default.
-            tls: true,
-            invisible: false,
-            hydra: None,
+    w.inject("x", introduce_op()).expect("x")
+}
+
+/// The introduction of X.
+fn introduce_op() -> InjectOp {
+    InjectOp::Introduce {
+        account_id: 0,
+        account_flags: 0,
+        session: X,
+        nick: "X".into(),
+        ident: "cservice".into(),
+        host: "undernet.org".into(),
+        ip: "127.0.0.1".into(),
+        realname: "For help type: /msg X help".into(),
+        account: None,
+        umodes: UserModes {
+            chserv: true,
+            ..UserModes::default()
         },
-    )
-    .expect("x")
+        // `+z`, as `ServiceCore` introduces a pseudo-user by default.
+        tls: true,
+        invisible: false,
+        hydra: None,
+    }
 }
 
 fn confirmed(w: &World, r: RequestId) -> bool {
@@ -405,6 +406,45 @@ fn a_service_member_acts_within_its_grant_through_splits_and_restarts() {
             )),
             "seed {seed}"
         );
+
+        // An account name `UserAccount` would not take (longer than ACCOUNTLEN, or outside IRCu's account
+        // characters) is refused at once, in a login and in an introduction.
+        let long = w
+            .inject(
+                "x",
+                InjectOp::Account {
+                    session: alice,
+                    account: "abcdefghijklm".into(),
+                    id: 7,
+                    flags: None,
+                },
+            )
+            .expect("x");
+        let mut pseudo = introduce_op();
+        if let InjectOp::Introduce {
+            session, account, ..
+        } = &mut pseudo
+        {
+            *session = SessionId(0x5e7);
+            *account = Some("bad name".into());
+        }
+        let spaced = w.inject("x", pseudo).expect("x");
+        w.run_for_ms(200);
+        for r in [long, spaced] {
+            assert_eq!(
+                refused(&w, r).as_deref(),
+                Some(ircu3_node::node::INVALID_ACCOUNT_REFUSED),
+                "seed {seed}"
+            );
+        }
+        for n in HUBS {
+            let state = w.server(n).expect("alive").state();
+            assert_eq!(state.users[&alice].account, None, "seed {seed}: {n}");
+            assert!(
+                !state.users.contains_key(&SessionId(0x5e7)),
+                "seed {seed}: {n}"
+            );
+        }
 
         // account.set: alice (a user of h2) gets her account from the service.
         let r = w

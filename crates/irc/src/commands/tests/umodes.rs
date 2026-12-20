@@ -466,6 +466,22 @@ fn a_login_racing_an_account_is_907_and_renames_nothing() {
     assert_eq!(h.server.state().users[&sb].account.as_deref(), Some("Svc"));
 }
 
+/// A login before registration whose account is longer than ACCOUNTLEN fails (`904`), and the user is introduced
+/// without an account: the introduction never carries a name `UserAccount` would refuse.
+#[test]
+fn an_account_longer_than_12_before_registration_introduces_no_account() {
+    let mut h = H::ready();
+    let (a, lines) = open(&mut h, 1, "alice", false, "0", Some("abcdefghijklm"));
+    assert!(
+        has(&lines, &format!(":{S} 904 * :SASL authentication failed")),
+        "{lines:?}"
+    );
+    assert!(!has(&lines, " 900 "), "{lines:?}");
+    let user = &h.server.state().users[&session(&h, a)];
+    assert_eq!(user.account, None);
+    assert_eq!(user.account_meta, Default::default());
+}
+
 /// ACCOUNTLEN is 12 (ircu2 `include/ircd_defs.h:71`): a longer account from the auth backend fails the login after
 /// registration as before it (`904 <nick> :SASL authentication failed`), as ircu2's iauth refuses one (`s_auth.c`
 /// 2363-2366).

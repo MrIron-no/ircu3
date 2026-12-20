@@ -11,7 +11,8 @@
 
 use ircu3_core::event::{Event, Payload, ServiceAct};
 use ircu3_core::ids::SessionId;
-use ircu3_core::service;
+use ircu3_core::state::State;
+use ircu3_core::{rules, service};
 
 use super::{Node, inject, p10, resume};
 use crate::io::{InjectOp, Output, RequestId};
@@ -65,6 +66,9 @@ impl Node {
         ) {
             return refuse(self, SERVER_BURST_JOIN_REFUSED.to_string());
         }
+        if invalid_account(self.log.state(), &op) {
+            return refuse(self, INVALID_ACCOUNT_REFUSED.to_string());
+        }
         let (payload, session) = service_payload(op);
         let session = session.map(|sid| (sid, self.current_generation(sid)));
         let candidate = Event {
@@ -88,6 +92,32 @@ pub const SERVER_INVITE_REFUSED: &str = "service: an invite needs a pseudo-user 
 
 /// The refusal of a service member's own `ServiceAct::BurstJoin` without a pseudo-user (`by: None`).
 pub const SERVER_BURST_JOIN_REFUSED: &str = "service: a burst join needs a pseudo-user (by)";
+
+/// The refusal of a service member's introduction or login (`InjectOp::Introduce`, `InjectOp::Account`) whose
+/// account name `UserAccount` would not take ([`ircu3_core::rules::valid_account`]).
+pub const INVALID_ACCOUNT_REFUSED: &str = "service: invalid account name";
+
+/// `op` names an account `UserAccount` would not take ([`ircu3_core::rules::valid_account`]: at most ACCOUNTLEN,
+/// ircu2 `m_account.c` 164-169): an introduction with one, or a login to one. Apply ignores such a login, but still
+/// stores an introduction's account as given (checking it there comes with the next rules version), so a service
+/// member's is refused here with a clear error. A login naming the user's current account (an id or flags update)
+/// is left to apply.
+fn invalid_account(state: &State, op: &InjectOp) -> bool {
+    match op {
+        InjectOp::Introduce {
+            account: Some(account),
+            ..
+        } => !rules::valid_account(account),
+        InjectOp::Account {
+            session, account, ..
+        } => {
+            !rules::valid_account(account)
+                && state.users.get(session).and_then(|u| u.account.as_deref())
+                    != Some(account.as_str())
+        }
+        _ => false,
+    }
+}
 
 /// The event of a service member's inject op, unchecked (apply decides): the ordinary mapping, and the parity ops'
 /// payloads without the operator and owner checks of `Node::parity_payload`.

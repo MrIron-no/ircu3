@@ -185,7 +185,8 @@ impl Node {
 }
 
 /// The payload of an inject op and the session it acts for (no validation in
-/// the node; `apply` decides). Not for the Hydra ops (`Node::hydra_payload`).
+/// the node, except that a registration's account must be valid; `apply` decides).
+/// Not for the Hydra ops (`Node::hydra_payload`).
 pub(super) fn inject_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
     match op {
         InjectOp::Probe { value } => (Payload::Probe { value }, None),
@@ -224,7 +225,8 @@ pub(super) fn inject_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
                 ident,
                 host,
                 realname,
-                account,
+                // As an introduction's: only a name `UserAccount` would take.
+                account: parity::introduction_account(account, 0, 0).0,
                 invisible,
             },
             Some(session),
