@@ -83,6 +83,10 @@ fn member(name: &str, id: u32, address: &str) -> Member {
 fn start(name: &str, id: u32, net: &NetworkConfig, listener: TcpListener) -> Runtime {
     let mut cfg = NodeConfig::with_defaults(name, ServerId(id), net.clone());
     cfg.admin_key = Some(ircu3_core::netconfig::public_key(&ADMIN_SECRET));
+    // A peer is reachable while its last beacon is at most the timeout old as of the latest tick, and ticks come
+    // once per heartbeat: the timeout must leave room for several heartbeats, or the peer (and with it the
+    // majority) comes and goes with scheduling jitter.
+    cfg.heartbeat_interval_ms = 100;
     cfg.reachability_timeout_ms = 500;
     let transport = Arc::new(Plain {
         me: ServerId(id),
