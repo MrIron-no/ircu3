@@ -767,6 +767,8 @@ scrape `127.0.0.1:9615`. Through the admin API (`on_admin`), use the admin token
 Do not add target labels named `member`, `id`, `role`, `a` or `b`: Prometheus would rename the metrics' own labels
 (`exported_member`, ...).
 
+**Grafana: a ready dashboard.** [`contrib/grafana/ircu3.json`](../contrib/grafana/ircu3.json) imports as-is (*Dashboards → New → Import*, then choose the Prometheus data source; Grafana 10.3 or later). It has the health tiles, the mesh as a Node Graph with a links and a members table, and the time series below, all from the view of the server picked in its `View from` variable. The rest of this section builds the same panels by hand.
+
 **Grafana: the mesh as a Node Graph.** Add a dashboard variable `instance` (query
 `label_values(ircu3_up, instance)`) to choose whose view to draw, and a Node graph panel with two Prometheus queries,
 both with *Format* `Table` and *Type* `Instant`:
