@@ -3,13 +3,17 @@
 //! Three fully linked hubs, each with one leaf, on a network whose signed config enables ban exceptions (`+e`, an
 //! opt-in network feature) so that the scripts exercise them. Every node gets a client at the start; during the run seeded scripts
 //! register, JOIN, PART, PRIVMSG (channels and nicks), NICK, MODE, TOPIC, KICK and QUIT (and reconnect) while the
-//! fault schedule partitions and flaps links. Every client answers `PING`, asks `MODE #c` / `MODE #c b` / `MODE #c e`
-//! after each own `JOIN`, and feeds every line it receives into a `ClientModel`.
+//! fault schedule partitions and flaps links. Now and then a server stalls for a moment and then reads what reached it
+//! meanwhile at once (`World::resume_coalesced`), so its clients see many events and messages in one view flush.
+//! Every client answers `PING`, asks `MODE #c` / `MODE #c b` / `MODE #c e` after each own `JOIN`, and feeds every
+//! line it receives into a `ClientModel`.
 //!
 //! Checked per seed:
 //! - every PRIVMSG a client receives is delivered at most once and in order per sender (each text carries the
 //!   sender's connection and a per-connection sequence number; a sender's messages all leave from its one server, so
 //!   this is FIFO per origin);
+//! - a channel PRIVMSG reaches a client only while its model has it in the channel: never after the `KICK` or `PART`
+//!   that took it out (ircu2 relays a channel line to the members it has when it reads it);
 //! - no tracked line is ignored by a model (it never names an unknown user or channel);
 //! - after the final heal, quiescence and a settle period, each open client's model equals
 //!   `ComparableView::from(project(state, visible, session))` on its server;
@@ -59,6 +63,10 @@ const QUERY_REPLIES: [&str; 6] = ["324", "329", "367", "368", "348", "349"];
 const ADMIN: [u8; 32] = [7; 32];
 /// Lines kept per client for failure reports.
 const RECENT_LINES: usize = 40;
+/// Chance per client poll step that a server stalls (when none is stalled).
+const STALL_CHANCE: f64 = 0.03;
+/// Longest stall: short of what makes the other servers suspect it.
+const STALL_MAX_MS: u64 = 200;
 
 /// One scripted client.
 struct Client {
@@ -87,6 +95,10 @@ struct Stats {
     self_joins: u64,
     messages: u64,
     split_quits: u64,
+    /// Channel messages received (each checked against the receiver's channels).
+    channel_messages: u64,
+    /// Server stalls read back at once.
+    stalls: u64,
     /// Mode query answers about a channel the client had left again.
     stale_replies: u64,
     compared: u64,
@@ -363,6 +375,22 @@ impl Run {
                     if from == conn.0 {
                         let msg = format!("client {} received its own message {text:?}", conn.0);
                         self.fail_for(Some(conn), &msg);
+                    }
+                    if let Some(chan) = line.params.first().filter(|t| t.starts_with('#')) {
+                        self.stats.channel_messages += 1;
+                        if !c
+                            .model
+                            .comparable()
+                            .channels
+                            .contains_key(&casefold_rfc1459(chan))
+                        {
+                            let msg = format!(
+                                "client {} ({}) received {text:?} to {chan}, which it is not in",
+                                conn.0,
+                                c.model.nick()
+                            );
+                            self.fail_for(Some(conn), &msg);
+                        }
                     }
                     let last = c.last_from.insert(from, seq);
                     if last.is_some_and(|l| l >= seq) {
@@ -649,6 +677,10 @@ fn run_clients(seed: u64) -> (Stats, [u8; 32]) {
     let schedule = faults::generate(seed, &names(), &links, DURATION_MS, &fault_config);
     let mut player = FaultPlayer::new(&schedule);
     let mut run = Run::new(seed);
+    let mut stall_rng = ChaCha8Rng::seed_from_u64(seed);
+    stall_rng.set_stream(0x57a1);
+    // The stalled server and the run time it reads again.
+    let mut stalled: Option<(String, u64)> = None;
     let mut tick = 0;
     while tick < DURATION_MS {
         tick += STEP_MS;
@@ -658,10 +690,29 @@ fn run_clients(seed: u64) -> (Stats, [u8; 32]) {
         }
         run.world.run_until(run.at_ns(tick));
         run.poll();
+        match stalled.take() {
+            Some((node, until)) if tick >= until => {
+                run.world.resume_coalesced(&node);
+                run.stats.stalls += 1;
+                run.poll();
+            }
+            Some(s) => stalled = Some(s),
+            None if stall_rng.random_bool(STALL_CHANCE) => {
+                let names = names();
+                let node = names[stall_rng.random_range(0..names.len())].clone();
+                run.world.pause(&node);
+                stalled = Some((node, tick + stall_rng.random_range(STEP_MS..=STALL_MAX_MS)));
+            }
+            None => {}
+        }
         if run.rng.random_bool(OP_CHANCE) {
             run.op();
             run.poll();
         }
+    }
+    if let Some((node, _)) = stalled {
+        run.world.resume_coalesced(&node);
+        run.stats.stalls += 1;
     }
     player.finish(&mut run.world, &configs);
     run.settle_and_check("after the final heal");
@@ -681,6 +732,8 @@ fn client_models_follow_projection_and_messages_stay_ordered() {
         total.self_joins += s.self_joins;
         total.messages += s.messages;
         total.split_quits += s.split_quits;
+        total.channel_messages += s.channel_messages;
+        total.stalls += s.stalls;
         total.stale_replies += s.stale_replies;
         total.compared += s.compared;
         total.expected_split_quits += s.expected_split_quits;
@@ -690,6 +743,8 @@ fn client_models_follow_projection_and_messages_stay_ordered() {
         assert!(
             total.self_joins > 0
                 && total.messages > 0
+                && total.channel_messages > 0
+                && total.stalls > 0
                 && total.compared > 0
                 && total.expected_split_quits > 0,
             "property not exercised: {total:?}"

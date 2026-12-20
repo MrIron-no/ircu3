@@ -120,3 +120,102 @@ fn a_topic_set_twice_in_one_read_shows_both() {
         ]
     );
 }
+
+/// A channel message keeps its place among the events of one read, as ircu2 relays each line in turn: bob reads what
+/// alice said before kicking him, then the `KICK`, and nothing she said after it.
+#[test]
+fn a_message_before_and_after_a_kick_in_one_read_keep_their_place() {
+    let mut m = Mesh::new(2);
+    let (alice, _carol, bob) = channel(&mut m);
+    let lines = in_one_read(
+        &mut m,
+        alice,
+        "PRIVMSG #c :before\r\nKICK #c bob :out\r\nPRIVMSG #c :after\r\n",
+        bob,
+    );
+    assert_eq!(
+        lines,
+        [
+            format!("{ALICE} PRIVMSG #c :before"),
+            format!("{ALICE} KICK #c bob :out"),
+        ]
+    );
+}
+
+/// The kick comes from another user than the messages: carol's line before alice's `KICK` reaches bob before it, and
+/// her line after it does not.
+#[test]
+fn another_users_messages_around_a_kick_in_one_read_keep_their_place() {
+    let mut m = Mesh::new(2);
+    let (alice, carol, bob) = channel(&mut m);
+    m.pause(0, 1);
+    m.send(carol, "PRIVMSG #c :one\r\n");
+    m.run(5);
+    m.send(alice, "KICK #c bob :out\r\n");
+    m.run(5);
+    m.send(carol, "PRIVMSG #c :two\r\n");
+    m.run(5);
+    m.resume_in_one_read(0, 1);
+    assert_eq!(
+        m.take(bob),
+        [
+            format!("{CAROL} PRIVMSG #c :one"),
+            format!("{ALICE} KICK #c bob :out"),
+        ]
+    );
+}
+
+/// Kicked and back in one read: a message sent while bob was out of the channel does not reach him, the ones around
+/// it come in their place.
+#[test]
+fn a_message_while_kicked_and_rejoined_in_one_read_is_not_delivered() {
+    let mut m = Mesh::new(2);
+    let (alice, carol, bob) = channel(&mut m);
+    // bob's own JOIN must reach hub1 after the KICK, so it is sent over the link once hub1 applied the KICK; the
+    // link from hub1 lags meanwhile.
+    m.pause(0, 1);
+    m.send(carol, "PRIVMSG #c :one\r\n");
+    m.run(5);
+    m.send(alice, "KICK #c bob :out\r\n");
+    m.run(5);
+    m.send(carol, "PRIVMSG #c :two\r\n");
+    m.run(5);
+    m.server_mut(1).hold_views(true);
+    m.resume_in_one_read(0, 1);
+    m.send(bob, "JOIN #c\r\n");
+    m.run(5);
+    m.send(carol, "PRIVMSG #c :three\r\n");
+    m.run(100);
+    let out = m.server_mut(1).hold_views(false);
+    m.absorb(1, out);
+    let lines = m.take(bob);
+    let at = |needle: &str| lines.iter().position(|l| l.contains(needle));
+    assert!(at("PRIVMSG #c :two").is_none(), "{lines:?}");
+    let one = at("PRIVMSG #c :one").expect("one");
+    let kick = at("KICK #c bob").expect("kick");
+    let join = at("JOIN").expect("join");
+    let three = at("PRIVMSG #c :three").expect("three");
+    assert!(one < kick && kick < join && join < three, "{lines:?}");
+}
+
+/// A message before a nick change in one read carries the old nick and is shown before the `NICK`; one after it the
+/// new nick.
+#[test]
+fn messages_around_a_nick_change_in_one_read_keep_their_place() {
+    let mut m = Mesh::new(2);
+    let (_alice, carol, bob) = channel(&mut m);
+    let lines = in_one_read(
+        &mut m,
+        carol,
+        "PRIVMSG #c :one\r\nNICK carol2\r\nPRIVMSG #c :two\r\n",
+        bob,
+    );
+    assert_eq!(
+        lines,
+        [
+            format!("{CAROL} PRIVMSG #c :one"),
+            format!("{CAROL} NICK carol2"),
+            ":carol2!carol@198.51.100.3 PRIVMSG #c :two".to_string(),
+        ]
+    );
+}

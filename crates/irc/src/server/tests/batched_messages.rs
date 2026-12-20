@@ -111,7 +111,7 @@ fn a_user_introduced_noticing_and_quitting_in_one_batch_is_delivered() {
 }
 
 #[test]
-fn a_nick_change_after_the_message_renders_the_nick_first() {
+fn a_nick_change_between_messages_keeps_their_place() {
     let mut m = Mesh::new(2);
     let (alice, bob) = alice_and_bob(&mut m);
     m.send(
@@ -120,17 +120,17 @@ fn a_nick_change_after_the_message_renders_the_nick_first() {
     );
     resume_as_one_batch(&mut m, 0, 1);
     let lines = m.take(bob);
-    // The view (the `NICK`) is rendered before the deliveries: both carry the nick the client was shown last.
+    // Each message in its place around the `NICK` (in-order views), with the nick the sender had there.
     let at = |needle: &str| {
         lines
             .iter()
             .position(|l| l.contains(needle))
             .unwrap_or_else(|| panic!("{needle}: {lines:?}"))
     };
+    let one = at(":alice!alice@198.51.100.1 PRIVMSG #c :one");
     let nick = at(":alice!alice@198.51.100.1 NICK alice2");
-    let one = at(":alice2!alice@198.51.100.1 PRIVMSG #c :one");
     let two = at(":alice2!alice@198.51.100.1 PRIVMSG #c :two");
-    assert!(nick < one && one < two, "{lines:?}");
+    assert!(one < nick && nick < two, "{lines:?}");
 }
 
 #[test]
@@ -228,6 +228,9 @@ fn a_kick_of_the_recipient_after_the_message_still_delivers_it() {
     );
     assert!(has(&lines, " KICK #c bob :out"), "{lines:?}");
     assert!(!has(&lines, "PRIVMSG #c :after"), "{lines:?}");
+    let message = lines.iter().position(|l| l.contains("PRIVMSG #c :before"));
+    let kick = lines.iter().position(|l| l.contains(" KICK #c bob :out"));
+    assert!(message < kick, "the message before the KICK: {lines:?}");
 }
 
 /// WALLCHOPS to an operator deopped right behind it: it was an operator at the message's place.

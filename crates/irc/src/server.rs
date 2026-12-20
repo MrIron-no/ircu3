@@ -44,11 +44,15 @@
 //!   dropped (`dropped_hidden`): clients must not see traffic from split-off servers. The node already holds a message
 //!   until its origin's server is visible here (a heal shows it at this server's tick, possibly after the sender's
 //!   server showed the target; a server in a soft split is held until the heal), so this drop is a backstop. Recipients
-//!   are chosen when the queue
-//!   is flushed, from the views as then shown: while a flush is deferred (settling, not Ready) a client that joins the
-//!   channel before the flush receives the message and one that left does not, unless a later event of the node call
-//!   that released the message removed it (a `KICK` right behind the message): it was a member at the message's
-//!   place, and gets it with its status then.
+//!   are chosen when the queue is flushed. A flush that shows its events one by one (in-order views) delivers each
+//!   message at its place among them, as ircu2 relays a channel line to the members it has when it reads it: before
+//!   the steps of the events the node applied after releasing it, to the clients shown the channel then, from the
+//!   state then (the sender as it was, its nick before a later `NICK`). So a client kicked from the channel gets what
+//!   was sent before the `KICK`, ahead of it, and nothing sent after it, also if it rejoined before the flush. A flush
+//!   that shows the net change delivers after the views, from the views as then shown: while such a flush is deferred
+//!   (settling, not Ready) a client that joins the channel before the flush receives the message and one that left
+//!   does not, unless a later event of the node call that released the message removed it (a `KICK` right behind the
+//!   message): it was a member at the message's place, and gets it with its status then.
 //! - **Invites**: a `ChannelInvite`, a service member's `ServiceAct::Invite` or a P10 user's `P10Op::Invite` in
 //!   `StateChanged.inserted` whose target is a local client and that apply let through (the target is in the channel's
 //!   invite list) is rendered `:inviter INVITE <target> :<#chan>` after the deliveries,
@@ -823,6 +827,15 @@ struct Queued {
     /// changed it (`Node::at_release`): a sender it removed, the channel's members of this server as they were.
     #[serde(default)]
     at_release: Option<Box<ircu3_node::io::AtRelease>>,
+    /// The message's place among the events kept for the next flush (`Server::step_events`): it came before the event
+    /// at this index (the length: after all of them). An in-order flush delivers it there, between the views' steps
+    /// (`server/delivery.rs`, "in-order views"). `None` while the next flush shows the net change. Not handed over:
+    /// the first flush after a hot reload shows the net change.
+    #[serde(skip)]
+    step: Option<usize>,
+    /// `prefix` is the sending user's: an in-order flush renders it as the user was at the message's place.
+    #[serde(skip)]
+    user_prefix: bool,
 }
 
 impl Queued {

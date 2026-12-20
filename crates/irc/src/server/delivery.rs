@@ -37,6 +37,8 @@ impl Server {
         // Where this call's events start among the P10 border's steps (`Server::p10_observe`).
         let mut p10_call = None;
         let mut config = super::config_notice::ConfigCall::default();
+        // Where this call's events start among those kept for the next flush (`Output::Deliver::before` counts from it).
+        let call_start = self.step_events.len();
         for o in outputs {
             match o {
                 // Remote operator queries (`server/remote.rs`): handled after the loop; foreign ones go up.
@@ -113,7 +115,7 @@ impl Server {
                     if self.is_service() {
                         self.service_deliver(message);
                     }
-                    delivered.push(message.clone());
+                    delivered.push((message.clone(), before));
                     self.out.push(ServerOutput::Node(o));
                 }
                 o => self.out.push(ServerOutput::Node(o)),
@@ -122,8 +124,15 @@ impl Server {
         self.check_ready();
         self.notice_config(config);
         self.observe_links();
-        for message in delivered {
-            self.queue_delivery(message);
+        for (message, before) in delivered {
+            // Released before an event of this call (`before`), else after all of them.
+            let kept = self.step_events.len();
+            let step = self.views_in_order.then(|| {
+                before
+                    .and_then(|b| usize::try_from(b).ok())
+                    .map_or(kept, |b| call_start.saturating_add(b).min(kept))
+            });
+            self.queue_delivery(message, step);
         }
         for (r, event) in created {
             self.label_answer(r, true, |s| s.on_created(r, &event));
@@ -273,8 +282,9 @@ impl Server {
 
     /// Queue a node delivery. Visibility is decided on `origin.server` (authenticated by the mesh), and the sender
     /// (`from`, unvalidated) must also be a user on a visible server, unless the P10 border names a P10 server as the
-    /// sender (`border::TAG_P10_SERVER`): then the prefix is that server's name.
-    pub(super) fn queue_delivery(&mut self, message: Message) {
+    /// sender (`border::TAG_P10_SERVER`): then the prefix is that server's name. `step`: its place among the events
+    /// kept for the next flush (`Queued::step`).
+    pub(super) fn queue_delivery(&mut self, message: Message, step: Option<usize>) {
         // A gateway member's server notice for every server (`server/notices.rs`): never a message to clients.
         if message.tags.contains_key(super::notices::TAG_SNOTICE) {
             self.network_snotice(&message);
@@ -296,6 +306,8 @@ impl Server {
                     message,
                     prefix,
                     at_release: None,
+                    step,
+                    user_prefix: false,
                 });
                 return;
             }
@@ -315,6 +327,8 @@ impl Server {
                     message,
                     prefix,
                     at_release: None,
+                    step,
+                    user_prefix: false,
                 });
                 return;
             }
@@ -355,6 +369,8 @@ impl Server {
             message,
             prefix,
             at_release,
+            step,
+            user_prefix: true,
         });
     }
 
@@ -378,6 +394,9 @@ impl Server {
                 self.views_base = None;
                 self.views_in_order = false;
                 self.step_events = Vec::new();
+                for q in &mut self.deliveries {
+                    q.step = None;
+                }
             }
             return;
         }
@@ -415,7 +434,7 @@ impl Server {
         }
         self.hydra_announce();
         while let Some(q) = self.deliveries.pop_front() {
-            self.deliver(&q);
+            self.deliver(&q, None);
         }
         while let Some(i) = self.invites.pop_front() {
             self.send_invite(&i);
@@ -593,11 +612,12 @@ impl Server {
     pub(super) fn flush_diffs(&mut self, events: &[Event], steps: Option<Vec<Event>>) {
         let mut out = FlushOut::default();
         match self.view_steps(steps) {
-            Some((mut base, steps)) => {
+            Some((mut base, steps, starts)) => {
                 if steps.is_empty() {
                     self.flush_step(Some(&base), &[], None, &mut out);
                 }
-                for (event, part) in steps {
+                for (i, (event, part)) in steps.into_iter().enumerate() {
+                    self.deliver_until(&base, &starts, i, &mut out);
                     apply(&mut base, &event);
                     let shown = event.presented().into_owned();
                     self.flush_step(Some(&base), std::slice::from_ref(&shown), part, &mut out);
@@ -616,11 +636,12 @@ impl Server {
         self.flush_send(out);
     }
 
-    /// The base to step the views through and the steps (an event, or one op of a P10 batch of several with its
-    /// index), if this flush shows its events one by one: every event since the last flush was applied in turn at the
-    /// end of the log, the shown servers are those of the last flush, and no event is a heal, a split or a burst
-    /// (`is_net_change`), nor are there more than [`MAX_VIEW_STEPS`]. Else the flush shows the net change.
-    fn view_steps(&mut self, steps: Option<Vec<Event>>) -> Option<(State, Vec<Step>)> {
+    /// The base to step the views through, the steps (an event, or one op of a P10 batch of several with its index)
+    /// and the index of each event's first step, if this flush shows its events one by one: every event since the last
+    /// flush was applied in turn at the end of the log, the shown servers are those of the last flush, and no event is
+    /// a heal, a split or a burst (`is_net_change`), nor are there more than [`MAX_VIEW_STEPS`]. Else the flush shows
+    /// the net change.
+    fn view_steps(&mut self, steps: Option<Vec<Event>>) -> Option<(State, Vec<Step>, Vec<usize>)> {
         let steps = steps?;
         let base = self.views_base.as_ref()?;
         if self.views_full
@@ -632,7 +653,45 @@ impl Server {
             return None;
         }
         let base = self.views_base.take()?;
-        Some((base, split_steps(steps)))
+        let starts = steps
+            .iter()
+            .scan(0, |next, e| {
+                let start = *next;
+                *next += step_count(e);
+                Some(start)
+            })
+            .collect();
+        Some((base, split_steps(steps), starts))
+    }
+
+    /// In a flush that shows its events one by one, about to show step `step`: deliver the queued messages that came
+    /// before it (`Queued::step`, an event's index, whose first step `starts` gives), in their order, from `base`, the
+    /// state the views were just brought to. Their lines go to `out`, after the steps before. The first message
+    /// without a place, and what follows it, is delivered after the views.
+    fn deliver_until(&mut self, base: &State, starts: &[usize], step: usize, out: &mut FlushOut) {
+        while let Some(q) = self.deliveries.front() {
+            let Some(at) = q.step else {
+                return;
+            };
+            if starts.get(at).copied().unwrap_or(usize::MAX) > step {
+                return;
+            }
+            let Some(q) = self.deliveries.pop_front() else {
+                return;
+            };
+            // Sent as one: nothing captured by a labeled command now; `flush_send` sends the lines in their place.
+            let window = self.label_window_suspend();
+            let mark = self.out.len();
+            self.deliver(&q, Some(base));
+            self.labels_restore(window);
+            let sent: Vec<ServerOutput> = self.out.drain(mark..).collect();
+            for o in sent {
+                match o {
+                    ServerOutput::ClientSend { conn, data, .. } => out.message(conn, data),
+                    o => self.out.push(o),
+                }
+            }
+        }
     }
 
     /// One pass of the view flush over every client: the change from what it was shown to the projection of `base`
@@ -858,11 +917,30 @@ impl Server {
             burst,
         } = out;
         let resuming: BTreeSet<ConnId> = self.resume_batch_conns().into_iter().collect();
-        for (id, lines) in sends {
+        // Messages delivered between the passes to a connection whose view lines go into a labeled response or a
+        // resume batch: sent after those, as the messages delivered after the views are.
+        let mut late: Vec<(ConnId, Vec<u8>)> = Vec::new();
+        for (id, pieces) in sends {
             // A labeled command's capture waiting for this flush, and a resume replay's batch, take these lines.
             let restore = self.label_flush_open(id);
             let batch = resuming.contains(&id) && self.resume_batch_flush_open(id);
-            self.send_lines_as(id, &lines, burst);
+            if restore.is_some() || batch {
+                let mut lines = Vec::new();
+                for piece in pieces {
+                    match piece {
+                        Piece::View(view) => lines.extend(view),
+                        Piece::Message(data) => late.push((id, data)),
+                    }
+                }
+                self.send_lines_as(id, &lines, burst);
+            } else {
+                for piece in pieces {
+                    match piece {
+                        Piece::View(view) => self.send_lines_as(id, &view, burst),
+                        Piece::Message(data) => self.send_bytes(id, data),
+                    }
+                }
+            }
             if batch {
                 self.resume_batch_close(id);
             }
@@ -880,6 +958,9 @@ impl Server {
         // before anything else this flush sends the connection (hydra.md "Resume").
         self.hydra_announce();
         self.label_flushed();
+        for (id, data) in late {
+            self.send_bytes(id, data);
+        }
         for (id, reason) in killed {
             self.kill_conn(id, &reason);
         }
@@ -892,7 +973,27 @@ impl Server {
     }
 
     /// Send one queued delivery to its recipients as the views are shown now (see the module docs on late joiners).
-    pub(super) fn deliver(&mut self, q: &Queued) {
+    /// `at`: the state at the message's place, which the views were just brought to, in a flush that shows its events
+    /// one by one; else the node state.
+    pub(super) fn deliver(&mut self, q: &Queued, at: Option<&State>) {
+        // The sender's prefix as it was at the message's place (its nick before a later `NICK`).
+        let renamed;
+        let q = match at
+            .filter(|_| q.user_prefix)
+            .and_then(|state| Some((state, state.users.get(&q.message.from)?)))
+            .and_then(|(state, u)| {
+                let settings = rules::settings(state);
+                user_prefix(&u.nick, &u.ident, &rules::displayed_host(u, &settings))
+            }) {
+            Some(prefix) if prefix != q.prefix => {
+                renamed = Queued {
+                    prefix,
+                    ..q.clone()
+                };
+                &renamed
+            }
+            _ => q,
+        };
         let m = &q.message;
         // service-members.md: a broadcast from a service's pseudo-user reaches users only within the
         // service's grant (`wallops` for WALLOPS, `broadcast` for the rest), as every receiver checks alike.
@@ -903,9 +1004,15 @@ impl Server {
                 .network
                 .as_ref()
                 .is_some_and(|n| n.is_service(m.origin.server));
-        // The sender as the state has it, or as it was when the message was released if it is gone since.
-        let state = self.node.state();
-        let sender = q.departed_sender().or_else(|| state.users.get(&m.from));
+        // The sender as the state has it, or as it was when the message was released if it is gone since. At the
+        // message's place the state has it.
+        let state = at.unwrap_or_else(|| self.node.state());
+        let stepped = at.is_some();
+        let sender = if stepped {
+            state.users.get(&m.from).or_else(|| q.departed_sender())
+        } else {
+            q.departed_sender().or_else(|| state.users.get(&m.from))
+        };
         let sender_service = if server_sourced {
             Some(m.origin.server)
         } else {
@@ -979,6 +1086,8 @@ impl Server {
                 message,
                 prefix: q.prefix.clone(),
                 at_release: q.at_release.clone(),
+                step: q.step,
+                user_prefix: q.user_prefix,
             };
             &wall_q
         } else {
@@ -993,8 +1102,13 @@ impl Server {
                 && c.conn.caps().has(Cap::EchoMessage)
         };
         // A member of this server that a later event of the node call that released the message removed from the
-        // channel (a `KICK`) or whose status it changed gets the message as it was a member then.
-        let members_then = q.at_release.as_ref().and_then(|a| a.members.as_ref());
+        // channel (a `KICK`) or whose status it changed gets the message as it was a member then (at the message's
+        // place, the state has its membership then).
+        let members_then = q
+            .at_release
+            .as_ref()
+            .filter(|_| !stepped)
+            .and_then(|a| a.members.as_ref());
         // (conn, the target as that client names it, an echo)
         let mut recipients: Vec<(ConnId, String, bool)> = match &m.target {
             MsgTarget::Channel(key) => self
@@ -1250,11 +1364,19 @@ pub(super) fn split_steps(events: Vec<Event>) -> Vec<Step> {
     split
 }
 
+/// What a connection is sent by one view flush, in order.
+enum Piece {
+    /// View lines of the flush's passes.
+    View(Vec<IrcLine>),
+    /// A delivered message's formatted line, delivered between two passes ([`Server::deliver_until`]).
+    Message(Vec<u8>),
+}
+
 /// What the passes of one view flush gathered for [`Server::flush_send`].
 #[derive(Default)]
 struct FlushOut {
-    /// Each connection's lines, in the order the passes made them.
-    sends: BTreeMap<ConnId, Vec<IrcLine>>,
+    /// Each connection's lines, in the order the passes and the deliveries between them made them.
+    sends: BTreeMap<ConnId, Vec<Piece>>,
     /// Connections whose session lost a nick collision, with the kill reason.
     killed: Vec<(ConnId, String)>,
     /// Connections whose session an operator (or a server) killed.
@@ -1267,7 +1389,18 @@ struct FlushOut {
 
 impl FlushOut {
     fn send(&mut self, conn: ConnId, lines: Vec<IrcLine>) {
-        self.sends.entry(conn).or_default().extend(lines);
+        let pieces = self.sends.entry(conn).or_default();
+        match pieces.last_mut() {
+            Some(Piece::View(view)) => view.extend(lines),
+            _ => pieces.push(Piece::View(lines)),
+        }
+    }
+
+    fn message(&mut self, conn: ConnId, data: Vec<u8>) {
+        self.sends
+            .entry(conn)
+            .or_default()
+            .push(Piece::Message(data));
     }
 
     fn kill(&mut self, conn: ConnId, reason: String) {

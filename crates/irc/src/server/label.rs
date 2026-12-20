@@ -358,6 +358,12 @@ impl Server {
         Some(self.labels.active.replace((conn, reference)))
     }
 
+    /// Close the active capture window for a while (nothing sent meanwhile is captured). Returns the window for
+    /// [`Server::labels_restore`].
+    pub(super) fn label_window_suspend(&mut self) -> Option<(ConnId, String)> {
+        self.labels.active.take()
+    }
+
     /// Put back the window [`Server::label_flush_open`] replaced.
     pub(super) fn labels_restore(&mut self, previous: Option<(ConnId, String)>) {
         self.labels.active = previous;

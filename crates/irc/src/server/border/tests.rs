@@ -162,6 +162,8 @@ struct B {
     cut: bool,
     /// hub2's bytes to the gateway are held, to reach it in one read ([`B::hub_read`]).
     held: Option<Vec<u8>>,
+    /// The gateway's bytes to hub2 are held, to reach it in one read ([`B::gateway_read`]).
+    held_down: Option<Vec<u8>>,
     queue: VecDeque<(Side, ServerInput)>,
     /// hub2's client `alice`'s numnick, once she has one. Her numnick is replicated and derived from her session
     /// (`State::numnicks`), so it is no fixed string: the lines of these tests name her [`ALICE_NN`], which
@@ -209,6 +211,7 @@ impl B {
             mesh: Vec::new(),
             cut: false,
             held: None,
+            held_down: None,
             alice: None,
             queue: VecDeque::new(),
         };
@@ -297,6 +300,9 @@ impl B {
                 ServerOutput::P10(P10Output::Close { reason, .. }) => self.closed.push(reason),
                 ServerOutput::Warning { text } => self.warnings.push(text),
                 ServerOutput::Node(Output::Send { link, data }) => match (side, link) {
+                    (Side::Gateway, GW_TO_HUB) if self.held_down.is_some() => {
+                        self.held_down.get_or_insert_default().extend(data);
+                    }
                     (Side::Gateway, GW_TO_HUB) => {
                         if !self.cut {
                             self.queue.push_back((
@@ -362,6 +368,19 @@ impl B {
         if !data.is_empty() {
             self.input(ServerInput::Node(Input::Bytes {
                 link: GW_TO_HUB,
+                data,
+            }));
+        }
+    }
+
+    /// What `f` makes the gateway send hub2 reaches it in one read (one node input), as from a stalled reader.
+    fn gateway_read(&mut self, f: impl FnOnce(&mut B)) {
+        self.held_down = Some(Vec::new());
+        f(self);
+        let data = self.held_down.take().unwrap_or_default();
+        if !data.is_empty() {
+            self.hub_input(ServerInput::Node(Input::Bytes {
+                link: HUB_TO_GW,
                 data,
             }));
         }
@@ -1473,6 +1492,46 @@ fn a_uworld_clearmode_mode_and_kick_in_one_read_are_shown_in_turn() {
             "MODE #chan -mo X",
             "MODE #chan +m",
             "KICK #chan bob :go away"
+        ],
+        "{lines:?}"
+    );
+}
+
+/// A P10 user's channel messages around a P10 `KICK` of a mesh user in one read: bob, kicked, reads the message sent
+/// before the `KICK`, ahead of it, and not the one sent after it; alice, still in the channel, reads all in order.
+#[test]
+fn p10_messages_around_a_kick_of_a_mesh_user_in_one_read_keep_their_place() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    let (bob, bob_sid) = b.client(2, "bob");
+    b.cmd(alice, "JOIN #chan");
+    b.cmd(bob, "JOIN #chan");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("BAAAA J #chan");
+    b.take(alice);
+    b.take(bob);
+    let bob_nn = b.numeric(bob_sid);
+    b.gateway_read(|b| {
+        b.peer_read(&[
+            "BAAAA P #chan :before",
+            &format!("Az K #chan {bob_nn} :out"),
+            "BAAAA P #chan :after",
+        ]);
+    });
+    let lines = b.take(bob);
+    assert_eq!(
+        unprefixed(&lines),
+        ["PRIVMSG #chan :before", "KICK #chan bob :out"],
+        "{lines:?}"
+    );
+    let lines = b.take(alice);
+    assert_eq!(
+        unprefixed(&lines),
+        [
+            "PRIVMSG #chan :before",
+            "KICK #chan bob :out",
+            "PRIVMSG #chan :after"
         ],
         "{lines:?}"
     );

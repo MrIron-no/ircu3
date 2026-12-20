@@ -725,10 +725,15 @@ kicked right behind a message still gets it, as in IRCu.
   `io::AtRelease` per message).
 - **Client layer** (`server/delivery.rs`). A sender the state no longer has is taken from the note: the prefix, the
   `account` and `bot` tags, the service grant checks, the operator check of a `$mask` and the target's `+R`,
-  `SILENCE` and `+c` checks use that record, and `+c` counts the channels the sender was on then. A sender the state
-  still has is rendered from the state: after a `NICK` in the same batch the client sees the `NICK` and then the
-  message with the new prefix. A client that was a member when the message was released gets it with its status
-  then (a `KICK` behind the message, a `WALLCHOPS` before a deop), after the `KICK`.
+  `SILENCE` and `+c` checks use that record, and `+c` counts the channels the sender was on then. When the flush
+  shows its events one by one (in-order views, the usual case for live traffic), each message is delivered at its
+  place among them: after the steps of the events before it and before the steps of those after it, to the clients
+  shown the channel then, resolved against the state then (`Output::Deliver::before`, `Queued::step`). So a client
+  kicked right behind a message reads the message and then the `KICK`, and nothing sent after the `KICK`, also if it
+  rejoined before the flush; a message before a `NICK` carries the old prefix and comes before the `NICK`. A flush
+  that shows the net change (a heal, a split, a burst) delivers after the views: a sender the state still has is
+  rendered from the state (after a `NICK` the new prefix), and a client that was a member when the message was
+  released gets it with its status then (a `KICK` behind the message, a `WALLCHOPS` before a deop), after the `KICK`.
 - **Other targets.** A private message targets a session, so a later rename of the target does not matter. `+n` and
   `+m` are checked where the message is sent: a message that the sender's server accepted before its `PART` is
   delivered, and one sent after a `PART` to a `+n` channel never left that server.
