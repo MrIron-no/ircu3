@@ -145,7 +145,7 @@ impl ServerHost {
 
     fn absorb(&mut self, out: Vec<ServerOutput>) {
         for o in out {
-            if let ServerOutput::Node(Output::Deliver { message }) = &o {
+            if let ServerOutput::Node(Output::Deliver { message, .. }) = &o {
                 self.delivered.push(message.clone());
             }
             let action = match o {

@@ -8,7 +8,7 @@
 //! the peer that crossed their departure (a collision `KILL` of a user the mesh removed by the same collision) still
 //! names their session.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::ids::SessionId;
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,38 @@ impl NumnickTable {
         }
         gone.retain(|n, (_, until)| *until > now && !next.by_numeric.contains_key(n));
         *self = NumnickTable { gone, ..next };
+    }
+
+    /// [`NumnickTable::advance`] for a scoped diff ([`crate::diff::diff_scoped`]) to the scoped projection `target`:
+    /// only the `users` named move (to their numnick in `target`, or gone); the others keep theirs. Gone numnicks
+    /// past [`GONE_KEEP_SECS`], or taken again, are forgotten as in a whole advance.
+    pub fn advance_scoped(&mut self, target: &Target, users: &BTreeSet<SessionId>, now: u64) {
+        for s in users {
+            let next = target
+                .sessions
+                .get(s)
+                .filter(|n| target.users.contains_key(n))
+                .copied();
+            let old = self.get(*s);
+            if old == next {
+                continue;
+            }
+            if let Some(old) = old {
+                self.release(*s);
+                self.gone
+                    .insert(old, (*s, now.saturating_add(GONE_KEEP_SECS)));
+            }
+            if let Some(n) = next {
+                if let Some(holder) = self.by_numeric.get(&n).copied() {
+                    // The numnick was another session's: that one is gone (as a whole advance finds it).
+                    self.release(holder);
+                }
+                self.insert(*s, n);
+            }
+        }
+        let by_numeric = &self.by_numeric;
+        self.gone
+            .retain(|n, (_, until)| *until > now && !by_numeric.contains_key(n));
     }
 
     /// The table of `target`'s users: what the peer knows once a diff brought it there.

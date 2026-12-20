@@ -1335,7 +1335,10 @@ fn message(from: SessionId, target: MsgTarget, kind: MsgKind, text: &str) -> Mes
 }
 
 fn deliver(h: &mut H, m: Message) {
-    h.server.node_outputs(vec![Output::Deliver { message: m }]);
+    h.server.node_outputs(vec![Output::Deliver {
+        message: m,
+        before: None,
+    }]);
     h.server.flush_views();
     let out = h.server.take_out();
     h.absorb(out);

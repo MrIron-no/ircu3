@@ -160,6 +160,8 @@ struct B {
     mesh: Vec<Vec<u8>>,
     /// The link between the gateway and hub2 carries nothing (both fall silent to each other).
     cut: bool,
+    /// hub2's bytes to the gateway are held, to reach it in one read ([`B::hub_read`]).
+    held: Option<Vec<u8>>,
     queue: VecDeque<(Side, ServerInput)>,
     /// hub2's client `alice`'s numnick, once she has one. Her numnick is replicated and derived from her session
     /// (`State::numnicks`), so it is no fixed string: the lines of these tests name her [`ALICE_NN`], which
@@ -206,11 +208,14 @@ impl B {
             warnings: Vec::new(),
             mesh: Vec::new(),
             cut: false,
+            held: None,
             alice: None,
             queue: VecDeque::new(),
         };
         b.absorb(Side::Gateway, out);
         b.absorb(Side::Hub, hub_out);
+        // Every stepped change is checked against a whole diff, and every pass must leave nothing to send.
+        b.server.set_p10_step_check(true);
         b.queue.push_back((
             Side::Gateway,
             ServerInput::Node(Input::LinkUp {
@@ -303,6 +308,9 @@ impl B {
                             ));
                         }
                     }
+                    (Side::Hub, HUB_TO_GW) if self.held.is_some() => {
+                        self.held.get_or_insert_default().extend(data);
+                    }
                     (Side::Hub, HUB_TO_GW) => {
                         if !self.cut {
                             self.queue.push_back((
@@ -344,6 +352,19 @@ impl B {
     fn hub_input(&mut self, input: ServerInput) {
         self.queue.push_back((Side::Hub, input));
         self.pump();
+    }
+
+    /// What `f` makes hub2 send the gateway reaches it in one read (one node input), as from a stalled reader.
+    fn hub_read(&mut self, f: impl FnOnce(&mut B)) {
+        self.held = Some(Vec::new());
+        f(self);
+        let data = self.held.take().unwrap_or_default();
+        if !data.is_empty() {
+            self.input(ServerInput::Node(Input::Bytes {
+                link: GW_TO_HUB,
+                data,
+            }));
+        }
     }
 
     /// Head-in-sand settings for both servers.
@@ -534,6 +555,8 @@ impl B {
         }
     }
 }
+
+mod in_order;
 
 fn has(lines: &[String], needle: &str) -> bool {
     lines.iter().any(|l| l.contains(needle))
@@ -1727,7 +1750,7 @@ fn p10_kill_hints_name_the_killer_and_the_path() {
     )
     .presented()
     .into_owned();
-    let hints = super::p10_hints(state, &[act, pseudo]);
+    let hints = super::p10_hints(state, &[act, pseudo], None);
     assert_eq!(
         hints.kills.get(&sb),
         Some(&KillHint {
@@ -2996,10 +3019,12 @@ fn small_states_diff_at_once() {
     }
 }
 
-/// With a large state, changes within the coalescing window after a diff wait and go out together at its end
-/// (an early sweep), not one projection per input; a change after a quiet spell goes out at once.
+/// With a large state, live changes still go out one by one, each at once (a stepping pass projects only what the
+/// change touched). Changes sent as a net change (here a server linking behind the peer) wait for the coalescing
+/// window after the previous one and go out together at its end (an early sweep), not one whole projection per
+/// input; one after a quiet spell goes out at once, and live changes behind a waiting net change wait with it.
 #[test]
-fn large_states_coalesce_outbound_diffs() {
+fn large_states_coalesce_net_passes_only() {
     let mut b = B::new();
     let (alice, _) = b.client(1, "alice");
     b.gnuworld_links();
@@ -3009,39 +3034,43 @@ fn large_states_coalesce_outbound_diffs() {
     assert!(b.server.state().users.len() > 400);
     let window = b.server.p10_coalesce_window_ns();
     assert!(window >= 4 * MS, "{window}");
-    // Past the window (the burst's last diff may have waited for one): a single change goes out at once.
+    // Past the window (the burst's last diff may have waited for one).
     b.advance(b.now_ms + window / MS + 1);
     b.advance(b.now_ms + window / MS + 1);
     b.take_link();
-    let before = b.server.border.diffs;
+    let (diffs, stepped) = (b.server.border.diffs, b.server.border.stepped);
     b.cmd(alice, "JOIN #first");
     assert!(has(&b.take_link(), " C #first "));
-    // Right after it, 8 changes (8 inputs) wait for the window's end and go out in one diff.
+    // Right after it, 8 changes (8 inputs) go out one by one, without waiting and without a whole diff.
     for i in 0..8 {
-        b.cmd(alice, &format!("JOIN #wait{i}"));
+        b.cmd(alice, &format!("JOIN #live{i}"));
+        assert!(has(&b.take_link(), &format!(" C #live{i} ")), "{i}");
     }
-    assert!(!has(&b.take_link(), "#wait"));
-    assert_eq!(b.server.border.diffs - before, 1);
+    assert_eq!(b.server.border.diffs, diffs);
+    assert_eq!(b.server.border.stepped - stepped, 9);
+    // A server linking behind the peer is a net change: after a quiet spell it is diffed at once.
+    b.peer("Az S one.p10.example 2 0 1767225600 J11 BB]]] + :one");
+    assert_eq!(b.server.border.diffs - diffs, 1);
+    // A second one within the window waits for its end, and so does a live change behind it.
+    b.peer("Az S two.p10.example 2 0 1767225600 J11 BC]]] + :two");
+    b.cmd(alice, "JOIN #held");
+    assert!(!has(&b.take_link(), "#held"));
+    assert_eq!(b.server.border.diffs - diffs, 1);
     b.advance(b.now_ms + window / MS + 1);
-    let lines = b.take_link();
-    assert_eq!(
-        lines.iter().filter(|l| l.contains(" C #wait")).count(),
-        8,
-        "{lines:?}"
-    );
-    assert_eq!(b.server.border.diffs - before, 2);
+    assert!(has(&b.take_link(), " C #held "));
+    assert_eq!(b.server.border.diffs - diffs, 2);
     // The early wake-up ran no regular sweep and armed it again.
     let armed = b.timers[&(Side::Gateway, ServerTimer::Sweep)];
     assert!(armed == b.server.border.sweep_at && armed > (b.now_ms + window / MS) * MS);
     // A wait that ends after the regular sweep: the sweep runs first, then the wake-up still comes.
     let sweep = b.timers[&(Side::Gateway, ServerTimer::Sweep)] / MS;
     b.advance(sweep - 2);
-    b.cmd(alice, "JOIN #near");
-    assert!(has(&b.take_link(), " C #near "));
-    b.cmd(alice, "PART #near");
-    assert!(!has(&b.take_link(), " L #near"));
+    b.peer("Az S three.p10.example 2 0 1767225600 J11 BD]]] + :three");
+    b.peer("Az S four.p10.example 2 0 1767225600 J11 BE]]] + :four");
+    b.cmd(alice, "PART #first");
+    assert!(!has(&b.take_link(), " L #first"));
     b.advance(sweep + window / MS + 1);
-    assert!(has(&b.take_link(), " L #near"));
+    assert!(has(&b.take_link(), " L #first"));
 }
 
 /// A mesh message with no state change goes to the peer without a projection.

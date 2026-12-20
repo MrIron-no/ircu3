@@ -513,6 +513,21 @@ impl IrcClient {
             .map_err(|_| anyhow!("connection closed"))
     }
 
+    /// Sends `lines` in one write, each with `\r\n` appended, so the server reads them together (a client that sends
+    /// several commands at once).
+    pub fn send_lines(&self, lines: &[&str]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !lines.iter().any(|l| l.contains(['\r', '\n'])),
+            "a line contains CR or LF: {lines:?}"
+        );
+        let data: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
+        self.tx
+            .as_ref()
+            .context("client closed")?
+            .send(data.into_bytes())
+            .map_err(|_| anyhow!("connection closed"))
+    }
+
     /// Lines received since the last call (all of them on the first call).
     pub fn take_lines(&self) -> Vec<String> {
         let mut g = lock(&self.inner);

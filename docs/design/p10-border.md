@@ -9,7 +9,7 @@ in [operating.md](../operating.md).
 1. **The mesh appears to P10 as a flat tree** behind the gateway's server: one P10 server per member that carries users, and one virtual server for Hydra sessions; numnicks are replicated, so a gateway handoff renumbers nobody (see "Presentation to P10").
 2. **P10 users and servers are replicated in the log.** Foreign users are owned by the border node's `OriginId`, so the existing machinery (Partition, ServerRestarted, owner rule) removes them exactly as a P10 SQUIT would.
 3. **Inbound:** P10 lines become `P10Ops` batches. Apply uses **strict IRCu TS rules only for these ops** (port of `ms_burst`/`ms_create`/`ms_join`/`ms_nick`).
-4. **Outbound:** a per-link **P10 mirror** (a model of what the peer believes, with ircu2 semantics) is diffed against the projected mesh state, the same pattern as the client `ShownView`. Event hints supply the actors. This handles rewinds, mesh 3-way heals and bounces of refused P10 ops, and it coalesces under backpressure.
+4. **Outbound:** a per-link **P10 mirror** (a model of what the peer believes, with ircu2 semantics) is diffed against the projected mesh state, the same pattern as the client `ShownView`. Event hints supply the actors. Live changes go one at a time, in log order, each diffed over what it touched; rewinds, mesh 3-way heals, bursts and splits are diffed whole. This handles rewinds, mesh 3-way heals and bounces of refused P10 ops.
 5. **One active link per P10 domain** (a tree must not get a loop). A border claims the domain with a claim and epoch in the log. A standby border takes over only under the Hydra leaf-only rule (the side holds every hub) or after `ServerRestarted`.
 6. **Use cases:** services (GNUWorld links to a border) and migration from an ircu2 tree use the same machinery. One P10 domain is supported, with no transit between domains.
 7. **Nick collisions follow IRCu exactly** (TS in seconds, user@IP), so the mesh and P10 always agree.
@@ -143,6 +143,25 @@ Rules per op:
     `EB` at once. A user of the member joining later goes as `J` (or `C`) and a `MODE`.
   - The peer's `EB` for a server behind it is not answered (ircu2 does not either); its `EA` is noticed.
 - **Steady state:**
+  - **One change at a time** (`border.rs` `p10_step_pass`). The border keeps the state the peers' views were last
+    brought up to. When every event since was applied in turn at the end of the log, the next pass applies them to it
+    one by one (a P10 batch op by op) and after each projects and diffs only what that event touched
+    (`ircu3_p10::scope`: the users, channels and jupes it names, the holder of a nick it claims, the actors of its
+    hints, every channel of a user whose numeric changed), with that event's hints: every line has its own actor, and
+    a change undone later in the same pass still goes out, as ircu2 relays each command. A G-line, which removes
+    whoever it matches, is diffed whole at its step. Messages and invites go at their place among the changes (the
+    node's `Output::Deliver::before`), so a message sent before its sender's `QUIT` is relayed. The peer's own batches
+    send nothing back; a line of theirs the mesh refused is bounced at its step, unless a later batch of the pass
+    touches the same users or channels (its lines are in the mirror already), then at the last such batch. These
+    passes run after every input, without the coalescing window.
+  - **The net change** (the whole projection and diff, then the messages and invites) is sent instead for mesh heals
+    and splits, a P10 server's link, burst or split (or any P10 batch while one bursts), rewinds, held releases,
+    snapshot loads and rebuilds, config, rules and Hydra changes, a change of the shown servers, more than
+    `MAX_P10_STEPS` (4096) steps, a channel the peer holds with an older TS, and a mixed pass (a mesh change before a
+    batch of the peer's, which the mirror already holds), and after our burst, the burst replay or a hot reload.
+    While the state is large these passes wait for the coalescing window (ten times a whole diff's cost, at most
+    250 ms) after the previous one. A step check (`Server::set_p10_step_check`, on in the border tests and the
+    simulator) compares every step with a whole diff and requires every pass to leave nothing to send.
   - J / C / L / K / M / T / I / Q / N / A / AC / D come from `irc::diff::Hints::from_events` (`diff.rs:127-255`), so the actor appears as the P10 source. Without a hint the change is server-sourced (`YY M …`).
   - A service's burst join (`ServiceAct::BurstJoin`, service-members.md) past its server's burst goes as GNUWorld's
     `xServer::JoinChannel` sends it (`server.cc` 1478-1497): the pseudo-user's `J #c <ts>` (`C` where the peer has no
@@ -187,9 +206,11 @@ Rules per op:
 ### Messages
 - **P10 → mesh:** P / O / WC / WV / WA / WU / DS are submitted with `Server::submit_message` from the foreign SessionId, with `after_seq` set to the last batch, so they follow the JOIN.
 - **Mesh → P10:** `Deliver` to a P10 link happens once per message, if the domain has a recipient and the message did not originate from that domain; P10 relays it inside its own tree.
-- **Order:** the border flushes the mirror diff before writing a message, the same order as client delivery.
+- **Order:** a message goes at its place among the changes, before the first change of its node call that came after
+  it (`Output::Deliver::before`), so neither overtakes the other; in a pass that sends the net change, after the
+  diff.
 - **CPRIVMSG / CNOTICE:** converted to P/O.
-- **INVITE (mesh → P10):** an applied `ChannelInvite` whose target is a P10 user (a mesh user's, or a service pseudo-user's act as shown) goes to the peer as ircu2's `m_invite` relays one toward the target's server (`m_invite.c:183-185`): `<inviter> I <nick> <#chan> <chan-ts>`, the nick and channel TS as the mirror holds them. It is queued with the messages, after the diff, and dropped like a delivery when its origin or the inviter's server is not shown. A P10 user's own `Invite` op is never sent back. A service member's `ServiceAct::Invite` without a pseudo-user is refused when submitted: `ms_invite` refuses an invite from a server (`m_invite.c:241-247`).
+- **INVITE (mesh → P10):** an applied `ChannelInvite` whose target is a P10 user (a mesh user's, or a service pseudo-user's act as shown) goes to the peer as ircu2's `m_invite` relays one toward the target's server (`m_invite.c:183-185`): `<inviter> I <nick> <#chan> <chan-ts>`, the nick and channel TS as the mirror holds them. It goes at its step (checked against the state then, so the target's `JOIN` or the channel's end later in the same read does not drop it), or with the messages after the diff in a pass that sends the net change, and is dropped like a delivery when its origin or the inviter's server is not shown. A P10 user's own `Invite` op is never sent back. A service member's `ServiceAct::Invite` without a pseudo-user is refused when submitted: `ms_invite` refuses an invite from a server (`m_invite.c:241-247`).
 - **`nick@server`:** add target parsing to `commands/privmsg.rs`. It is routed to the border only when the server is foreign and `+s` (P11.md §9.1), so `X@channels.undernet.org` works.
 
 ### Remote queries
@@ -245,7 +266,7 @@ Rules per op:
 - **Failover idempotence:** epochs (claim) and full reintroduction. An old border's late batches are no-ops. A crashed border's unconfirmed batches don't matter, because `ServerRestarted` removes its domain anyway.
 - **Backpressure:**
   - Inbound: stop reading the socket while `Node` pending injects exceed N (TCP backpressure up to the peer's sendq).
-  - Outbound: diff rendering pauses above a high-water mark (1 MiB) and resumes with one coalesced diff, so memory is O(state), not O(traffic). Messages are queued up to `sendq` (default 20 MiB), then the link closes with "Max SendQ exceeded", as IRCu does.
+  - Outbound: lines go to the link's send queue as they are made. What waits for a pass (a net pass inside its coalescing window, or any pass while the node is not ready or a batch of the peer's is not applied) is kept as events, hints and messages, at most 10,000 of each, never as rendered lines; past 4096 steps a pass sends the net change. The send queue holds up to the link's `sendq` (default 20 MiB), then the link closes with "Max SendQ exceeded", as IRCu does.
   - PING/PONG as AsLL (P11.md §6.2); ping timeout closes the link.
 
 ## Security

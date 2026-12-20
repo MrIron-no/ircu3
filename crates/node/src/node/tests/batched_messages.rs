@@ -76,7 +76,7 @@ fn quit(s: u8) -> InjectOp {
 fn texts(out: &[Output]) -> Vec<String> {
     out.iter()
         .filter_map(|o| match o {
-            Output::Deliver { message } => Some(message.text.clone()),
+            Output::Deliver { message, .. } => Some(message.text.clone()),
             _ => None,
         })
         .collect()
@@ -87,7 +87,7 @@ fn at_release<'a>(m: &'a Mesh, out: &[Output], text: &str) -> Option<&'a AtRelea
     let message = out
         .iter()
         .find_map(|o| match o {
-            Output::Deliver { message } if message.text == text => Some(message),
+            Output::Deliver { message, .. } if message.text == text => Some(message),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{text} delivered"));
@@ -253,6 +253,42 @@ fn deliveries_come_after_the_state_change_and_in_order() {
         })
         .collect();
     assert_eq!(kinds, ["state", "deliver", "deliver", "deliver"]);
+}
+
+/// Each `Deliver` names the first event of the call it came before (`before`), so a layer that relays the events one
+/// by one can put the message in its place: "a" and "b" before the `QUIT` (the call's only event), "c" after it.
+#[test]
+fn deliveries_name_the_event_they_came_before() {
+    let mut m = lagging_pair();
+    with_users(&mut m);
+    for (i, text) in ["a", "b", "c"].into_iter().enumerate() {
+        send(
+            &mut m,
+            sid(2),
+            MsgTarget::User(sid(1)),
+            MsgKind::Privmsg,
+            text,
+        );
+        if i == 1 {
+            op(&mut m, 3, quit(2));
+        }
+    }
+    let out = deliver_as_one_batch(&mut m);
+    let before: Vec<(String, Option<u32>)> = out
+        .iter()
+        .filter_map(|o| match o {
+            Output::Deliver { message, before } => Some((message.text.clone(), *before)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        before,
+        [
+            ("a".to_string(), Some(0)),
+            ("b".to_string(), Some(0)),
+            ("c".to_string(), None)
+        ]
+    );
 }
 
 #[test]

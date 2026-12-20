@@ -34,6 +34,8 @@ impl Server {
         let mut refused = Vec::new();
         let mut delivered = Vec::new();
         let mut queries = Vec::new();
+        // Where this call's events start among the P10 border's steps (`Server::p10_observe`).
+        let mut p10_call = None;
         for o in outputs {
             match o {
                 // Remote operator queries (`server/remote.rs`): handled after the loop; foreign ones go up.
@@ -44,7 +46,10 @@ impl Server {
                     request: Some(r),
                     event,
                     ..
-                } if is_server_request(r) => created.push((r, event)),
+                } if is_server_request(r) => {
+                    self.p10_created(r, &event);
+                    created.push((r, event));
+                }
                 Output::Confirmed {
                     request: Some(r), ..
                 }
@@ -78,7 +83,7 @@ impl Server {
                     self.adopt_accounts(inserted);
                     self.queue_invites(&shown);
                     self.notice_reloads(inserted);
-                    self.p10_observe(&shown);
+                    p10_call = self.p10_observe(inserted, &shown, in_order && !full);
                     self.dirty = true;
                     self.out.push(ServerOutput::Node(o));
                 }
@@ -94,8 +99,11 @@ impl Server {
                     self.notice_held_dropped(server, dropped, cap_bytes);
                     self.out.push(ServerOutput::Node(o));
                 }
-                Output::Deliver { ref message } => {
-                    self.p10_delivered(message);
+                Output::Deliver {
+                    ref message,
+                    before,
+                } => {
+                    self.p10_delivered(message, p10_call.as_ref(), before);
                     if self.is_service() {
                         self.service_deliver(message);
                     }
@@ -617,24 +625,7 @@ impl Server {
             return None;
         }
         let base = self.views_base.take()?;
-        let mut split = Vec::with_capacity(steps.len());
-        for e in steps {
-            match &e.payload {
-                Payload::P10Ops { ops } if ops.len() > 1 => {
-                    for (i, op) in ops.iter().enumerate() {
-                        let one = Event {
-                            payload: Payload::P10Ops {
-                                ops: vec![op.clone()],
-                            },
-                            ..e.clone()
-                        };
-                        split.push((one, u32::try_from(i).ok()));
-                    }
-                }
-                _ => split.push((e, None)),
-            }
-        }
-        Some((base, split))
+        Some((base, split_steps(steps)))
     }
 
     /// One pass of the view flush over every client: the change from what it was shown to the projection of `base`
@@ -1225,9 +1216,32 @@ pub(crate) fn flush_gate(
     }
 }
 
-/// One step of a view flush that shows its events one by one: an event as applied, and the index of its op when it is
-/// one op of a P10 batch of several.
-type Step = (Event, Option<u32>);
+/// One step of a view flush (or of the P10 border's outbound) that shows its events one by one: an event as applied,
+/// and the index of its op when it is one op of a P10 batch of several.
+pub(super) type Step = (Event, Option<u32>);
+
+/// `events` as steps: each event, a P10 batch of several ops split into one step per op (apply applies a batch's ops
+/// one after another with the same event context, so the result is the same).
+pub(super) fn split_steps(events: Vec<Event>) -> Vec<Step> {
+    let mut split = Vec::with_capacity(events.len());
+    for e in events {
+        match &e.payload {
+            Payload::P10Ops { ops } if ops.len() > 1 => {
+                for (i, op) in ops.iter().enumerate() {
+                    let one = Event {
+                        payload: Payload::P10Ops {
+                            ops: vec![op.clone()],
+                        },
+                        ..e.clone()
+                    };
+                    split.push((one, u32::try_from(i).ok()));
+                }
+            }
+            _ => split.push((e, None)),
+        }
+    }
+    split
+}
 
 /// What the passes of one view flush gathered for [`Server::flush_send`].
 #[derive(Default)]
@@ -1286,7 +1300,7 @@ pub(super) fn step_count(e: &Event) -> usize {
 /// Whether `e`, applied to `base`, is a change a view flush shows as a whole (as IRCu shows a netjoin or a burst), not
 /// step by step: a heal (`Merge`), a split (`Partition`, `Netsplit`), and a P10 server's link, burst, end of burst or
 /// split, or any P10 batch while a P10 server is still bursting (ircu2 `IsBurst`).
-fn is_net_change(base: &State, e: &Event) -> bool {
+pub(super) fn is_net_change(base: &State, e: &Event) -> bool {
     match &e.payload {
         Payload::Merge { .. } | Payload::Partition { .. } | Payload::Netsplit { .. } => true,
         Payload::P10Ops { ops } => {

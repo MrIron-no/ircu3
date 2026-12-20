@@ -9,7 +9,8 @@
 //! (equal, older and newer TS, with net-ride modes) and its server kicks, sets modes and topics, kills and G-lines.
 //! Faults come between them: mesh partitions healed in stage 1 or after stage 2, member crashes and restarts within and
 //! after stage 1, the gateway's P10 link dropped and relinked (a full reburst), a P10 leaf squit and linked again, the
-//! hub squitting the mesh, P10 lag and member egress delay.
+//! hub squitting the mesh, P10 lag, member egress delay, and the gateway reading in bursts (it stalls, then reads
+//! what waited on each link at once, so one outbound pass sends several changes in turn).
 //!
 //! At every settle point among the operations, and at the end, every fault is ended and the world must settle: the
 //! mesh checks ([`mesh_failures`]) and the full equal-state P10 oracle ([`p10_failures`]: every node's state as the
@@ -406,6 +407,10 @@ enum Op {
         node: u8,
         ms: u64,
     },
+    /// The gateway stops reading: what reaches it waits until [`Op::GatewayRead`].
+    GatewayStall,
+    /// The stalled gateway reads what waited, each link's bytes in one read (`World::resume_coalesced`).
+    GatewayRead,
 }
 
 /// A TS relative to the channel's: older by some seconds, the same, newer.
@@ -501,6 +506,9 @@ fn generate(seed: u64) -> Vec<Op> {
     // SILENCE updates come from a stream of their own, between the others, so the rest of a seed's draws stay as
     // they were before them.
     let mut silences = ChaCha8Rng::seed_from_u64(seed ^ 0x5113_7ce0);
+    // So do the gateway's stalls (reads in bursts): a stall ends after a few operations.
+    let mut stalls = ChaCha8Rng::seed_from_u64(seed ^ 0x57a1_1ed0);
+    let mut stall_ops: Option<u32> = None;
     let mut ops = Vec::new();
     // Something on both sides first.
     for i in 0..4u8 {
@@ -687,6 +695,21 @@ fn generate(seed: u64) -> Vec<Op> {
                 Op::P10Silence { user: who, change }
             });
         }
+        match stall_ops {
+            None if !settle && stalls.random_range(0..100u32) < 4 => {
+                ops.push(Op::GatewayStall);
+                stall_ops = Some(stalls.random_range(1..=4));
+            }
+            Some(0) => {
+                ops.push(Op::GatewayRead);
+                stall_ops = None;
+            }
+            Some(n) => stall_ops = Some(n - 1),
+            None => {}
+        }
+        if settle {
+            stall_ops = None;
+        }
         ops.push(Op::Wait(rng.random_range(0..300)));
         since_settle += 1;
         if !settle && since_settle >= 30 {
@@ -715,6 +738,9 @@ struct Run {
     touched: BTreeMap<(Side, &'static str), u64>,
     /// The P10 lag in force.
     lag_ms: u64,
+    /// The gateway is stalled ([`Op::GatewayStall`]): the channels each side changed meanwhile, which reach the other
+    /// side only once it reads.
+    stall: Option<Vec<(Side, &'static str)>>,
 }
 
 /// A side of the border.
@@ -825,6 +851,7 @@ impl Run {
             leaf_gone: false,
             touched: BTreeMap::new(),
             lag_ms: 0,
+            stall: None,
         }
     }
 
@@ -1078,6 +1105,15 @@ impl Run {
             Side::Mesh => Side::P10,
             Side::P10 => Side::Mesh,
         };
+        // A change crossing one the other side made while the gateway is stalled: both would reach it in the same
+        // reads, so the gateway reads first.
+        if self.stall.as_ref().is_some_and(|changed| {
+            changed
+                .iter()
+                .any(|(s, c)| *s == other && chan.is_none_or(|ch| ch == *c))
+        }) {
+            self.end_stall();
+        }
         let window = self.lag_ms + CROSSING_MS;
         // A relink can begin while this waits: its bursts are then waited for, and the window again after them.
         loop {
@@ -1111,6 +1147,21 @@ impl Run {
         };
         for c in channels {
             self.touch(side, c, mark);
+            if let Some(changed) = self.stall.as_mut() {
+                changed.push((side, c));
+            }
+        }
+    }
+
+    /// The stalled gateway reads what waited; the changes made meanwhile reach the other side only now.
+    fn end_stall(&mut self) {
+        let Some(changed) = self.stall.take() else {
+            return;
+        };
+        self.w.resume_coalesced("h1");
+        let now = self.w.now().mono_ns / 1_000_000;
+        for (side, c) in changed {
+            self.touch(side, c, now);
         }
     }
 
@@ -1671,6 +1722,11 @@ impl Run {
                     self.w.set_delay(n, *ms);
                 }
             }
+            Op::GatewayStall if self.stall.is_none() && self.w.is_alive("h1") => {
+                self.w.pause("h1");
+                self.stall = Some(Vec::new());
+            }
+            Op::GatewayRead => self.end_stall(),
             _ => {}
         }
     }
@@ -1718,6 +1774,7 @@ impl Run {
     /// suites give a final heal ([`QUIESCE_BUDGET_MS`]): heal damping can hold a heal for up to `ping_freq` (90 s) after
     /// splits in a row.
     fn settle(&mut self) -> Result<(), Vec<String>> {
+        self.end_stall();
         self.w.heal();
         self.split = false;
         self.revive();

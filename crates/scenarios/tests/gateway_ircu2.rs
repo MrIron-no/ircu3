@@ -2,7 +2,8 @@
 //! the gateway member `gw1`) with an ircu2 server (`IRCU3_IRCU2_IMAGE`, default `ircu2:conf`) linked to `gw1`'s
 //! `p10_listen` as a P10 hub. Clients on both sides initiate every event the two sides relay (registration, NICK,
 //! QUIT, KILL, AWAY, OPER, user modes, JOIN/PART/KICK, channel modes, TOPIC, INVITE, messages, oper broadcasts,
-//! WALLOPS, SILENCE, GLINE) and the suite checks the exact line every receiving client sees on the other side, then
+//! WALLOPS, SILENCE, GLINE) and the suite checks the exact line every receiving client sees on the other side (also
+//! for several commands of a mesh client in one write, each seen in order), then
 //! that the visible state (NAMES, MODE with `329`, TOPIC with `333`, the ban list with setter and time, WHOIS) is the
 //! same from a client on every mesh server and on ircu2, and WHO and WHOX replies too ([`who_suite`]). Server-level checks: the flat tree in ircu2's LINKS and MAP,
 //! the stage-2 netsplit of a leaf and its netjoin (no server left bursting, the net.burst server notices), and an
@@ -1339,6 +1340,10 @@ async fn scripted(
         s.channel_state(&chan).await;
     }
 
+    // ---- Several commands of a mesh client in one write, seen in order on ircu2.
+    s.r.phase("order");
+    order_suite(s, net.cluster().context("cluster")?).await?;
+
     // ---- Messages to users, AWAY, NICK, SILENCE, user modes.
     s.r.phase("users");
     user_suite(s).await;
@@ -1363,6 +1368,156 @@ async fn scripted(
     for target in [A, B, C] {
         let viewers: Vec<usize> = MEMBERS.iter().copied().filter(|&v| v != target).collect();
         s.whois_state(target, &viewers).await;
+    }
+    Ok(())
+}
+
+/// A line as [`Suite::in_order`] compares it: the command and its parameters, without the prefix (a `QUIT`'s reason
+/// left out: each side words it).
+fn order_shape(l: &IrcLine) -> String {
+    if l.command == "QUIT" {
+        return "QUIT".to_string();
+    }
+    std::iter::once(l.command.as_str())
+        .chain(l.params.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+impl Suite<'_> {
+    /// `from` sends `lines` in one write; `observer` must see the lines of `from` that `expected` lists (in
+    /// [`order_shape`] form), one each, in that order, as ircu2 relays the commands of a client of its own.
+    async fn in_order(
+        &mut self,
+        event: &str,
+        from: usize,
+        lines: &[&str],
+        observer: usize,
+        expected: &[String],
+    ) {
+        for i in [from, observer] {
+            self.c[i].clear();
+        }
+        if let Err(e) = self.c[from].irc.send_lines(lines) {
+            eprintln!("{}: send {lines:?}: {e:#}", self.c[from].nick);
+        }
+        let nick = self.c[from].nick.clone();
+        let mut got = Vec::new();
+        let deadline = Instant::now() + SEE;
+        while got.len() < expected.len() && Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let pred = |l: &IrcLine| {
+                eq_ic(src_nick(l), &nick)
+                    && matches!(
+                        l.command.as_str(),
+                        "MODE" | "KICK" | "JOIN" | "PART" | "PRIVMSG" | "QUIT" | "TOPIC"
+                    )
+            };
+            match self.c[observer].wait(&pred, left).await {
+                Some(raw) => got.extend(parsed(&raw).map(|l| order_shape(&l))),
+                None => break,
+            }
+        }
+        let from_label = self.c[from].label();
+        let on = self.c[observer].label();
+        self.r.check(
+            event,
+            &from_label,
+            &on,
+            &expected.join(" ; "),
+            &got.join(" ; "),
+            got == expected,
+        );
+    }
+}
+
+/// Several commands of a mesh client in one write (one read on its server, its events close together on the
+/// gateway): the ircu2 observer sees each change in turn, as ircu2 relays the commands of one of its own clients, not
+/// the net change (a mode undone at once, an op and a deop, a join and a part all show; a `KICK` comes after the
+/// `MODE -o` before it; a message comes before its sender's `QUIT`).
+async fn order_suite(
+    s: &mut Suite<'_>,
+    cluster: &ircu3_harness::docker::DockerCluster,
+) -> anyhow::Result<()> {
+    let chan = "#conf-order";
+    s.join(A, chan, None).await;
+    for m in [D, F] {
+        s.join(m, chan, None).await;
+    }
+    let dn = s.c[D].nick.clone();
+    let shape = |parts: &[&str]| parts.join(" | ");
+    s.mode(A, chan, "+m").await;
+    s.in_order(
+        "one write: MODE -m, MODE +m",
+        A,
+        &[&format!("MODE {chan} -m"), &format!("MODE {chan} +m")],
+        F,
+        &[shape(&["MODE", chan, "-m"]), shape(&["MODE", chan, "+m"])],
+    )
+    .await;
+    s.in_order(
+        "one write: MODE +o, MODE -o",
+        A,
+        &[
+            &format!("MODE {chan} +o {dn}"),
+            &format!("MODE {chan} -o {dn}"),
+        ],
+        F,
+        &[
+            shape(&["MODE", chan, "+o", &dn]),
+            shape(&["MODE", chan, "-o", &dn]),
+        ],
+    )
+    .await;
+    s.in_order(
+        "one write: JOIN, PART",
+        B,
+        &[&format!("JOIN {chan}"), &format!("PART {chan} :order part")],
+        F,
+        &[shape(&["JOIN", chan]), shape(&["PART", chan, "order part"])],
+    )
+    .await;
+    s.mode(A, chan, &format!("+o {dn}")).await;
+    s.in_order(
+        "one write: MODE -o, KICK",
+        A,
+        &[
+            &format!("MODE {chan} -o {dn}"),
+            &format!("KICK {chan} {dn} :order kick"),
+        ],
+        F,
+        &[
+            shape(&["MODE", chan, "-o", &dn]),
+            shape(&["KICK", chan, &dn, "order kick"]),
+        ],
+    )
+    .await;
+    if let Some(m) = s.chans.get_mut(chan) {
+        m.remove(&D);
+    }
+    // A client that says something and quits in one write.
+    let addr = cluster.client_addr("hub1", false).await?;
+    let cl = connect(
+        &addr,
+        false,
+        IrcConnectOpts::new("ordermesh"),
+        Side::Mesh,
+        "hub1.testnet",
+    )
+    .await?;
+    s.c.push(cl);
+    let v = s.c.len() - 1;
+    s.join(v, chan, None).await;
+    s.in_order(
+        "one write: PRIVMSG, QUIT",
+        v,
+        &[&format!("PRIVMSG {chan} :last words"), "QUIT :order quit"],
+        F,
+        &[shape(&["PRIVMSG", chan, "last words"]), "QUIT".to_string()],
+    )
+    .await;
+    if let Some(m) = s.chans.get_mut(chan) {
+        m.remove(&v);
     }
     Ok(())
 }

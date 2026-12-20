@@ -21,7 +21,7 @@ fn send_kind(n: &mut Node, ms: u64, kind: MsgKind, target: MsgTarget) -> Vec<Out
 fn delivered(out: &[Output]) -> Vec<(u32, u64)> {
     out.iter()
         .filter_map(|o| match o {
-            Output::Deliver { message } => Some((message.origin.server.0, message.msg_seq)),
+            Output::Deliver { message, .. } => Some((message.origin.server.0, message.msg_seq)),
             _ => None,
         })
         .collect()

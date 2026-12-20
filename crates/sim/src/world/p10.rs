@@ -8,6 +8,8 @@
 //! the next dial waits [`P10_REDIAL_MS`]. Lines travel with a fixed latency ([`P10_LATENCY_MS`], plus any
 //! [`World::set_p10_lag`]) in order, no randomness drawn, so attaching a peer changes no other draw of the world.
 //!
+//! The border runs with its step check on (`Server::set_p10_step_check`).
+//!
 //! **Oracle: one live link.** After every step the world checks that at most one live node holds the link or has
 //! its gate open ([`World::p10_link_violations`]): one host links one node at a time by construction, so the check
 //! is on what each node would do with its own uplink, as several gateways of a real network would.
@@ -378,7 +380,16 @@ impl World {
             cert_sha256: Some("0".repeat(64)),
             ping_freq_ms: P10_PING_FREQ_MS,
         };
+        self.p10_step_check(&node);
         self.deliver(&node, ServerInput::P10(P10Input::LinkUp { link, info }));
+    }
+
+    /// Turns on the border's step check on `name` (`Server::set_p10_step_check`): every change it sends one by one is
+    /// compared with a whole diff, and every outbound pass must leave nothing to send.
+    fn p10_step_check(&mut self, name: &str) {
+        if let Some(server) = self.nodes.get_mut(name).and_then(|sn| sn.server.as_mut()) {
+            server.set_p10_step_check(true);
+        }
     }
 
     /// The link of `name` before a hot reload: its id, the server's protocol state for it and its info.
@@ -413,6 +424,7 @@ impl World {
             cert_sha256: Some("0".repeat(64)),
             ping_freq_ms: P10_PING_FREQ_MS,
         };
+        self.p10_step_check(name);
         self.deliver(
             name,
             ServerInput::P10(P10Input::Adopted { link, info, state }),

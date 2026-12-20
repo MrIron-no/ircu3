@@ -388,9 +388,15 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   (`SERVKILL` for a server's, `OPERKILL` for an operator's). Delivery is best effort: a server cut off from the gateway
   misses what it sent meanwhile, and a gateway that loses its hubs (`No hub reachable`) reaches nobody with its notice;
   operators see the P10 side's `Net break` instead. Such a notice from any other member is not shown.
-- **Outbound coalescing:** while the state is large the border sends its changes to the P10 side at most once per
-  window (ten times the cost of one full comparison, about 10 ms per 1000 users and channels, at most 250 ms); a
-  change after a quiet spell goes out at once.
+- **Outbound order and coalescing:** the border relays each mesh change to the P10 side on its own, at once and in
+  the order the mesh applied them, with messages and invites in their place among the changes, as an ircu2 server
+  relays each command it processes: a change undone right after it goes out too, and a message sent before its
+  sender's `QUIT` arrives before it. A change of the peer's own that the mesh refused is bounced right after it. What
+  it sends as a net change compares the whole state: a mesh heal or split, a P10 server's link, burst or split, a
+  rewind, a config or rules change, a change of the servers shown, more than 4096 changes at once, and a mesh change
+  that arrives before a batch of the peer's in the same pass. While the state is large these whole comparisons go out
+  at most once per window (ten times the cost of one, about 10 ms per 1000 users and channels, at most 250 ms), and
+  live changes behind a waiting one wait with it; one after a quiet spell goes out at once.
 
 ## Compatibility with older P10 servers
 

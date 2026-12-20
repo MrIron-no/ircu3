@@ -14,13 +14,15 @@ use ircu3_core::netconfig::{NetConfig, NetMember, NetRole};
 use ircu3_core::p10::P10Config;
 use ircu3_core::rules::{self, casefold_rfc1459};
 use ircu3_core::state::{State, UserModes};
+use ircu3_p10::NetworkFeatures;
 use ircu3_p10::base64::{ClientNumeric, ServerNumeric};
 use ircu3_p10::diff::{self, Hints};
 use ircu3_p10::mirror::Mirror;
 use ircu3_p10::numnick::NumnickTable;
 use ircu3_p10::parse::{parse_server, parse_unregistered};
-use ircu3_p10::project::{ProjectOpts, Target, project};
+use ircu3_p10::project::{ProjectOpts, Target, project, project_scoped};
 use ircu3_p10::render::to_wire;
+use ircu3_p10::scope::DiffScope;
 use ircu3_p10::translate::{Inbound, SessionAlloc, Translator};
 
 /// Wall clock at the start (seconds).
@@ -97,6 +99,8 @@ struct Border {
     alloc: Counter,
     /// Milliseconds; every event advances it.
     clock: u64,
+    /// Every event is followed by a check of the state's P10 invariants (off for measurements: it is O(state)).
+    checked: bool,
 }
 
 impl Border {
@@ -111,6 +115,7 @@ impl Border {
             tr: Translator::new(),
             alloc: Counter(0),
             clock: T * 1000,
+            checked: true,
         }
     }
 
@@ -133,7 +138,9 @@ impl Border {
             payload,
         };
         apply(&mut self.state, &e);
-        assert_eq!(self.state.p10_invariants(), Ok(()), "after {e:?}");
+        if self.checked {
+            assert_eq!(self.state.p10_invariants(), Ok(()), "after {e:?}");
+        }
     }
 
     /// A mesh event of `sid` on the second member.
@@ -219,6 +226,61 @@ impl Border {
         );
         self.numnicks.advance(&target, self.clock / 1000);
         lines.iter().map(|m| to_wire(m).expect("render")).collect()
+    }
+
+    /// One change as the border's outbound steps it (`crates/irc` `border.rs`): a scope of `users` and `channels`
+    /// recorded before `change`, closed after it with `hints`, then the scoped projection and diff. The lines (applied
+    /// to the mirror) must equal those of a whole diff, on a copy of the mirror; they are returned.
+    fn step(
+        &mut self,
+        users: &[SessionId],
+        channels: &[&str],
+        hints: &Hints,
+        change: impl FnOnce(&mut Border),
+    ) -> Vec<String> {
+        let mut scope = DiffScope::new();
+        scope.users.extend(users.iter().copied());
+        scope
+            .channels
+            .extend(channels.iter().map(|c| casefold_rfc1459(c)));
+        scope.note_before(&self.state, &self.state.p10);
+        change(self);
+        scope.close(&self.state, &self.state.p10, hints);
+        scope.close_for(&self.mirror, &self.numnicks, &self.state, &self.state.p10);
+        let now = self.clock / 1000;
+        let mut whole_mirror = self.mirror.clone();
+        let whole_target = self.project();
+        let whole = diff::diff(
+            &mut whole_mirror,
+            &whole_target,
+            hints,
+            &self.numnicks,
+            &self.state.p10,
+            now,
+        );
+        let target = project_scoped(
+            &self.state,
+            &self.state.p10,
+            &ProjectOpts::default(),
+            &scope,
+        );
+        let lines = diff::diff_scoped(
+            &mut self.mirror,
+            &target,
+            Some(&scope),
+            hints,
+            &self.numnicks,
+            &self.state.p10,
+            now,
+            NetworkFeatures::default(),
+        );
+        self.numnicks.advance_scoped(&target, &scope.users, now);
+        let wires = |lines: &[ircu3_p10::parse::Message]| -> Vec<String> {
+            lines.iter().map(|m| to_wire(m).expect("render")).collect()
+        };
+        assert_eq!(wires(&lines), wires(&whole), "scoped and whole diffs");
+        assert_eq!(self.mirror, whole_mirror, "the peer's view after both");
+        wires(&lines)
     }
 
     /// Who holds each nick, on the mesh and in the peer's view: the same numerics (ours from the numnick table,
@@ -539,6 +601,132 @@ fn mesh_changes_converge_the_mirror() {
     assert!(!b.mirror.users.contains_key(&bob));
 }
 
+// ---- scoped steps (`ircu3_p10::scope`): one change, its scope closed, equal to the whole diff ----
+
+/// A nick one change frees and the next takes, a step each.
+#[test]
+fn scoped_steps_of_a_nick_freed_then_taken() {
+    let mut b = Border::new();
+    b.mesh_user(ALICE, "Alice", "alice", "10.0.0.1", 100);
+    b.mesh_user(BOB, "Bob", "bob", "10.0.0.2", 100);
+    b.link();
+    b.burst();
+    b.peer("AF EB");
+    let alice = b.numnicks.get(ALICE).expect("alice");
+    let bob = b.numnicks.get(BOB).expect("bob");
+    let lines = b.step(&[ALICE], &[], &Hints::default(), |b| {
+        b.mesh(
+            ALICE,
+            Payload::NickChange {
+                session: ALICE,
+                nick: "Carol".into(),
+            },
+        );
+    });
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with(&format!("{alice} N Carol ")),
+        "{lines:?}"
+    );
+    let lines = b.step(&[BOB], &[], &Hints::default(), |b| {
+        b.mesh(
+            BOB,
+            Payload::NickChange {
+                session: BOB,
+                nick: "Alice".into(),
+            },
+        );
+    });
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with(&format!("{bob} N Alice ")),
+        "{lines:?}"
+    );
+    b.assert_users_agree();
+}
+
+/// A `KICK` whose kicker the scope names only through the step's hints: the line still comes from it.
+#[test]
+fn a_scoped_kick_comes_from_an_actor_named_by_its_hints() {
+    let mut b = Border::new();
+    b.mesh_user(ALICE, "Alice", "alice", "10.0.0.1", 100);
+    b.mesh_user(BOB, "Bob", "bob", "10.0.0.2", 100);
+    for s in [ALICE, BOB] {
+        b.mesh(
+            s,
+            Payload::ChannelJoin {
+                session: s,
+                channel: "#c".into(),
+                key: None,
+            },
+        );
+    }
+    b.link();
+    b.burst();
+    b.peer("AF EB");
+    let alice = b.numnicks.get(ALICE).expect("alice");
+    let bob = b.numnicks.get(BOB).expect("bob");
+    let mut hints = Hints::default();
+    hints
+        .kicks
+        .insert(("#c".into(), BOB), (Some(ALICE), "out".into()));
+    let lines = b.step(&[BOB], &["#c"], &hints, |b| {
+        b.mesh(
+            ALICE,
+            Payload::ChannelKick {
+                session: ALICE,
+                channel: "#c".into(),
+                target: BOB,
+                reason: "out".into(),
+            },
+        );
+    });
+    assert_eq!(lines, [format!("{alice} K #c {bob} :out")]);
+}
+
+/// The peer kicks one of our users: the scoped reconciliation of its line sends what the whole diff sends (nothing:
+/// both sides took the kick); then the user's quit, a step of its own.
+#[test]
+fn scoped_steps_of_a_peer_kick_and_a_quit() {
+    let mut b = Border::new();
+    b.mesh_user(ALICE, "Alice", "alice", "10.0.0.1", 100);
+    b.link();
+    b.burst();
+    b.peer(&format!(
+        "AF N Xavier 1 {} x x.example B]AAAC AFAAA :x",
+        T - 800
+    ));
+    b.peer(&format!("AFAAA C #p10 {}", T - 700));
+    b.peer("AF EB");
+    b.mesh(
+        ALICE,
+        Payload::ChannelJoin {
+            session: ALICE,
+            channel: "#p10".into(),
+            key: None,
+        },
+    );
+    assert!(!b.diff().is_empty());
+    let alice = b.numnicks.get(ALICE).expect("alice");
+    let xavier = b.state.nicks[&casefold_rfc1459("xavier")];
+    let lines = b.step(&[xavier, ALICE], &["#p10"], &Hints::default(), |b| {
+        b.peer(&format!("AFAAA K #p10 {alice} :bye"));
+    });
+    assert_eq!(lines, Vec::<String>::new());
+    let mut hints = Hints::default();
+    hints.quits.insert(ALICE, "gone".into());
+    let lines = b.step(&[ALICE], &[], &hints, |b| {
+        b.mesh(
+            ALICE,
+            Payload::UserQuit {
+                session: ALICE,
+                reason: "gone".into(),
+            },
+        );
+    });
+    assert_eq!(lines, [format!("{alice} Q :gone")]);
+}
+
 /// The cost the border's outbound coalescing (gap 5) weighs: one `project` + `diff` of a whole, unchanged
 /// state. `cargo test --release -p ircu3-p10 --test border -- --ignored --nocapture diff_cost`.
 #[test]
@@ -548,6 +736,7 @@ fn mesh_changes_converge_the_mirror() {
 fn diff_cost() {
     for users in [1_000u128, 10_000, 30_000] {
         let mut b = Border::new();
+        b.checked = false;
         for i in 0..users {
             b.mesh_user(SessionId(1000 + i), &format!("u{i}"), "u", "10.0.0.1", 1);
             b.mesh(
@@ -571,6 +760,150 @@ fn diff_cost() {
             "{users} users, {} channels: project+diff {each:?} ({:?} per user)",
             users / 10,
             each / u32::try_from(users).expect("small")
+        );
+    }
+}
+
+/// The cost of one change sent on its own, which sets the border's `MAX_P10_STEPS`: in a state of 50,000 users, a
+/// join, a mode and a kick on channels of 10, 100 and 5,000 members, each as the border steps it (apply to its base,
+/// scope, scoped projection and diff), and a copy of the state (what a net pass costs on top of its diff).
+/// `cargo test --release -p ircu3-p10 --test border -- --ignored --nocapture step_cost`.
+#[test]
+#[ignore = "a measurement, not a check"]
+// A wall-clock measurement: the clock is the point.
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)]
+fn step_cost() {
+    const USERS: u128 = 50_000;
+    let mut b = Border::new();
+    b.checked = false;
+    for i in 0..USERS {
+        let s = SessionId(1000 + i);
+        b.mesh_user(s, &format!("u{i}"), "u", "10.0.0.1", 1);
+        b.mesh(
+            s,
+            Payload::ChannelJoin {
+                session: s,
+                channel: format!("#c{}", i / 10),
+                key: None,
+            },
+        );
+    }
+    let sizes = [("#small", 10u128), ("#mid", 100), ("#big", 5_000)];
+    for (chan, members) in sizes {
+        for i in 0..members {
+            let s = SessionId(1000 + i);
+            b.mesh(
+                s,
+                Payload::ChannelJoin {
+                    session: s,
+                    channel: chan.into(),
+                    key: None,
+                },
+            );
+        }
+    }
+    b.link();
+    b.burst();
+    b.peer("AF EB");
+    let runs = 20u32;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        std::hint::black_box(b.state.clone());
+    }
+    println!(
+        "{USERS} users: a copy of the state {:?}",
+        start.elapsed() / runs
+    );
+    let op = SessionId(1000);
+    let joiner = SessionId(1000 + USERS - 1);
+    for (chan, members) in sizes {
+        let target = SessionId(1000 + members - 1);
+        let timed = |b: &mut Border, what: &str, users: &[SessionId], payloads: [Payload; 2]| {
+            let start = std::time::Instant::now();
+            for _ in 0..runs {
+                for p in payloads.clone() {
+                    let actor = match &p {
+                        Payload::ChannelJoin { session, .. }
+                        | Payload::ChannelPart { session, .. }
+                        | Payload::ChannelMode { session, .. }
+                        | Payload::ChannelKick { session, .. } => *session,
+                        _ => op,
+                    };
+                    let mut hints = Hints::default();
+                    hints.mode_actors.insert(chan.into(), op);
+                    let mut scope = DiffScope::new();
+                    scope.users.extend(users.iter().copied());
+                    scope.channels.insert(chan.into());
+                    scope.note_before(&b.state, &b.state.p10);
+                    b.mesh(actor, p);
+                    scope.close(&b.state, &b.state.p10, &hints);
+                    scope.close_for(&b.mirror, &b.numnicks, &b.state, &b.state.p10);
+                    let now = b.clock / 1000;
+                    let target =
+                        project_scoped(&b.state, &b.state.p10, &ProjectOpts::default(), &scope);
+                    let lines = diff::diff_scoped(
+                        &mut b.mirror,
+                        &target,
+                        Some(&scope),
+                        &hints,
+                        &b.numnicks,
+                        &b.state.p10,
+                        now,
+                        NetworkFeatures::default(),
+                    );
+                    b.numnicks.advance_scoped(&target, &scope.users, now);
+                    assert!(!lines.is_empty(), "{what} on {chan}");
+                }
+            }
+            println!(
+                "{chan} ({members} members): {what} {:?} per step",
+                start.elapsed() / (2 * runs)
+            );
+        };
+        timed(
+            &mut b,
+            "join/part",
+            &[joiner],
+            [
+                Payload::ChannelJoin {
+                    session: joiner,
+                    channel: chan.into(),
+                    key: None,
+                },
+                Payload::ChannelPart {
+                    session: joiner,
+                    channel: chan.into(),
+                    reason: String::new(),
+                },
+            ],
+        );
+        timed(
+            &mut b,
+            "mode +v/-v",
+            &[op, target],
+            [true, false].map(|on| Payload::ChannelMode {
+                session: op,
+                channel: chan.into(),
+                changes: vec![ModeChange::Voice { target, on }],
+            }),
+        );
+        timed(
+            &mut b,
+            "kick/join",
+            &[op, target],
+            [
+                Payload::ChannelKick {
+                    session: op,
+                    channel: chan.into(),
+                    target,
+                    reason: String::new(),
+                },
+                Payload::ChannelJoin {
+                    session: target,
+                    channel: chan.into(),
+                    key: None,
+                },
+            ],
         );
     }
 }

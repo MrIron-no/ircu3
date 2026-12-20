@@ -1479,6 +1479,139 @@ fn uworld_mode_coalesced(seed: u64) -> [u8; 32] {
     w.trace_hash()
 }
 
+/// The lines the tree received since `from`, sent by the mesh users `who` (by numnick), without the channel
+/// timestamp a `MODE` ends with: what to compare in order.
+fn lines_from(w: &World, from: usize, who: &[ClientNumeric]) -> Vec<String> {
+    let names: Vec<String> = who.iter().map(ToString::to_string).collect();
+    w.p10_peer().expect("peer").received[from..]
+        .iter()
+        .filter_map(|l| {
+            let (source, rest) = l.split_once(' ')?;
+            let i = names.iter().position(|n| n == source)?;
+            let rest = match rest.strip_prefix("M ") {
+                Some(mode) => format!(
+                    "M {}",
+                    mode.rsplit_once(' ').map_or(mode, |(m, ts)| {
+                        if ts.bytes().all(|b| b.is_ascii_digit()) {
+                            m
+                        } else {
+                            mode
+                        }
+                    })
+                ),
+                None => rest.to_string(),
+            };
+            Some(format!("{i} {rest}"))
+        })
+        .collect()
+}
+
+/// Mesh changes that reach the gateway in one read (h1 paused while the clients of h2 send them, then each link's
+/// waiting bytes read at once, as a stalled reader drains its socket) go to the P10 tree one by one, in order, as
+/// ircu2 relays each command: a change and its undoing both go out, a `KICK` after a `MODE -o` comes after it, and a
+/// message before the sender's `QUIT` is relayed before it. With `clones` users of the tree the state is large enough
+/// for the coalescing window, which only net changes wait for.
+fn in_order_coalesced(seed: u64, clones: u32) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    if clones > 0 {
+        w.with_p10_peer(|p, now| {
+            for i in 0..clones {
+                p.add_user(
+                    Some(sn(LEAF_NUM)),
+                    &NewUser::plain(&format!("clone{i}")),
+                    now,
+                );
+            }
+        });
+    }
+    let alice = client(&mut w, "h2", "alice");
+    let bob = client(&mut w, "h2", "bob");
+    for c in [alice, bob] {
+        send(&mut w, c, "JOIN #io");
+        w.run_for_ms(100);
+    }
+    send(&mut w, alice, "MODE #io +m");
+    settle(&mut w, seed, "in order: joined");
+    if clones > 0 {
+        // The window is ten times a whole diff's cost of 1 µs per user and channel, past 1 ms (`border.rs`).
+        let s = w.node("h1").expect("h1").state();
+        assert!(s.users.len() + s.channels.len() > 1_000, "{clones} clones");
+    }
+    let a = w.p10_peer().expect("peer").user("alice").expect("alice");
+    let b = w.p10_peer().expect("peer").user("bob").expect("bob");
+    let x = w.p10_peer().expect("peer").user("X").expect("X");
+    // Every phase: h1 stalls, hub2's clients send, h1 reads what waited at once.
+    let phase = |w: &mut World, what: &str, sends: &[(ConnId, &str)]| -> Vec<String> {
+        let from = w.p10_peer().expect("peer").received.len();
+        w.pause("h1");
+        for (c, line) in sends {
+            send(w, *c, line);
+        }
+        w.run_for_ms(300);
+        w.resume_coalesced("h1");
+        settle(w, seed, what);
+        lines_from(w, from, &[a, b])
+    };
+    let lines = phase(&mut w, "-m +m", &[(alice, "MODE #io -m\r\nMODE #io +m")]);
+    assert_eq!(lines, ["0 M #io -m", "0 M #io +m"], "-m +m");
+    let lines = phase(
+        &mut w,
+        "+o -o",
+        &[(alice, "MODE #io +o bob\r\nMODE #io -o bob")],
+    );
+    assert_eq!(
+        lines,
+        [format!("0 M #io +o {b}"), format!("0 M #io -o {b}")],
+        "+o -o"
+    );
+    let lines = phase(
+        &mut w,
+        "join part",
+        &[(bob, "JOIN #io2\r\nPART #io2 :later")],
+    );
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("1 C #io2 "), "{lines:?}");
+    assert_eq!(lines[1], "1 L #io2 :later");
+    send(&mut w, alice, "MODE #io +o bob");
+    settle(&mut w, seed, "in order: bob opped");
+    let lines = phase(
+        &mut w,
+        "-o kick",
+        &[(alice, "MODE #io -o bob\r\nKICK #io bob :out")],
+    );
+    assert_eq!(
+        lines,
+        [format!("0 M #io -o {b}"), format!("0 K #io {b} :out")],
+        "-o kick"
+    );
+    let lines = phase(
+        &mut w,
+        "two topics",
+        &[(alice, "TOPIC #io :one\r\nTOPIC #io :two")],
+    );
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("0 T #io ") && lines[0].ends_with(" :one"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("0 T #io ") && lines[1].ends_with(" :two"),
+        "{lines:?}"
+    );
+    let lines = phase(
+        &mut w,
+        "nick message quit",
+        &[(bob, "NICK bobby\r\nPRIVMSG X :hello\r\nQUIT :bye")],
+    );
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].starts_with("1 N bobby "), "{lines:?}");
+    assert_eq!(lines[1], format!("1 P {x} :hello"));
+    assert!(lines[2].starts_with("1 Q :"), "{lines:?}");
+    w.trace_hash()
+}
+
 /// X invites a mesh user over P10 (`<X> I alice #chan <chan-ts>`, GNUWorld's `INVITE`): ircu2's `ms_invite` sends
 /// the target `:X!user@host INVITE alice :#chan` whatever the channel's modes, and the invite lets it past `+i`.
 /// The channel's operators with `invite-notify` see `:X!user@host INVITE alice #chan`.
@@ -2843,6 +2976,16 @@ fn p10_uworld_mode_coalesced() {
 }
 
 #[test]
+fn p10_in_order_coalesced() {
+    in_order_coalesced(25, 0);
+}
+
+#[test]
+fn p10_in_order_coalesced_large() {
+    in_order_coalesced(26, 1_500);
+}
+
+#[test]
 fn p10_gnuworld_invites() {
     gnuworld_invites(22);
 }
@@ -3332,7 +3475,7 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 33] = [
+    let scenarios: [(&str, Scenario); 34] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
@@ -3366,6 +3509,7 @@ fn the_scenarios_are_deterministic() {
         ("config_moves_border", config_moves_border),
         ("gnuworld_flows", gnuworld_flows),
         ("uworld_mode_without_ts", uworld_mode_without_ts),
+        ("in_order_coalesced", |seed| in_order_coalesced(seed, 0)),
         ("gnuworld_invites", gnuworld_invites),
         ("gnuworld_invite_checks", gnuworld_invite_checks),
         ("mesh_invites_p10_user", mesh_invites_p10_user),

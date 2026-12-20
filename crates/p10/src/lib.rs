@@ -9,7 +9,8 @@
 //! - [`numnick`]: the border's allocation of client numerics for mesh sessions (`ircd/numnicks.c`
 //!   `SetLocalNumNick`).
 //! - [`mirror`]: a model of what the P10 peer believes, updated with ircu2's receive semantics.
-//! - [`project`]: the mesh state as the P10 peer should see it; [`diff`]: the P10 lines that take the mirror there.
+//! - [`project`]: the mesh state as the P10 peer should see it; [`diff`]: the P10 lines that take the mirror there;
+//!   [`scope`]: the part of both that one live change may have altered.
 //! - [`translate`]: inbound P10 messages to core's mesh operations (`ircu3_core::p10::P10Op`).
 //!
 //! The ircu2 TS rules (nick collisions, CREATE, JOIN, MODE and TOPIC timestamps) have one source, core's
@@ -26,6 +27,7 @@ pub mod numnick;
 pub mod parse;
 pub mod project;
 pub mod render;
+pub mod scope;
 pub mod tokens;
 pub mod translate;
 pub mod wire;

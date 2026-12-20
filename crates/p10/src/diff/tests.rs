@@ -896,6 +896,185 @@ proptest! {
     }
 }
 
+// ---- scoped diffs (crate::scope): equal to the whole diff when the differences lie inside the scope ----
+
+/// Everything that differs between `a` and `b`: users whose numeric or record (channels included) differ, channels
+/// that differ, and every channel of a user that comes or goes.
+fn differences(a: &Target, b: &Target) -> DiffScope {
+    let mut scope = DiffScope::new();
+    let sessions: BTreeSet<SessionId> = a
+        .sessions
+        .keys()
+        .chain(b.sessions.keys())
+        .copied()
+        .collect();
+    for s in sessions {
+        let ua = a.sessions.get(&s).map(|n| (*n, a.users.get(n)));
+        let ub = b.sessions.get(&s).map(|n| (*n, b.users.get(n)));
+        if ua == ub {
+            continue;
+        }
+        scope.users.insert(s);
+        if ua.map(|(n, _)| n) != ub.map(|(n, _)| n) {
+            for (_, u) in ua.into_iter().chain(ub) {
+                scope
+                    .channels
+                    .extend(u.into_iter().flat_map(|u| u.channels.iter().cloned()));
+            }
+        }
+    }
+    let keys: BTreeSet<&String> = a.channels.keys().chain(b.channels.keys()).collect();
+    for k in keys {
+        if a.channels.get(k) != b.channels.get(k) {
+            scope.channels.insert(k.clone());
+        }
+    }
+    scope
+}
+
+/// `t` as [`crate::project::project_scoped`] would give it for `scope`.
+fn restrict(t: &Target, scope: &DiffScope) -> Target {
+    let mut r = Target {
+        servers: t.servers.clone(),
+        ..Target::default()
+    };
+    for s in &scope.users {
+        if let Some(n) = t.sessions.get(s) {
+            r.sessions.insert(*s, *n);
+            if let Some(u) = t.users.get(n) {
+                r.users.insert(*n, u.clone());
+            }
+        }
+    }
+    for k in &scope.channels {
+        if let Some(c) = t.channels.get(k) {
+            for n in c.members.keys() {
+                if let Some((s, _)) = t.sessions.iter().find(|(_, m)| *m == n) {
+                    r.sessions.insert(*s, *n);
+                }
+            }
+            r.channels.insert(k.clone(), c.clone());
+        }
+    }
+    r
+}
+
+fn sessions_of(t: &NumnickTable) -> Vec<(SessionId, ClientNumeric)> {
+    t.sessions().collect()
+}
+
+proptest! {
+    #[test]
+    fn prop_scoped_diff_equals_the_whole_diff(a in arb_target(), b in arb_target()) {
+        let mut whole = mirror();
+        burst(&mut whole, &a, NOW);
+        let mut scoped = whole.clone();
+        let mut nn_whole = NumnickTable::of_target(&a);
+        let mut nn_scoped = nn_whole.clone();
+        let expected = wires(&diff(&mut whole, &b, &Hints::default(), &nn_whole, &Foreigners, NOW));
+        let scope = differences(&a, &b);
+        let part = restrict(&b, &scope);
+        let got = wires(&diff_scoped(
+            &mut scoped,
+            &part,
+            Some(&scope),
+            &Hints::default(),
+            &nn_scoped,
+            &Foreigners,
+            NOW,
+            NetworkFeatures::default(),
+        ));
+        prop_assert_eq!(got, expected);
+        prop_assert_eq!(&scoped, &whole);
+        nn_whole.advance(&b, NOW);
+        nn_scoped.advance_scoped(&part, &scope.users, NOW);
+        prop_assert_eq!(sessions_of(&nn_scoped), sessions_of(&nn_whole));
+    }
+}
+
+/// The scoped diff of a change inside the scope, with its hints: only that change, and the same lines as the whole
+/// diff; what lies outside the scope is not looked at.
+#[test]
+fn a_scoped_diff_looks_only_at_its_scope() {
+    let alice = muser("Alice", 1000);
+    let bob = muser("Bob", 1001);
+    let carol = muser("Carol", 1002);
+    let before = target(
+        &[
+            ("ABAAA", alice.clone()),
+            ("ABAAB", bob.clone()),
+            ("ABAAC", carol.clone()),
+        ],
+        &[
+            chan("#a", 900, &[(cn("ABAAA"), op()), (cn("ABAAB"), op())]),
+            chan("#b", 900, &[(cn("ABAAC"), op())]),
+        ],
+        &[],
+    );
+    let mut m = mirror();
+    burst(&mut m, &before, NOW);
+    let nn = numnicks(&before);
+    // Alice deops Bob, then kicks him: one step each, Alice (the actor) named by the hints.
+    let mut deop = target(
+        &[
+            ("ABAAA", alice.clone()),
+            ("ABAAB", bob.clone()),
+            ("ABAAC", carol.clone()),
+        ],
+        &[
+            chan(
+                "#a",
+                900,
+                &[(cn("ABAAA"), op()), (cn("ABAAB"), MMember::default())],
+            ),
+            chan("#b", 900, &[(cn("ABAAC"), op())]),
+        ],
+        &[],
+    );
+    let mut hints = Hints::default();
+    hints.mode_actors.insert("#a".into(), SessionId(1));
+    let mut scope = DiffScope::new();
+    scope.users.extend([SessionId(1), SessionId(2)]);
+    scope.channels.insert("#a".into());
+    let mut whole = m.clone();
+    let expected = wires(&diff(&mut whole, &deop, &hints, &nn, &Foreigners, NOW));
+    let got = wires(&diff_scoped(
+        &mut m,
+        &restrict(&deop, &scope),
+        Some(&scope),
+        &hints,
+        &nn,
+        &Foreigners,
+        NOW,
+        NetworkFeatures::default(),
+    ));
+    assert_eq!(got, expected);
+    assert_eq!(got, ["ABAAA M #a -o ABAAB 900"]);
+    // Something outside the scope (Carol's away) is not seen by a scoped diff.
+    deop.users.get_mut(&cn("ABAAC")).expect("carol").away = Some("out".into());
+    deop.channels
+        .get_mut("#a")
+        .expect("#a")
+        .members
+        .remove(&cn("ABAAB"));
+    let mut hints = Hints::default();
+    hints.kicks.insert(
+        ("#a".into(), SessionId(2)),
+        (Some(SessionId(1)), "out".into()),
+    );
+    let got = wires(&diff_scoped(
+        &mut m,
+        &restrict(&deop, &scope),
+        Some(&scope),
+        &hints,
+        &nn,
+        &Foreigners,
+        NOW,
+        NetworkFeatures::default(),
+    ));
+    assert_eq!(got, ["ABAAA K #a ABAAB :out"]);
+}
+
 // ---- the mesh's servers: a flat tree behind ours (p10-border.md "Presentation to P10") ----
 
 /// A server of ours behind AB.

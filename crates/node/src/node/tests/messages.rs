@@ -51,7 +51,7 @@ fn recv(n: &mut Node, ms: u64, link: u64, m: &Message) -> Vec<Output> {
 fn delivered(out: &[Output]) -> Vec<(u32, u64)> {
     out.iter()
         .filter_map(|o| match o {
-            Output::Deliver { message } => Some((message.origin.server.0, message.msg_seq)),
+            Output::Deliver { message, .. } => Some((message.origin.server.0, message.msg_seq)),
             _ => None,
         })
         .collect()
@@ -141,7 +141,7 @@ fn own_message_is_delivered_at_once_then_flooded() {
     let mut n = hub1_of_four();
     inject(&mut n, 1, InjectOp::Probe { value: 1 });
     let out = send_msg(&mut n, 20, "hi");
-    let Some(Output::Deliver { message }) = out.first() else {
+    let Some(Output::Deliver { message, .. }) = out.first() else {
         panic!("Deliver first: {out:?}");
     };
     assert_eq!(message.origin, origin(1));
@@ -177,7 +177,7 @@ fn own_message_without_events_has_no_dependency() {
     let mut n = node(1, 3);
     let out = send_msg(&mut n, 5, "first");
     assert_eq!(out.len(), 1, "no links: only the Deliver");
-    let Some(Output::Deliver { message }) = out.first() else {
+    let Some(Output::Deliver { message, .. }) = out.first() else {
         panic!("{out:?}");
     };
     assert_eq!(message.after_seq, 0);
@@ -187,7 +187,7 @@ fn own_message_without_events_has_no_dependency() {
 fn echo_of_own_message_is_dropped() {
     let mut n = hub1_of_four();
     let out = send_msg(&mut n, 5, "x");
-    let Some(Output::Deliver { message }) = out.first() else {
+    let Some(Output::Deliver { message, .. }) = out.first() else {
         panic!("{out:?}");
     };
     let out = recv(&mut n, 6, 1, message);

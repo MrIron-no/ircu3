@@ -29,14 +29,30 @@
 //! user's query of the mesh server is answered as for another member's user, in P10 form; its `WHOIS` waits a little
 //! for the idle times the users' own servers know ([`Server::p10_whois`]).
 //!
-//! **Outbound.** After each input, once the node is Ready and `p10_unapplied()` is `None`, a link whose state may
-//! have changed gets `project` + `diff` (crate `ircu3-p10`) with hints from the applied events (actors and reasons),
-//! then the mesh messages for P10 recipients that were delivered meanwhile (`P`/`O`/`WC`/`WV`/`WA`/`WU` from the
-//! sender's numnick) and the applied invites of P10 users (`I` from the inviter's numnick, as ircu2's `m_invite` relays
-//! one toward the target's server), in the order they came, so neither overtakes the JOIN before it. Messages and
-//! invites alone need no projection; a diff within the coalescing window of the previous one
-//! ([`Server::p10_coalesce_window_ns`], from the state's size) waits for the window's end (an early sweep timer), so a
-//! busy large state is projected at most once per window.
+//! **Outbound.** After each input, once the node is Ready, `p10_unapplied()` is `None` and every link's batches are
+//! submitted, the changes since the last pass go to the peer, in one of two ways (p10-border.md "Steady state"):
+//! - **One by one** ([`Server::p10_step_pass`]), as an ircu2 server relays each command it processes. The border keeps
+//!   the state the peers' views were last brought up to (`p10_base`). When every event since was applied in turn at
+//!   the end of the log (`StateChanged::in_order`), the pass applies them to it one at a time (a P10 batch one op at a
+//!   time) and sends after each the scoped diff of what it touched (`border/steps.rs`, `ircu3_p10::scope`), with that
+//!   event's hints (its actor and reasons): a change undone later in the pass still goes out, and a `KICK` after a
+//!   `MODE -o` comes after it. The mesh messages delivered meanwhile (`P`/`O`/`WC`/`WV`/`WA`/`WU` from the sender's
+//!   numnick) go at their place among the steps (`Output::Deliver::before`), and an invite of a P10 user (`I` from the
+//!   inviter's numnick, as ircu2's `m_invite` relays one toward the target's server) at its step. A step of a link's own
+//!   batch sends nothing back, but reconciles what the peer's lines changed: a line the mesh refused is bounced at once,
+//!   unless a later batch of the link in the pass touches the same users or channels (the mirror already holds it),
+//!   then at the last such batch. These passes run at once.
+//! - **As the net change**: `project` + `diff` of the whole state with the hints of every event, then the messages and
+//!   invites in the order they came, so neither overtakes the `JOIN` before it. That is for what no step can show
+//!   (heals, splits, P10 links, bursts and splits, rewinds and rebuilds, config, rules and Hydra changes, a change of
+//!   the shown servers), past [`MAX_P10_STEPS`] steps, for a mesh change before one of the peer's batches in the same
+//!   pass (a mixed pass: the mirror holds the peer's later lines already), and when the peer holds a channel older than
+//!   the mesh's. Such a pass within the coalescing window of the previous one ([`Server::p10_coalesce_window_ns`],
+//!   from the state's size) waits for the window's end (an early sweep timer), so a busy large state is projected at
+//!   most once per window; the steps behind it wait with it.
+//!
+//! Messages alone need no projection. With the step check on ([`Server::set_p10_step_check`]), every step is compared
+//! with a whole diff and every pass must leave nothing to send.
 //!
 //! **No clients.** The border runs on a gateway member ([`Server::is_gateway`]), which takes no clients: every mesh
 //! user is another member's, and reaches the P10 side through the mesh. A mesh user's query of a P10 server comes as
@@ -64,12 +80,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use ircu3_core::apply::apply;
 use ircu3_core::encoding::encode;
 use ircu3_core::event::{Event, Payload, ServiceAct};
 use ircu3_core::ids::{OriginId, ServerId, SessionId};
 use ircu3_core::p10::{P10Config, P10Op};
 use ircu3_core::rules::casefold_rfc1459;
-use ircu3_core::state::User;
+use ircu3_core::state::{State, User};
 use ircu3_node::io::{
     InjectOp, Input, Message as NodeMessage, MsgKind, MsgTarget as NodeTarget, RequestId,
 };
@@ -82,8 +99,9 @@ use ircu3_p10::diff::{
 use ircu3_p10::mirror::Mirror;
 use ircu3_p10::numnick::NumnickTable;
 use ircu3_p10::parse::{self, Body, Message, ServerFlags, ServerIntro, Source};
-use ircu3_p10::project::{ProjectOpts, project};
+use ircu3_p10::project::{ProjectOpts, Target, project, project_scoped};
 use ircu3_p10::render::to_wire;
+use ircu3_p10::scope::{DiffScope, Exclude};
 use ircu3_p10::tokens::Command;
 use ircu3_p10::translate::{
     LinkEvent, MsgTarget, P10Message, P10Source, SessionAlloc, Translator, older_peer_channels,
@@ -99,11 +117,14 @@ use crate::p10link::{P10Input, P10LinkId, P10LinkInfo, P10LinkState, P10Output};
 use crate::remote::{P10Query, RemoteReply, RemoteRequest, ServerQuery, WhoisIdle, WhoisIdleReply};
 use crate::snomask::{SNO_HACK2, SNO_HACK4, SNO_NETWORK, SNO_OLDSNO};
 
+use super::delivery::{Step, is_net_change, split_steps, step_count};
 use super::remote::Asker;
 use super::{ConnId, LocalUser, MAX_HINT_EVENTS, MS, Pending, Server, ServerOutput};
 
 mod sasl;
+mod steps;
 mod xquery;
+use steps::{Names, StepKind, step_kind};
 pub(crate) use xquery::{TOKEN_IDLE_MS, XqAsker, XqKind, XqRelay};
 
 /// The format of [`P10LinkState::data`] this build writes and reads. 2: the numnick table holds only the numnicks
@@ -159,6 +180,12 @@ const DIFF_DUTY: u64 = 10;
 const MIN_COALESCE_NS: u64 = 1_000_000;
 /// The longest a change waits for its diff.
 pub const MAX_COALESCE_MS: u64 = 250;
+/// Steps (events, a P10 batch counting one per op) above which an outbound pass sends the net change instead of each
+/// change in turn. In a state of 50,000 users a step costs 5-25 µs on a channel of up to 100 members and 1.5 ms on
+/// one of 5,000, against 60 ms for a whole diff and 11 ms for a copy of the state, in release builds
+/// (`crates/p10/tests/border.rs` `step_cost`, `diff_cost`): a pass of this many steps on such channels costs about
+/// what one net pass does.
+pub const MAX_P10_STEPS: usize = 4096;
 
 /// Protocol violations (§7 "Abuse": malformed lines, unknown or fake sources, refused servers and nicks) a link may
 /// make within [`VIOLATION_WINDOW_MS`]; one more closes it "Too many protocol violations".
@@ -195,19 +222,50 @@ pub(crate) struct Border {
     pub(super) wake_at: Option<u64>,
     /// When the regular sweep is due (`Server::schedule_sweep`): an earlier wake-up for a waiting diff re-arms it.
     pub(super) sweep_at: u64,
-    /// Outbound diffs run (a counter for tests and measurements).
+    /// Outbound diffs of the whole state run (net passes; a counter for tests and measurements).
     pub(super) diffs: u64,
+    /// Outbound passes that sent each change in turn (a counter for tests).
+    pub(super) stepped: u64,
+    /// The state the peers' views were last brought up to (see the module docs, "Outbound"): a stepping pass applies
+    /// the events inserted since to it one at a time. `None` while no link is registered and after a hot reload.
+    p10_base: Option<State>,
+    /// The servers shown (`Node::shown`) at the last pass.
+    p10_shown: Option<BTreeSet<ServerId>>,
+    /// Every `StateChanged` since the last pass was in order (and not full) and their events fit in
+    /// [`MAX_P10_STEPS`]: `step_events` holds them, as applied.
+    steps_in_order: bool,
+    step_events: Vec<Event>,
+    /// Steps observed since the last pass: the place of a message delivered now.
+    steps_seen: usize,
+    /// Our P10 batches by their seq (this server's origin), with the link they came from: their steps are the peer's
+    /// own lines, not sent back.
+    own_batches: BTreeMap<u64, P10LinkId>,
+    /// The next pass sends the net change: a peer's view changed without an event (our burst, the peer's `SQUIT`
+    /// of one of our servers, the burst replay, an adopted link).
+    net_next: bool,
+    /// Tests: every step of a stepping pass is checked against a whole diff on a copy of the peer's view, and every
+    /// pass ends with a whole diff that must be empty ([`Server::set_p10_step_check`]).
+    step_check: bool,
     /// Measurements only: diff after every input, as before the coalescing.
     #[cfg(test)]
     pub(super) no_coalescing: bool,
 }
 
+/// Where the events of one node call start among the outbound's steps, for the messages it delivered
+/// ([`Server::p10_delivered`]).
+pub(super) struct P10Call {
+    /// The step of each inserted event, then the step after the last.
+    offsets: Vec<usize>,
+}
+
 /// What goes to the peer after the next outbound diff, in the order it happened here.
 #[derive(Debug, Clone)]
 enum Outgoing {
-    /// A mesh message for P10 recipients ([`relay`]).
-    Message(NodeMessage),
-    /// A mesh user's invite of a P10 user that apply let through ([`relay_invite`]).
+    /// A mesh message for P10 recipients ([`relay`]), and the step it came before (the number of steps observed
+    /// before it since the last pass).
+    Message(NodeMessage, usize),
+    /// A mesh user's invite of a P10 user that apply let through ([`relay_invite`]). Only a net pass sends these: a
+    /// stepping pass relays each invite at its step.
     Invite(OutInvite),
 }
 
@@ -539,7 +597,7 @@ impl Server {
         );
         if adopted {
             // The hints of the old process are gone: diff once without them.
-            self.border.dirty = true;
+            self.p10_net_next();
             self.p10_drain(link);
         } else if outbound {
             self.p10_introduce(link);
@@ -609,7 +667,7 @@ impl Server {
             }
         }
         l.proto.mirror = mirror;
-        self.border.dirty = true;
+        self.p10_net_next();
     }
 
     /// Our `PASS` and `SERVER` (`ircd/s_bsd.c` `completed_connection`, `ircd/s_serv.c` `server_estab`).
@@ -884,7 +942,7 @@ impl Server {
             self.p10_send(link, line);
         }
         // `Net junction` is noticed by every server's observation of the P10 side (`server/notices.rs`).
-        self.border.dirty = true;
+        self.p10_net_next();
     }
 
     /// The translation of one message on `link`.
@@ -950,7 +1008,7 @@ impl Server {
             .map(|l| l.proto.mirror.ours.len())
             < ours_before
         {
-            self.border.dirty = true;
+            self.p10_net_next();
         }
         let dropped = inbound.dropped;
         if dropped.is_none() {
@@ -2098,57 +2156,69 @@ impl Server {
             .any(|l| l.proto.phase == Phase::Registered)
     }
 
-    /// Events inserted into the state: the next outbound diff's hints, and the invites of P10 users for the peer
-    /// ([`Server::p10_invites`]).
-    pub(super) fn p10_observe(&mut self, inserted: &[Event]) {
+    /// Events inserted into the state (`inserted` as applied, `shown` as presented): the next pass's hints and steps
+    /// (`in_order`: [`ircu3_node::io::Output::StateChanged`]'s, and not full), and the invites of P10 users for a net
+    /// pass ([`Server::p10_invites`]). Returns where the call's events start among the steps, for the messages it
+    /// delivered.
+    pub(super) fn p10_observe(
+        &mut self,
+        inserted: &[Event],
+        shown: &[Event],
+        in_order: bool,
+    ) -> Option<P10Call> {
         if !self.p10_active() {
-            return;
+            return None;
         }
         self.border.dirty = true;
-        self.p10_invites(inserted);
-        if self.border.hints_overflow {
-            return;
+        self.p10_invites(shown);
+        let mut offsets = Vec::with_capacity(inserted.len() + 1);
+        let mut at = self.border.steps_seen;
+        for e in inserted {
+            offsets.push(at);
+            at = at.saturating_add(step_count(e));
         }
-        if self.border.hint_events.len() + inserted.len() > MAX_HINT_EVENTS {
-            self.border.hint_events = Vec::new();
-            self.border.hints_overflow = true;
-            return;
+        offsets.push(at);
+        self.border.steps_seen = at;
+        if self.border.steps_in_order {
+            if in_order && at <= MAX_P10_STEPS {
+                self.border.step_events.extend(inserted.iter().cloned());
+            } else {
+                self.border.steps_in_order = false;
+                self.border.step_events = Vec::new();
+            }
         }
-        self.border.hint_events.extend(inserted.iter().cloned());
+        if !self.border.hints_overflow {
+            if self.border.hint_events.len() + shown.len() > MAX_HINT_EVENTS {
+                self.border.hint_events = Vec::new();
+                self.border.hints_overflow = true;
+            } else {
+                self.border.hint_events.extend(shown.iter().cloned());
+            }
+        }
+        Some(P10Call { offsets })
+    }
+
+    /// A batch of ours was created (`Output::Created` of a server request): one of a link's batches is the peer's own
+    /// lines, which its step does not send back.
+    pub(super) fn p10_created(&mut self, request: RequestId, event: &Event) {
+        if let Some(Pending::P10Batch { link }) = self.pending.get(&request) {
+            self.border.own_batches.insert(event.seq, *link);
+        }
+    }
+
+    /// The next pass sends the net change (a peer's view changed without an event).
+    fn p10_net_next(&mut self) {
+        self.border.dirty = true;
+        self.border.net_next = true;
     }
 
     /// The invites among `inserted` (as shown: a service pseudo-user's act is its `ChannelInvite`) that go to the
-    /// peer, as ircu2's `m_invite` sends one toward the target's server (`ircd/m_invite.c:183-185`): a mesh user's
-    /// invite of a P10 user that apply let through (the target is in the channel's invite list). A P10 user's own
-    /// invite (`P10Op::Invite`) came from the peer and is not echoed. A service member's invite without a
-    /// pseudo-user is refused when submitted: ircu2's `ms_invite` refuses an invite from a server ("Server attempting
-    /// to invite", `ircd/m_invite.c:241-247`), and P10 has no other form for it.
+    /// peer, as ircu2's `m_invite` sends one toward the target's server (`ircd/m_invite.c:183-185`), queued for a net
+    /// pass (a stepping pass relays each at its step, [`p10_invite_of`]).
     fn p10_invites(&mut self, inserted: &[Event]) {
         for e in inserted {
-            let Payload::ChannelInvite {
-                session,
-                channel,
-                target,
-            } = &e.payload
-            else {
+            let Some(invite) = p10_invite_of(self.node.state(), e) else {
                 continue;
-            };
-            let state = self.node.state();
-            let key = casefold_rfc1459(channel);
-            if state.p10.user(*target).is_none()
-                || state.p10.user(*session).is_some()
-                || !state
-                    .channels
-                    .get(&key)
-                    .is_some_and(|c| c.invites.contains(target))
-            {
-                continue;
-            }
-            let invite = OutInvite {
-                origin: e.origin.server,
-                by: *session,
-                target: *target,
-                channel: key,
             };
             if self.border.outbox.len() >= MAX_OUTBOX {
                 self.border.outbox.pop_front();
@@ -2160,7 +2230,14 @@ impl Server {
     /// A mesh message delivered here: kept for the P10 side unless it came from it. A `$mask` message ([`TAG_MASK`])
     /// goes only from an operator whose scope covers this server, and only if a P10 user matches the mask
     /// ([`p10_mask_matches`]), as ircu2's `sendcmdto_match_butone` sends it towards a matching client's server.
-    pub(super) fn p10_delivered(&mut self, message: &NodeMessage) {
+    /// `call` and `before` place it among the steps: before the event of the call it was released before, else after
+    /// every step observed so far.
+    pub(super) fn p10_delivered(
+        &mut self,
+        message: &NodeMessage,
+        call: Option<&P10Call>,
+        before: Option<u32>,
+    ) {
         if !self.p10_active()
             || message.kind == MsgKind::Tagmsg
             || message.tags.contains_key(TAG_P10_SERVER)
@@ -2181,12 +2258,20 @@ impl Server {
                 return;
             }
         }
+        let step = match (call, before) {
+            (Some(c), Some(b)) => usize::try_from(b)
+                .ok()
+                .and_then(|b| c.offsets.get(b))
+                .copied()
+                .unwrap_or(self.border.steps_seen),
+            _ => self.border.steps_seen,
+        };
         if self.border.outbox.len() >= MAX_OUTBOX {
             self.border.outbox.pop_front();
         }
         self.border
             .outbox
-            .push_back(Outgoing::Message(message.clone()));
+            .push_back(Outgoing::Message(message.clone(), step));
     }
 
     /// After every input: waiting lines, then the outbound diff and messages (see the module docs).
@@ -2245,6 +2330,8 @@ impl Server {
             self.border.hint_events.clear();
             self.border.hints_overflow = false;
             self.border.outbox.clear();
+            self.border.p10_base = None;
+            self.p10_steps_done();
             return;
         }
         if !self.ready() || self.node.p10_unapplied().is_some() {
@@ -2255,6 +2342,16 @@ impl Server {
         }
         let now = self.now.mono_ns;
         let dirty = self.border.dirty;
+        // Live changes go out one by one at once; only a net pass waits for the coalescing window.
+        let stepping = if dirty { self.p10_stepping() } else { None };
+        if let Some((base, steps)) = stepping {
+            self.border.hint_events.clear();
+            self.border.hints_overflow = false;
+            self.border.dirty = false;
+            let outbox: Vec<Outgoing> = self.border.outbox.drain(..).collect();
+            self.p10_step_pass(base, steps, outbox);
+            return;
+        }
         if dirty && let Some(due) = self.p10_diff_waits(now) {
             // Coalesced (§6): the changes and the messages behind them go out at the window's end, by an early
             // sweep timer unless the regular sweep comes first.
@@ -2268,20 +2365,26 @@ impl Server {
             self.border.last_diff = Some(now);
             self.border.diffs += 1;
         }
-        let hints = p10_hints(self.node.state(), &events);
+        let hints = p10_hints(self.node.state(), &events, None);
         let outbox: Vec<Outgoing> = self.border.outbox.drain(..).collect();
         let now_ms = self.now.wall_ms;
-        let links: Vec<P10LinkId> = self
+        let registered: Vec<(P10LinkId, bool)> = self
             .border
             .links
             .iter()
-            .filter(|(_, l)| l.proto.phase == Phase::Registered && l.ops.is_empty())
-            .map(|(id, _)| *id)
+            .filter(|(_, l)| l.proto.phase == Phase::Registered)
+            .map(|(id, l)| (*id, l.ops.is_empty()))
             .collect();
         let mut resync = Vec::new();
         let mut follow = Vec::new();
         let mut recorded = Vec::new();
-        for link in links {
+        // A link left behind (ops of its own still waiting) is no longer at the state the next pass would step from.
+        let mut behind = registered.iter().any(|(_, ready)| !ready);
+        for link in registered
+            .iter()
+            .filter(|(_, ready)| *ready)
+            .map(|(id, _)| *id)
+        {
             let state = self.node.state();
             let Some(l) = self.border.links.get_mut(&link) else {
                 continue;
@@ -2327,7 +2430,7 @@ impl Server {
             let shown = self.node.shown();
             for o in &outbox {
                 let line = match o {
-                    Outgoing::Message(m) => relay(state, p, m),
+                    Outgoing::Message(m, _) => relay(state, p, m),
                     Outgoing::Invite(i) => relay_invite(state, shown, p, i),
                 };
                 lines.extend(line);
@@ -2335,10 +2438,14 @@ impl Server {
             for line in &lines {
                 self.p10_send(link, line);
             }
+            if dirty {
+                self.p10_check_converged(link, self.node.state());
+            }
         }
+        behind |= !follow.is_empty();
         for (link, ops) in follow {
             // The diff (and the messages behind it) waits for the batch.
-            self.border.dirty = true;
+            self.p10_net_next();
             self.border.outbox.extend(outbox.iter().cloned());
             let later = std::mem::take(&mut self.border.hint_events);
             self.border.hint_events = events.iter().cloned().chain(later).collect();
@@ -2346,6 +2453,12 @@ impl Server {
                 self.p10_push_op(link, op);
             }
             self.p10_flush_ops(link);
+        }
+        if dirty {
+            // The peers' views are at the node's state now: the next pass may step from it.
+            self.border.p10_base = (!behind).then(|| self.node.state().clone());
+            self.border.p10_shown = Some(self.node.shown().clone());
+            self.p10_steps_done();
         }
         for (link, ops) in recorded {
             for op in ops {
@@ -2359,6 +2472,446 @@ impl Server {
             });
             self.p10_close(link, why);
         }
+    }
+
+    /// The steps of the events since the last pass were consumed: the next pass starts afresh.
+    fn p10_steps_done(&mut self) {
+        self.border.steps_in_order = true;
+        self.border.step_events = Vec::new();
+        self.border.steps_seen = 0;
+        self.border.own_batches.clear();
+        self.border.net_next = false;
+    }
+
+    /// The base and the steps of this pass if it sends each change in turn (see the module docs, "Outbound"):
+    /// the base is held, every event since the last pass was applied in turn at the end of the log and fits in
+    /// [`MAX_P10_STEPS`] steps, the hints did not overflow, the shown servers are those of the last pass, no step is
+    /// a heal, a split, a burst or another change no scope names ([`StepKind::Net`]), every link's batches are
+    /// applied, no link's own batch comes after a step of anything else (a mixed pass) and no change diffed whole
+    /// comes before another of the link's own batches, and the peer holds no channel older than the mesh's among
+    /// those the steps name. Else `None`: the pass sends the net change.
+    fn p10_stepping(&mut self) -> Option<(State, Vec<(Step, StepKind)>)> {
+        if self.border.net_next || !self.border.steps_in_order || self.border.hints_overflow {
+            return None;
+        }
+        let base = self.border.p10_base.as_ref()?;
+        if self.border.p10_shown.as_ref() != Some(self.node.shown())
+            || self
+                .border
+                .step_events
+                .iter()
+                .any(|e| is_net_change(base, e))
+        {
+            return None;
+        }
+        let me = self.node.origin();
+        let steps: Vec<(Step, StepKind)> = split_steps(self.border.step_events.clone())
+            .into_iter()
+            .map(|step| {
+                let kind = step_kind(&step.0);
+                (step, kind)
+            })
+            .collect();
+        if steps.iter().any(|(_, k)| *k == StepKind::Net) {
+            return None;
+        }
+        let own = |e: &Event| {
+            (e.origin == me)
+                .then(|| self.border.own_batches.get(&e.seq).copied())
+                .flatten()
+        };
+        let mut channels = DiffScope::new();
+        for (_, kind) in &steps {
+            if let StepKind::Scoped(n) = kind {
+                channels.channels.extend(n.channels.iter().cloned());
+            }
+        }
+        let state = self.node.state();
+        let target = (!channels.channels.is_empty())
+            .then(|| project_scoped(state, &state.p10, &ProjectOpts::default(), &channels));
+        for (id, l) in &self.border.links {
+            if l.proto.phase != Phase::Registered {
+                continue;
+            }
+            if !l.ops.is_empty() {
+                return None;
+            }
+            let mut other = false;
+            let mut whole = false;
+            for ((e, _), kind) in &steps {
+                if own(e) == Some(*id) {
+                    if other || whole {
+                        return None;
+                    }
+                    whole = *kind == StepKind::Whole;
+                } else {
+                    other = true;
+                }
+            }
+            if let Some(t) = &target
+                && !older_peer_channels(&l.proto.mirror, t, &state.p10).is_empty()
+            {
+                return None;
+            }
+        }
+        let base = self.border.p10_base.take()?;
+        Some((base, steps))
+    }
+
+    /// A pass that sends each change in turn (see the module docs, "Outbound"): `base` steps through `steps`; at each,
+    /// the messages that came before it go out, then each link gets the scoped diff of what the step changed, with
+    /// that step's hints, or, at its own batch's step, the reconciliation of what the peer's lines changed (a refused
+    /// line is bounced at once, unless a later batch of the pass touches the same users or channels: then at the
+    /// last such batch), then an invite the step made. The messages after the last step close it.
+    fn p10_step_pass(
+        &mut self,
+        mut base: State,
+        steps: Vec<(Step, StepKind)>,
+        outbox: Vec<Outgoing>,
+    ) {
+        self.border.stepped += 1;
+        let me = self.node.origin();
+        let state = self.node.state();
+        let features = NetworkFeatures::of(state.network.as_ref().and_then(|c| c.p10.as_deref()));
+        let mut links = Vec::new();
+        let mut resync = Vec::new();
+        for (id, l) in &self.border.links {
+            if l.proto.phase != Phase::Registered {
+                continue;
+            }
+            match resync_reason(&l.proto.mirror, &state.p10) {
+                Some(why) => resync.push((*id, why)),
+                None => links.push(*id),
+            }
+        }
+        let own_batches = std::mem::take(&mut self.border.own_batches);
+        let own = |e: &Event| {
+            (e.origin == me)
+                .then(|| own_batches.get(&e.seq).copied())
+                .flatten()
+        };
+        // Per link: the names of its own batches' steps still to come, and what earlier own steps left for later.
+        let mut ahead: BTreeMap<P10LinkId, Ahead> = BTreeMap::new();
+        for ((e, _), kind) in &steps {
+            if let (Some(link), StepKind::Scoped(names)) = (own(e), kind) {
+                ahead.entry(link).or_default().add(names, 1);
+            }
+        }
+        let mut deferred: BTreeMap<P10LinkId, DiffScope> = BTreeMap::new();
+        let mut sent: BTreeMap<P10LinkId, Vec<Message>> = BTreeMap::new();
+        let mut messages: VecDeque<(NodeMessage, usize)> = outbox
+            .into_iter()
+            .filter_map(|o| match o {
+                Outgoing::Message(m, step) => Some((m, step)),
+                Outgoing::Invite(_) => None,
+            })
+            .collect();
+        let count = steps.len();
+        for (i, ((event, _), kind)) in steps.into_iter().enumerate() {
+            self.p10_relay_messages(&base, &links, &mut messages, Some(i));
+            let from = own(&event);
+            if let (Some(link), StepKind::Scoped(names)) = (from, &kind) {
+                ahead.entry(link).or_default().add(names, -1);
+            }
+            let mut scope = match &kind {
+                StepKind::Scoped(names) => Some(names.scope(&base)),
+                _ => None,
+            };
+            let kills_before = base.nick_kills.recorded();
+            apply(&mut base, &event);
+            let shown = event.presented().into_owned();
+            let hints = p10_hints(&base, std::slice::from_ref(&shown), Some(kills_before));
+            if let Some(s) = scope.as_mut() {
+                for victim in new_nick_kills(&base, kills_before) {
+                    s.users.insert(victim);
+                    if !s.noted(victim) {
+                        // Its numeric before the collision is unknown: diffed whole.
+                        scope = None;
+                        break;
+                    }
+                }
+            }
+            if let Some(s) = scope.as_mut() {
+                s.close(&base, &base.p10, &hints);
+            }
+            let none_ahead = Ahead::default();
+            for link in &links {
+                let lines = if from == Some(*link) {
+                    let ahead = ahead.get(link).unwrap_or(&none_ahead);
+                    let mut s = scope.clone();
+                    if let Some(s) = s.as_mut() {
+                        if let Some(d) = deferred.remove(link) {
+                            s.merge(d);
+                        }
+                        let later = self.p10_later_part(*link, &base, ahead, s);
+                        deferred.insert(*link, later);
+                    }
+                    let check = ahead.is_empty();
+                    self.p10_step_diff(*link, &base, s.as_ref(), &hints, features, check)
+                } else {
+                    self.p10_step_diff(*link, &base, scope.as_ref(), &hints, features, true)
+                };
+                for line in &lines {
+                    self.p10_send(*link, line);
+                }
+                sent.entry(*link).or_default().extend(lines);
+            }
+            if let Some(invite) = p10_invite_of(&base, &shown) {
+                let shown_servers = self.node.shown();
+                let lines: Vec<(P10LinkId, Message)> = links
+                    .iter()
+                    .filter_map(|link| {
+                        let p = &self.border.links.get(link)?.proto;
+                        Some((*link, relay_invite(&base, shown_servers, p, &invite)?))
+                    })
+                    .collect();
+                for (link, line) in lines {
+                    self.p10_send(link, &line);
+                }
+            }
+        }
+        self.p10_relay_messages(&base, &links, &mut messages, None);
+        debug_assert!(
+            base == *self.node.state(),
+            "the P10 outbound's stepped base left the node state ({count} steps)"
+        );
+        let mut recorded = Vec::new();
+        for link in &links {
+            let state = self.node.state();
+            let (Some(l), Some(lines)) = (self.border.links.get(link), sent.get(link)) else {
+                continue;
+            };
+            let mut ops = killed_p10_users(&l.proto, lines);
+            ops.extend(raised_topics(&l.proto, state, lines));
+            if !ops.is_empty() {
+                recorded.push((*link, ops));
+            }
+        }
+        for link in &links {
+            self.p10_check_converged(*link, &base);
+        }
+        self.border.p10_base = Some(base);
+        self.border.p10_shown = Some(self.node.shown().clone());
+        self.p10_steps_done();
+        for (link, ops) in recorded {
+            for op in ops {
+                self.p10_push_op(link, op);
+            }
+            self.p10_flush_ops(link);
+        }
+        for (link, why) in resync {
+            self.out.push(ServerOutput::Warning {
+                text: format!("P10 link resync: {why}"),
+            });
+            self.p10_close(link, why);
+        }
+    }
+
+    /// The part of `scope`, the reconciliation of `link`'s own batch at its step, that a later own batch of the pass
+    /// also touches (`ahead`): taken out of `scope` and returned, for that batch's step. The peer's view already holds
+    /// that batch's lines, so reconciling those users and channels now would undo them. A user is touched if a
+    /// later batch names it or claims its nick; a channel if a later batch names it, or may take one of its members
+    /// (on either side) out of it without naming it (a `QUIT`, a `KILL`, a `JOIN 0`, a nick collision).
+    fn p10_later_part(
+        &self,
+        link: P10LinkId,
+        base: &State,
+        ahead: &Ahead,
+        scope: &mut DiffScope,
+    ) -> DiffScope {
+        if ahead.is_empty() {
+            return DiffScope::new();
+        }
+        let Some(l) = self.border.links.get(&link) else {
+            return DiffScope::new();
+        };
+        let p = &l.proto;
+        let user = |s: SessionId| {
+            ahead.users.contains_key(&s)
+                || base.users.get(&s).is_some_and(|u| {
+                    ahead
+                        .nicks
+                        .contains_key(&ircu3_core::rules::casefold_rfc1459(&u.nick))
+                })
+        };
+        let session_of = |n: ClientNumeric| {
+            p.numnicks
+                .session(n)
+                .or_else(|| (&base.p10, &p.translator).session_of(n))
+        };
+        let leaves = |s: SessionId| {
+            ahead.leaving.contains_key(&s)
+                || (!ahead.nicks.is_empty()
+                    && base.users.get(&s).is_some_and(|u| {
+                        ahead
+                            .nicks
+                            .contains_key(&ircu3_core::rules::casefold_rfc1459(&u.nick))
+                    }))
+        };
+        let channel = |c: &str| {
+            ahead.channels.contains_key(c)
+                || base
+                    .channels
+                    .get(c)
+                    .is_some_and(|ch| ch.members.keys().any(|s| leaves(*s)))
+                || p.mirror.channels.get(c).is_some_and(|ch| {
+                    ch.members
+                        .keys()
+                        .any(|n| session_of(*n).is_some_and(leaves))
+                })
+        };
+        let jupe = |j: &str| ahead.jupes.contains_key(j);
+        scope.split_off(&Exclude {
+            user: &user,
+            channel: &channel,
+            jupe: &jupe,
+        })
+    }
+
+    /// One step's lines for `link`: the diff of the peer's view against `base`, limited to `scope` (`None`: whole),
+    /// with the step's `hints`. With the step check on and `check`, the lines must be those of a whole diff.
+    fn p10_step_diff(
+        &mut self,
+        link: P10LinkId,
+        base: &State,
+        scope: Option<&DiffScope>,
+        hints: &P10Hints,
+        features: NetworkFeatures,
+        check: bool,
+    ) -> Vec<Message> {
+        let now_ms = self.now.wall_ms;
+        let step_check = self.border.step_check && check;
+        let Some(l) = self.border.links.get_mut(&link) else {
+            return Vec::new();
+        };
+        let p = &mut l.proto;
+        if scope.is_some_and(DiffScope::is_empty) {
+            return Vec::new();
+        }
+        let opts = ProjectOpts::default();
+        let before = step_check.then(|| (p.mirror.clone(), p.numnicks.clone()));
+        let foreign = (&base.p10, &p.translator);
+        let scope = scope.map(|s| {
+            let mut s = s.clone();
+            s.close_for(&p.mirror, &p.numnicks, base, &base.p10);
+            s
+        });
+        let lines = match &scope {
+            Some(scope) => {
+                let target = project_scoped(base, &base.p10, &opts, scope);
+                let lines = diff::diff_scoped(
+                    &mut p.mirror,
+                    &target,
+                    Some(scope),
+                    hints,
+                    &p.numnicks,
+                    &foreign,
+                    now_ms / 1000,
+                    features,
+                );
+                p.numnicks
+                    .advance_scoped(&target, &scope.users, now_ms / 1000);
+                lines
+            }
+            None => {
+                let target = project(base, &base.p10, &opts, now_ms);
+                let lines = diff::diff_with(
+                    &mut p.mirror,
+                    &target,
+                    hints,
+                    &p.numnicks,
+                    &foreign,
+                    now_ms / 1000,
+                    features,
+                );
+                p.numnicks.advance(&target, now_ms / 1000);
+                lines
+            }
+        };
+        if let Some((mut mirror, numnicks)) = before {
+            let target = project(base, &base.p10, &opts, now_ms);
+            let whole = diff::diff_with(
+                &mut mirror,
+                &target,
+                hints,
+                &numnicks,
+                &foreign,
+                now_ms / 1000,
+                features,
+            );
+            let wires =
+                |lines: &[Message]| -> Vec<String> { lines.iter().filter_map(wire).collect() };
+            assert_eq!(
+                wires(&lines),
+                wires(&whole),
+                "a scoped P10 step differs from the whole diff (scope {scope:?})"
+            );
+            assert_eq!(mirror, p.mirror, "a scoped P10 step left another peer view");
+        }
+        lines
+    }
+
+    /// The messages that came before step `before` (`None`: all that are left), relayed to every link from `base`.
+    fn p10_relay_messages(
+        &mut self,
+        base: &State,
+        links: &[P10LinkId],
+        messages: &mut VecDeque<(NodeMessage, usize)>,
+        before: Option<usize>,
+    ) {
+        while let Some((m, step)) = messages.front() {
+            if before.is_some_and(|b| *step > b) {
+                break;
+            }
+            let lines: Vec<(P10LinkId, Message)> = links
+                .iter()
+                .filter_map(|link| {
+                    let p = &self.border.links.get(link)?.proto;
+                    Some((*link, relay(base, p, m)?))
+                })
+                .collect();
+            messages.pop_front();
+            for (link, line) in lines {
+                self.p10_send(link, &line);
+            }
+        }
+    }
+
+    /// Tests: after a pass, a whole diff of `link`'s peer view against `state` has nothing left to send
+    /// ([`Server::set_p10_step_check`]).
+    fn p10_check_converged(&self, link: P10LinkId, state: &State) {
+        if !self.border.step_check {
+            return;
+        }
+        let Some(l) = self.border.links.get(&link) else {
+            return;
+        };
+        let p = &l.proto;
+        let mut mirror = p.mirror.clone();
+        let now_ms = self.now.wall_ms;
+        let target: Target = project(state, &state.p10, &ProjectOpts::default(), now_ms);
+        let features = NetworkFeatures::of(state.network.as_ref().and_then(|c| c.p10.as_deref()));
+        let left = diff::diff_with(
+            &mut mirror,
+            &target,
+            &P10Hints::default(),
+            &p.numnicks,
+            &(&state.p10, &p.translator),
+            now_ms / 1000,
+            features,
+        );
+        let left: Vec<String> = left.iter().filter_map(wire).collect();
+        assert!(
+            left.is_empty(),
+            "the peer's view still differs from the state after a pass: {left:?}"
+        );
+    }
+
+    /// Tests and simulations: check every step of the P10 outbound against a whole diff, and every pass for an empty
+    /// whole diff after it. Costs a whole projection per step.
+    #[doc(hidden)]
+    pub fn set_p10_step_check(&mut self, on: bool) {
+        self.border.step_check = on;
     }
 
     /// The coalescing window after a diff (§6), from the state's size: [`DIFF_DUTY`] times the diff's estimated
@@ -2561,8 +3114,9 @@ fn raised_topics(p: &Proto, state: &ircu3_core::state::State, lines: &[Message])
 }
 
 /// The P10 diff's hints from the applied events (the client diff's, `crate::diff::Hints::from_events`), with each
-/// kill's source and path from `state`, where the killer still is.
-fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
+/// kill's source and path from `state`, where the killer still is. `kills_since`: the nick collisions recorded in
+/// `state` past that count ([`ircu3_core::state::NickKills::recorded`]) only, those of one step; `None`: all it holds.
+fn p10_hints(state: &State, events: &[Event], kills_since: Option<u64>) -> P10Hints {
     let h = Hints::from_events(events);
     let mut out = P10Hints::default();
     for (s, q) in &h.quits {
@@ -2581,7 +3135,11 @@ fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
     // Users a nick collision in the mesh removed (a claim in the log, a merge): our server's `KILL` with IRCu's
     // reason (`m_nick.c` 488-492, `<server> (<reason>)`). A collision with a P10 `NICK` the P10 server decided on its
     // own side as well (the translator's mirror follows it), so it gets nothing.
-    for kill in state.nick_kills.iter().filter(|k| !k.at_p10) {
+    let held: Vec<&ircu3_core::state::NickKill> = state.nick_kills.iter().collect();
+    let skip = kills_since.map_or(0, |since| {
+        held.len().saturating_sub(new_kills(state, since))
+    });
+    for kill in held.into_iter().skip(skip).filter(|k| !k.at_p10) {
         if !state.users.contains_key(&kill.session) {
             out.kills
                 .entry(kill.session)
@@ -2700,6 +3258,89 @@ fn p10_hints(state: &ircu3_core::state::State, events: &[Event]) -> P10Hints {
         out.topic_actors.insert(chan.clone(), a.by);
     }
     out
+}
+
+/// How many nick collisions `state` recorded past the count `since`.
+fn new_kills(state: &State, since: u64) -> usize {
+    usize::try_from(state.nick_kills.recorded().wrapping_sub(since)).unwrap_or(usize::MAX)
+}
+
+/// The users nick collisions removed from `state` past the count `since` (one step's).
+fn new_nick_kills(state: &State, since: u64) -> Vec<SessionId> {
+    let held: Vec<SessionId> = state.nick_kills.iter().map(|k| k.session).collect();
+    let skip = held.len().saturating_sub(new_kills(state, since));
+    held.into_iter().skip(skip).collect()
+}
+
+/// The names of a link's own batches still to come in a stepping pass, counted per step
+/// ([`Server::p10_later_part`]).
+#[derive(Debug, Clone, Default)]
+struct Ahead {
+    users: BTreeMap<SessionId, usize>,
+    channels: BTreeMap<String, usize>,
+    jupes: BTreeMap<String, usize>,
+    nicks: BTreeMap<String, usize>,
+    leaving: BTreeMap<SessionId, usize>,
+}
+
+impl Ahead {
+    /// Counts the names of one step in (`by` 1) or out (`by` -1).
+    fn add(&mut self, names: &Names, by: isize) {
+        fn count<K: Ord + Clone>(map: &mut BTreeMap<K, usize>, keys: &BTreeSet<K>, by: isize) {
+            for k in keys {
+                let n = map.entry(k.clone()).or_default();
+                *n = n.saturating_add_signed(by);
+                if *n == 0 {
+                    map.remove(k);
+                }
+            }
+        }
+        count(&mut self.users, &names.users, by);
+        count(&mut self.channels, &names.channels, by);
+        count(&mut self.jupes, &names.jupes, by);
+        count(&mut self.nicks, &names.nicks, by);
+        count(&mut self.leaving, &names.leaving, by);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.users.is_empty()
+            && self.channels.is_empty()
+            && self.jupes.is_empty()
+            && self.nicks.is_empty()
+    }
+}
+
+/// The invite `e` (as shown: a service pseudo-user's act is its `ChannelInvite`) makes for the peer, as ircu2's
+/// `m_invite` sends one toward the target's server (`ircd/m_invite.c:183-185`): a mesh user's invite of a P10 user
+/// that apply let through (the target is in the channel's invite list in `state`, the state after it). A P10 user's
+/// own invite (`P10Op::Invite`) came from the peer and is not echoed. A service member's invite without a
+/// pseudo-user is refused when submitted: ircu2's `ms_invite` refuses an invite from a server ("Server attempting to
+/// invite", `ircd/m_invite.c:241-247`), and P10 has no other form for it.
+fn p10_invite_of(state: &State, e: &Event) -> Option<OutInvite> {
+    let Payload::ChannelInvite {
+        session,
+        channel,
+        target,
+    } = &e.payload
+    else {
+        return None;
+    };
+    let key = casefold_rfc1459(channel);
+    if state.p10.user(*target).is_none()
+        || state.p10.user(*session).is_some()
+        || !state
+            .channels
+            .get(&key)
+            .is_some_and(|c| c.invites.contains(target))
+    {
+        return None;
+    }
+    Some(OutInvite {
+        origin: e.origin.server,
+        by: *session,
+        target: *target,
+        channel: key,
+    })
 }
 
 /// Some P10 user matches the `$mask` ([`TAG_MASK`]): `$<mask>` its server's name, `$@<mask>` its displayed or real

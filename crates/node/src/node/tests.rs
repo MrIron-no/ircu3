@@ -926,7 +926,7 @@ impl Mesh {
                 Output::ConfirmTimeout { request, seq, .. } => {
                     self.finals[from].push((false, request, seq));
                 }
-                Output::Deliver { message } => self.delivered[from].push(message),
+                Output::Deliver { message, .. } => self.delivered[from].push(message),
                 Output::HeldMessagesDropped { .. } => self.held_dropped[from].push(o),
                 Output::NetworkChanged { config } => self.net_changes[from].push(config),
                 Output::Query { .. }

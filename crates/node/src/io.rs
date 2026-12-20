@@ -629,6 +629,12 @@ pub enum Output {
     /// msg_seq)`.
     Deliver {
         message: Message,
+        /// Released before an event of the same call (`release_before_insert`): the index in this call's
+        /// `StateChanged::inserted` of the first event it came before; `None`: after all of them. Every `Deliver` is
+        /// pushed after `StateChanged`, so this keeps the message's place among the events, for a layer that relays
+        /// both in order (the P10 border). In-process only, never encoded on the mesh.
+        #[serde(default)]
+        before: Option<u32>,
     },
     /// The visible set (reachable and caught up) changed; recomputed each tick.
     VisibilityChanged {

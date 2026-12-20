@@ -41,6 +41,7 @@ use crate::parse::{
 };
 use crate::project::{ALL_CHANMODES, Target};
 use crate::render::{pack_burst, to_wire};
+use crate::scope::DiffScope;
 use crate::wire::{MAX_BODY_BYTES, WireError, sanitize_text, truncate_bytes};
 
 /// `MAXMODEPARAMS` (`include/channel.h:44`).
@@ -300,6 +301,26 @@ pub fn diff_with(
     now: u64,
     features: NetworkFeatures,
 ) -> Vec<Message> {
+    diff_scoped(
+        mirror, target, None, hints, numnicks, foreign, now, features,
+    )
+}
+
+/// [`diff_with`] limited to `scope` ([`crate::scope`]): `target` is the scoped projection
+/// ([`crate::project::project_scoped`]) and only the peer's view of what `scope` names is compared (users the peer may
+/// still hold under a numeric the scope knows, the named channels and jupes; the servers whole). `None`: the whole
+/// view, with `target` the whole projection.
+#[allow(clippy::too_many_arguments)]
+pub fn diff_scoped(
+    mirror: &mut Mirror,
+    target: &Target,
+    scope: Option<&DiffScope>,
+    hints: &Hints,
+    numnicks: &NumnickTable,
+    foreign: &impl ForeignSessions,
+    now: u64,
+    features: NetworkFeatures,
+) -> Vec<Message> {
     let mut out = Out {
         mirror,
         lines: Vec::new(),
@@ -346,21 +367,32 @@ pub fn diff_with(
     let named: BTreeSet<ClientNumeric> = target.sessions.values().copied().collect();
     let target_session: BTreeMap<ClientNumeric, SessionId> =
         target.sessions.iter().map(|(s, n)| (*n, *s)).collect();
-    let gone: Vec<ClientNumeric> = out
-        .mirror
-        .users
-        .keys()
+    // The peer's users to look at: all of them, or those a scoped user may be known as.
+    let candidates: Vec<ClientNumeric> = match scope {
+        None => out.mirror.users.keys().copied().collect(),
+        Some(scope) => {
+            let mut c: BTreeSet<ClientNumeric> = scope.numerics_before().collect();
+            for s in &scope.users {
+                c.extend(numnicks.get(*s));
+                c.extend(target.sessions.get(s));
+            }
+            c.into_iter()
+                .filter(|n| out.mirror.users.contains_key(n))
+                .collect()
+        }
+    };
+    let gone: Vec<ClientNumeric> = candidates
+        .into_iter()
         .filter(|n| {
-            if out.mirror.is_ours(**n) {
+            if out.mirror.is_ours(*n) {
                 !target.users.contains_key(n)
                     || numnicks
-                        .session(**n)
+                        .session(*n)
                         .is_some_and(|s| target_session.get(n) != Some(&s))
             } else {
                 !named.contains(n)
             }
         })
-        .copied()
         .collect();
     for n in gone {
         let session = session_of(n);
@@ -398,12 +430,15 @@ pub fn diff_with(
     for n in &joining {
         burst_joining(&mut out, target, *n);
     }
-    let keys: BTreeSet<String> = target
-        .channels
-        .keys()
-        .chain(out.mirror.channels.keys())
-        .cloned()
-        .collect();
+    let keys: BTreeSet<String> = match scope {
+        None => target
+            .channels
+            .keys()
+            .chain(out.mirror.channels.keys())
+            .cloned()
+            .collect(),
+        Some(scope) => scope.channels.clone(),
+    };
     for key in keys {
         diff_channel(&mut out, target, hints, &session_of, &key);
     }

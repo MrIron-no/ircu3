@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::base64::{ClientNumeric, ServerNumeric};
 use crate::mirror::{MChannel, MGline, MJupe, MMember, MModes, MServer, MTopic, MUser};
 use crate::parse::{AccountArg, MAX_OPLEVEL, ServerFlags, Umodes};
+use crate::scope::DiffScope;
 use crate::wire::truncate_bytes;
 
 /// `NICKLEN` (`include/ircd_defs.h:41`).
@@ -174,20 +175,7 @@ pub fn project(state: &State, foreign: &impl Foreign, opts: &ProjectOpts, now_ms
         ..Target::default()
     };
     for (sid, u) in &state.users {
-        if let Some(n) = foreign.foreign_numeric(*sid, u) {
-            t.sessions.insert(*sid, n);
-            continue;
-        }
-        if u.nick.len() > NICKLEN {
-            t.skipped.insert(*sid);
-            continue;
-        }
-        let Some(n) = numnick_of(state, *sid).filter(|n| t.servers.contains_key(&n.server)) else {
-            t.skipped.insert(*sid);
-            continue;
-        };
-        t.sessions.insert(*sid, n);
-        t.users.insert(n, project_user(state, u));
+        t.add_user(state, foreign, *sid, u);
     }
     for (key, c) in &state.channels {
         if !c.name.starts_with('#') {
@@ -223,18 +211,126 @@ pub fn project(state: &State, foreign: &impl Foreign, opts: &ProjectOpts, now_ms
         );
     }
     for j in state.jupes.values() {
-        t.jupes.insert(
-            j.key(),
-            MJupe {
-                server: j.server.clone(),
-                active: j.active,
-                expire: j.expire_ms / 1000,
-                lastmod: j.lastmod.wall_ms / 1000,
-                reason: j.reason.clone(),
-            },
-        );
+        t.jupes.insert(j.key(), project_jupe(j));
     }
     t
+}
+
+/// The part of [`project`] that `scope` names ([`crate::scope`]): the servers whole; the named users (with all their
+/// channels); each named channel whole, with its members' numerics in `sessions` (members not named get no `MUser`);
+/// the named jupes. No G-lines: a change that sets one may remove any user it matches, so the border diffs it whole.
+/// `skipped` holds the named users that cannot be shown.
+pub fn project_scoped(
+    state: &State,
+    foreign: &impl Foreign,
+    opts: &ProjectOpts,
+    scope: &DiffScope,
+) -> Target {
+    let mut t = Target {
+        servers: mesh_servers(state),
+        ..Target::default()
+    };
+    for sid in &scope.users {
+        let Some(u) = state.users.get(sid) else {
+            continue;
+        };
+        if let Some(n) = t.add_user(state, foreign, *sid, u) {
+            let channels = u.channels.iter().filter(|k| {
+                state
+                    .channels
+                    .get(*k)
+                    .is_some_and(|c| c.name.starts_with('#') && c.members.contains_key(sid))
+            });
+            if let Some(mu) = t.users.get_mut(&n) {
+                mu.channels.extend(channels.cloned());
+            }
+        }
+    }
+    for key in &scope.channels {
+        let Some(c) = state.channels.get(key).filter(|c| c.name.starts_with('#')) else {
+            continue;
+        };
+        for sid in c.members.keys() {
+            if t.sessions.contains_key(sid) || t.skipped.contains(sid) {
+                continue;
+            }
+            if let Some(u) = state.users.get(sid)
+                && let Some(n) = shown_numeric(state, foreign, &t.servers, *sid, u)
+            {
+                t.sessions.insert(*sid, n);
+            }
+        }
+        if let Some(pc) = project_channel(c, &t.sessions, opts) {
+            t.channels.insert(key.clone(), pc);
+        }
+    }
+    for key in &scope.jupes {
+        if let Some(j) = state.jupes.get(key) {
+            t.jupes.insert(key.clone(), project_jupe(j));
+        }
+    }
+    t
+}
+
+impl Target {
+    /// Adds mesh user `sid` as `project` shows it: a foreign user's numeric in `sessions`; one of ours also in `users`
+    /// (without its channels), unless it cannot be shown (`skipped`). Returns our numnick for it.
+    fn add_user(
+        &mut self,
+        state: &State,
+        foreign: &impl Foreign,
+        sid: SessionId,
+        u: &User,
+    ) -> Option<ClientNumeric> {
+        if let Some(n) = foreign.foreign_numeric(sid, u) {
+            self.sessions.insert(sid, n);
+            return None;
+        }
+        let Some(n) = ours_numeric(state, &self.servers, sid, u) else {
+            self.skipped.insert(sid);
+            return None;
+        };
+        self.sessions.insert(sid, n);
+        self.users.insert(n, project_user(state, u));
+        Some(n)
+    }
+}
+
+/// The numeric under which `project` shows mesh user `sid` (with the shown `servers`): a foreign user's own, else our
+/// numnick for it; `None` when it cannot be shown (a nick longer than [`NICKLEN`], a server not shown).
+pub fn shown_numeric(
+    state: &State,
+    foreign: &impl Foreign,
+    servers: &BTreeMap<ServerNumeric, MServer>,
+    sid: SessionId,
+    u: &User,
+) -> Option<ClientNumeric> {
+    foreign
+        .foreign_numeric(sid, u)
+        .or_else(|| ours_numeric(state, servers, sid, u))
+}
+
+/// Our numnick for mesh user `sid`, if it can be shown to P10.
+fn ours_numeric(
+    state: &State,
+    servers: &BTreeMap<ServerNumeric, MServer>,
+    sid: SessionId,
+    u: &User,
+) -> Option<ClientNumeric> {
+    if u.nick.len() > NICKLEN {
+        return None;
+    }
+    numnick_of(state, sid).filter(|n| servers.contains_key(&n.server))
+}
+
+fn project_jupe(j: &ircu3_core::state::Jupe) -> MJupe {
+    MJupe {
+        server: j.server.clone(),
+        active: j.active,
+        expire: j.expire_ms / 1000,
+        lastmod: j.lastmod.wall_ms / 1000,
+        reason: j.reason.clone(),
+    }
 }
 
 /// A mesh user as P10 sees it (umode letters of P11.md §15.2; `+o` only for a network-wide operator, or a service's

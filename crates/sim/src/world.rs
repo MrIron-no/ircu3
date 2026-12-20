@@ -1469,7 +1469,7 @@ impl World {
             Output::Confirmed { request: None, .. }
             | Output::ConfirmTimeout { request: None, .. } => {}
             Output::Refused { request, .. } => self.record(request, output),
-            Output::Deliver { message } => self
+            Output::Deliver { message, .. } => self
                 .delivered
                 .entry(name.to_string())
                 .or_default()

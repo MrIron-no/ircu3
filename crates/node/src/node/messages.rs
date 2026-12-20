@@ -17,8 +17,9 @@ use crate::msgbuf::{Offered, Released};
 /// Messages released before a later event of the current `handle` call ([`Node::release_before_insert`]).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Early {
-    /// In release order: per origin in `msg_seq` order.
-    delivered: Vec<Message>,
+    /// In release order (per origin in `msg_seq` order), each with the index in the call's inserted events of the
+    /// first one it came before (`Output::Deliver::before`).
+    delivered: Vec<(Message, u32)>,
     /// Per released message (`origin`, `msg_seq`), what the state held for it at its release.
     seen: BTreeMap<(OriginId, u64), Seen>,
 }
@@ -54,8 +55,17 @@ impl Node {
         let released = self.release_ready();
         let early = std::mem::take(&mut self.early);
         self.at_release = changed_since(self.log.state(), self.me.server, early.seen);
-        for message in early.delivered.into_iter().chain(released) {
-            self.out.push(Output::Deliver { message });
+        for (message, before) in early.delivered {
+            self.out.push(Output::Deliver {
+                message,
+                before: Some(before),
+            });
+        }
+        for message in released {
+            self.out.push(Output::Deliver {
+                message,
+                before: None,
+            });
         }
     }
 
@@ -89,7 +99,11 @@ impl Node {
             };
             self.early.seen.insert((m.origin, m.msg_seq), seen);
         }
-        self.early.delivered.extend(released);
+        // The index the next inserted event takes in `StateChanged::inserted`.
+        let before = u32::try_from(self.changes.inserted.len()).unwrap_or(u32::MAX);
+        self.early
+            .delivered
+            .extend(released.into_iter().map(|m| (m, before)));
     }
 
     /// `MsgBuf::release` with this node's log, visible set and timeouts, its counters counted.
@@ -164,7 +178,10 @@ impl Node {
             tags,
         };
         let frame = Frame::Message(message.clone());
-        self.out.push(Output::Deliver { message });
+        self.out.push(Output::Deliver {
+            message,
+            before: None,
+        });
         self.flood_message(&frame, None);
     }
 
