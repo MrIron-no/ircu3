@@ -659,6 +659,15 @@ impl SimP10Peer {
                 }
                 return;
             }
+            Body::Other {
+                command: Command::Stats,
+                params,
+            } => {
+                if let Some(Source::User(asker)) = m.source {
+                    self.ms_stats(asker, params);
+                }
+                return;
+            }
             _ => {}
         }
         // State before, for the bounces.
@@ -1011,6 +1020,21 @@ impl SimP10Peer {
         for line in lines {
             self.raw(line);
         }
+    }
+
+    /// ircu2's `ms_stats` for an `R <query> <server> [param]` aimed at one of our servers: `STATS u` (`242`, as
+    /// `stats_uptime`) and any query's `219 <query> :End of /STATS report`.
+    fn ms_stats(&mut self, asker: ClientNumeric, params: &[String]) {
+        let (Some(query), Some(target)) = (params.first(), params.get(1)) else {
+            return;
+        };
+        let Some(yy) = self.mirror.find_server(target) else {
+            return;
+        };
+        if query == "u" {
+            self.raw(format!("{yy} 242 {asker} :Server Up 0 days, 0:00:00"));
+        }
+        self.raw(format!("{yy} 219 {asker} {query} :End of /STATS report"));
     }
 
     /// A relayed SASL step for the [`SaslService`] (`cservice::doXQSASL`, `PLAIN` only).

@@ -2761,6 +2761,40 @@ fn queries_to_a_p10_server_go_over_the_link() {
     );
 }
 
+/// A target with `*` is a server mask (ircu2's `hunt_server_cmd` and `find_match_server`): a mask no mesh server
+/// matches names the first P10 server it matches, the peer or a server behind it, for every query that takes a
+/// `<server>` target; the query goes to that server's numeric. A mask matching nothing is `402`.
+#[test]
+fn server_masks_reach_p10_servers() {
+    let mut b = B::new();
+    b.set_his(crate::config::HisConfig::off("testnet"));
+    let (alice, _) = b.client(1, "alice");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("Az OM ABAAA +o");
+    b.take_link();
+    b.take(alice);
+    for (cmd, want) in [
+        ("STATS u serv*", "ABAAA R u :Az"),
+        ("STATS c fake.p10.*", "ABAAA R c :BA"),
+        ("WHOIS *.p10.example X", "ABAAA W BA :X"),
+        ("VERSION services.*", "ABAAA V :Az"),
+        ("TIME *.p10.*", "ABAAA TI :BA"),
+        ("ADMIN serv*", "ABAAA AD :Az"),
+        ("MOTD serv*", "ABAAA MO :Az"),
+        ("LUSERS * serv*", "ABAAA LU * :Az"),
+        ("INFO serv*", "ABAAA F :Az"),
+    ] {
+        b.send(alice, cmd);
+        assert_eq!(b.take_link(), [want], "{cmd}");
+    }
+    b.advance(b.now_ms + 20_000);
+    b.take(alice);
+    let lines = b.cmd(alice, "STATS u nowhere.*");
+    assert!(has(&lines, " 402 alice nowhere.* "), "{lines:?}");
+    assert!(b.take_link().is_empty());
+}
+
 /// A client of another member asking a P10 server: its server sends the query to the border, which
 /// asks the peer and answers with the collected numerics.
 #[test]

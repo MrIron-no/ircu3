@@ -2679,6 +2679,69 @@ fn p10_remote_whois_of_p10_user() {
     remote_whois_of_p10_user(28);
 }
 
+/// A mesh operator on a member other than the gateway asks P10 servers for `STATS` by name, by a mask (ircu2's
+/// `hunt_server_cmd` takes the first server `find_match_server` matches, the peer's servers included), and by one of
+/// their users' nicks: the border sends `R <query> <server>` from the asker's numnick to the server named, and the
+/// server's numerics and `219` come back to the asker on its own member. A mask nothing matches is `402`.
+fn remote_stats_of_p10_servers(seed: u64) -> [u8; 32] {
+    let mut w = world_with(seed, "h1", oper_options());
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    w.with_p10_peer(|p, now| {
+        p.add_user(Some(sn(LEAF_NUM)), &NewUser::plain("carol"), now);
+    });
+    settle(&mut w, seed, "remote_stats_of_p10_servers: linked");
+    let op = oper(&mut w, "h2", "oph2");
+    settle(&mut w, seed, "remote_stats_of_p10_servers: oper");
+    let num = w
+        .p10_peer()
+        .expect("peer")
+        .user("oph2")
+        .expect("oph2 on the tree");
+    for (to, query, server, num_of) in [
+        (HUB, "u", HUB, HUB_NUM),
+        ("leaf.p10.*", "u", LEAF, LEAF_NUM),
+        ("*.p10.test", "l", HUB, HUB_NUM),
+        ("carol", "u", LEAF, LEAF_NUM),
+    ] {
+        let before = w.p10_peer().expect("peer").received.len();
+        let lines = lines_after(&mut w, op, &format!("STATS {query} {to}"), 1_000);
+        let peer = w.p10_peer().expect("peer");
+        let asked = format!("{num} R {query} :{}", sn(num_of));
+        assert!(
+            peer.received[before..].contains(&asked),
+            "seed {seed}: STATS {query} {to}: {asked} not sent: {:?}; oph2 got {lines:?}",
+            &peer.received[before..]
+        );
+        if query == "u" {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with(&format!(":{server} 242 oph2 :Server Up "))),
+                "seed {seed}: STATS {query} {to}: {lines:?}"
+            );
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| *l == format!(":{server} 219 oph2 {query} :End of /STATS report")),
+            "seed {seed}: STATS {query} {to}: {lines:?}"
+        );
+    }
+    let lines = lines_after(&mut w, op, "STATS u nowhere.*", 1_000);
+    assert!(
+        lines.iter().any(|l| l.contains(" 402 oph2 nowhere.* ")),
+        "seed {seed}: {lines:?}"
+    );
+    settle(&mut w, seed, "remote_stats_of_p10_servers");
+    w.trace_hash()
+}
+
+#[test]
+fn p10_remote_stats_of_p10_servers() {
+    remote_stats_of_p10_servers(29);
+}
+
 #[test]
 fn p10_burst_both_ways() {
     burst_both_ways(1);

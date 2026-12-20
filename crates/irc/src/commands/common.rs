@@ -115,7 +115,7 @@ pub(crate) enum Hunted {
 /// IRCu's `hunt_server_cmd` for a local user: no target is this server; `must_be_oper` refuses any target with
 /// `481` unless the client is an operator on this server; a target without `*` is this server's name, a visible mesh
 /// server's name, a visible user's nick (its server) or a P10 server's name, in that order; a target with `*` the
-/// first server name matching it; else `402`.
+/// first mesh server name matching it, else the first P10 server name matching it; else `402`.
 pub(crate) fn hunt_server(server: &Server, conn: ConnId, to: &str, must_be_oper: bool) -> Hunted {
     let (s, nick) = (&server.config().server_name, server.nick_of(conn));
     if to.is_empty() {
@@ -133,9 +133,20 @@ pub(crate) fn hunt_server(server: &Server, conn: ConnId, to: &str, must_be_oper:
             .filter(|id| *id != me),
     );
     let found = if to.contains('*') {
+        // ircu2's `find_match_server` matches every server it knows; the mesh's come first here, then the P10
+        // side's (the peer and the servers behind it).
         let mask = casefold_rfc1459(&collapse_stars(to));
-        servers
-            .find(|id| mask_matches_folded(&mask, &casefold_rfc1459(&server.server_name_of(*id))))
+        let matches = |name: &str| mask_matches_folded(&mask, &casefold_rfc1459(name));
+        match servers.find(|id| matches(&server.server_name_of(*id))) {
+            Some(id) => Some(id),
+            None => {
+                let state = server.state();
+                if let Some(p) = state.p10.servers.values().find(|p| matches(&p.name)) {
+                    return Hunted::P10(p.name.clone());
+                }
+                None
+            }
+        }
     } else {
         // This server, then the mesh's servers, before any user or P10 server: a P10 name never shadows a mesh
         // server's (the border also refuses such names).
