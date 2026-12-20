@@ -455,41 +455,50 @@ async fn viewers_read_but_never_edit_or_apply() {
 }
 
 #[tokio::test]
-async fn without_the_key_or_with_another_key_drafts_work_but_apply_is_disabled() {
-    for (tag, key, reason) in [
-        ("nokey", None, "no network admin key"),
-        (
-            "otherkey",
-            Some([9u8; 32]),
-            "is not the running config's admin_key",
-        ),
-    ] {
-        let env = env(tag, key).await;
-        let alice = Browser::login(&env.url, "alice").await;
-        let (_, v) = alice.get("/api/network/editor").await;
-        assert_eq!(v["apply"]["enabled"], false, "{tag}");
+async fn without_the_key_nothing_can_be_changed() {
+    let env = env("nokey", None).await;
+    let alice = Browser::login(&env.url, "alice").await;
+    let (status, v) = alice.get("/api/network/editor").await;
+    assert_eq!(status, StatusCode::OK, "the config is still shown: {v}");
+    assert_eq!(v["running"]["doc"]["network"]["name"], "testnet");
+    assert_eq!(v["can_edit"], false, "{v}");
+    assert_eq!(v["apply"]["enabled"], false);
+    for path in ["/api/network/draft/start", "/api/network/draft/paste"] {
+        let (status, v) = alice.post(path, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {v}");
         assert!(
-            v["apply"]["reasons"][0]
-                .as_str()
-                .is_some_and(|r| r.contains(reason)),
-            "{tag}: {v}"
+            v["error"].as_str().is_some_and(|e| e.contains("read-only")),
+            "{path}: {v}"
         );
-        alice.ok("/api/network/draft/start", json!({})).await;
-        alice
-            .edit(json!({"op": "set", "section": "jupe", "value": {"nick": ["X"]}}))
-            .await;
-        let r = alice.review().await;
-        assert_eq!(
-            r["diff"]["changes"].as_array().map(Vec::len),
-            Some(1),
-            "{tag}"
-        );
-        assert_eq!(r["apply"]["enabled"], false);
-        let (status, v) = alice.apply(false).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{tag}: {v}");
-        assert_eq!(v["outcome"], "disabled");
-        assert_eq!(env.hub.entries().len(), 1, "{tag}: nothing posted");
     }
+    let (status, _) = alice.get("/api/network/chain").await;
+    assert_eq!(status, StatusCode::OK, "history stays readable");
+    assert_eq!(env.hub.entries().len(), 1, "nothing posted");
+}
+
+#[tokio::test]
+async fn with_another_key_drafts_work_but_apply_is_disabled() {
+    let env = env("otherkey", Some([9u8; 32])).await;
+    let alice = Browser::login(&env.url, "alice").await;
+    let (_, v) = alice.get("/api/network/editor").await;
+    assert_eq!(v["apply"]["enabled"], false);
+    assert!(
+        v["apply"]["reasons"][0]
+            .as_str()
+            .is_some_and(|r| r.contains("is not the running config's admin_key")),
+        "{v}"
+    );
+    alice.ok("/api/network/draft/start", json!({})).await;
+    alice
+        .edit(json!({"op": "set", "section": "jupe", "value": {"nick": ["X"]}}))
+        .await;
+    let r = alice.review().await;
+    assert_eq!(r["diff"]["changes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(r["apply"]["enabled"], false);
+    let (status, v) = alice.apply(false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["outcome"], "disabled");
+    assert_eq!(env.hub.entries().len(), 1, "nothing posted");
 }
 
 #[tokio::test]

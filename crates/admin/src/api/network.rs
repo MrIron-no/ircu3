@@ -65,19 +65,34 @@ pub(super) fn routes() -> Router<App> {
 type Addr = Option<Extension<ClientAddr>>;
 
 fn can_edit(app: &App, s: &Session) -> bool {
-    s.role == Role::Admin && !app.inner.cfg.read_only
+    edit_refusal(app, s).is_none()
+}
+
+/// Why `s` may not edit the network config here, if it may not: only an admin of a writable ircu3-admin that holds
+/// a readable network admin key edits. Without the key ircu3-admin shows the mesh, the config and its history, and
+/// changes nothing.
+pub(crate) fn edit_refusal(app: &App, s: &Session) -> Option<&'static str> {
+    if s.role != Role::Admin {
+        Some("admins only")
+    } else if app.inner.cfg.read_only {
+        Some("this ircu3-admin is read-only (read_only = true)")
+    } else {
+        match &app.inner.cfg.network_admin_key {
+            None => Some(
+                "no network admin key: this ircu3-admin is read-only (set network_admin_key in admin.toml)",
+            ),
+            Some(path) if netadmin::read_secret(path).is_err() => {
+                Some("the network admin key cannot be read: this ircu3-admin is read-only")
+            }
+            Some(_) => None,
+        }
+    }
 }
 
 fn require_edit(app: &App, s: &Session) -> Result<(), Response> {
-    if s.role != Role::Admin {
-        Err(error(StatusCode::FORBIDDEN, "admins only"))
-    } else if app.inner.cfg.read_only {
-        Err(error(
-            StatusCode::FORBIDDEN,
-            "this ircu3-admin is read-only (read_only = true)",
-        ))
-    } else {
-        Ok(())
+    match edit_refusal(app, s) {
+        Some(why) => Err(error(StatusCode::FORBIDDEN, why)),
+        None => Ok(()),
     }
 }
 

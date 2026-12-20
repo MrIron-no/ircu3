@@ -136,7 +136,7 @@ async fn login_sets_a_strict_http_only_cookie_and_the_session_follows_it() {
     let body: Value = resp.json().await.expect("json");
     assert_eq!(body["user"], "alice");
     assert_eq!(body["role"], "admin");
-    assert_eq!(body["can_edit"], true);
+    assert_eq!(body["can_edit"], false, "no network admin key: read-only");
 
     let (cookie, _) = login(&url, "alice", "alice-pw").await;
     let resp = http()
@@ -417,7 +417,10 @@ async fn open_mode_has_one_implicit_read_only_session() {
         .await
         .expect("json");
     assert_eq!(s["role"], "admin");
-    assert_eq!(s["can_edit"], true);
+    assert_eq!(
+        s["can_edit"], false,
+        "writable, but no network admin key: read-only"
+    );
 }
 
 #[tokio::test]

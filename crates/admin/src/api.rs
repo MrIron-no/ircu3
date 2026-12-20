@@ -349,7 +349,7 @@ fn session_json(app: &App, s: &Session) -> serde_json::Value {
         "csrf": s.csrf,
         "logins": !cfg.users.is_empty(),
         "read_only": cfg.read_only,
-        "can_edit": s.role == Role::Admin && !cfg.read_only,
+        "can_edit": network::edit_refusal(app, s).is_none(),
         "hub_url": app.inner.hub.base(),
         "audit": app.inner.audit.enabled(),
         "network_admin_key": cfg.network_admin_key.is_some(),

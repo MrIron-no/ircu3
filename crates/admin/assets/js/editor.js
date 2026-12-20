@@ -125,7 +125,9 @@ function banners(v) {
     out.push(alert("info", "The hub runs no signed config yet. Sign the network's first config with ", h("code", {}, "ircd network sign"), " and post it with netconfig-deploy; then edit it here."));
   }
   if (!v.can_edit) {
-    out.push(alert("info", "You can read the config and its history here; only admins of a writable ircu3-admin edit it."));
+    out.push(alert("info", st.env.session.network_admin_key
+      ? "You can read the config and its history here; only admins of a writable ircu3-admin edit it."
+      : "No network admin key is configured, so this ircu3-admin is read-only: you can read the config and its history here. Set network_admin_key in admin.toml to edit."));
   } else if (!v.apply.enabled) {
     out.push(alert("warn", h("b", {}, "Sign and apply is disabled. "), v.apply.reasons.join(" "),
       " Drafts, the paste and the review still work."));

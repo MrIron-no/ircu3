@@ -1366,7 +1366,7 @@ network admin key. To let it sign, copy the key file (`ircd network keygen`) to 
 | `public_name` | none | Host names the UI may be reached by besides IP addresses and `localhost` (a list); every other `Host` is refused. |
 | `hub_url` | required | The hub's admin API, e.g. `http://127.0.0.1:8080`. Must be a loopback address unless `allow_remote_hub = true`, and an IP address in any case (the admin API refuses host names). |
 | `hub_token_file` | none | A file holding the hub's `admin_token` (mode 0600), sent as `Authorization: Bearer`. |
-| `network_admin_key` | none | The network admin key file (mode 0600), read for each "Sign and apply". Never sent to the browser or the hub. Without it, or when its public key is not the running config's `admin_key`, drafts and reviews work and apply is disabled. |
+| `network_admin_key` | none | The network admin key file (mode 0600), read for each "Sign and apply". Never sent to the browser or the hub. Without it (or when it cannot be read) ircu3-admin is read-only: the mesh, the config and its history are shown and nothing can be changed. When its public key is not the running config's `admin_key`, drafts and reviews work and apply is disabled. |
 | `audit_log` | none | The audit log, JSON lines, appended (mode 0600). Without it nothing is recorded. |
 | `layout_file` | none | Where each user's map positions are kept (JSON). Without it they last until a restart. |
 | `read_only` | `false` | Nothing may be changed through the UI. |
