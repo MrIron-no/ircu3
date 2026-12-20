@@ -1,23 +1,23 @@
-//! Link reports (mesh protocol 5): each server's account of its link neighbours, in its topology, reaches every
-//! other server through the beacon digests, so one server's summary explains every link. Servers of protocol 4 link
-//! with protocol 5 ones at 4, never see a report, and do not keep a relayed report from reaching protocol 5 servers.
+//! Link reports: each server's account of its link neighbours, in its topology, reaches every other server through
+//! the beacon digests, so one server's summary explains every link, whatever protocol each link speaks.
 
 use super::*;
 use crate::frame::{DialStep, HoldReport, ProtocolVersion};
 use crate::io::HoldCause;
 use crate::summary::{SummaryLinkReport, SummaryMeshServer, summarize};
 
-const OLD: ProtocolRange = ProtocolRange {
-    min: ProtocolVersion::V4,
-    max: ProtocolVersion::V4,
+/// A build that also speaks the test-only protocol after the current one.
+const NEXT: ProtocolRange = ProtocolRange {
+    min: ProtocolVersion::V1,
+    max: ProtocolVersion::TEST_NEXT,
 };
 
-/// `n` fully configured members, the nodes in `old` speaking only protocol 4, linked along `edges`, then ticked
-/// to 3 s.
-fn mesh(n: u32, old: &[usize], edges: &[(usize, usize)]) -> Mesh {
+/// `n` fully configured members, the nodes in `next` speaking the test protocol too, linked along `edges`, then
+/// ticked to 3 s.
+fn mesh(n: u32, next: &[usize], edges: &[(usize, usize)]) -> Mesh {
     let mut m = Mesh::new(n, &[]);
-    for &i in old {
-        m.nodes[i].set_protocols(OLD);
+    for &i in next {
+        m.nodes[i].set_protocols(NEXT);
     }
     for &(a, b) in edges {
         m.connect(a, b);
@@ -159,12 +159,11 @@ fn a_redialled_peer_does_not_resend_the_topology_every_tick() {
     assert_eq!(failures(&m), Some(13), "refreshed");
 }
 
-/// A mixed mesh during a rolling upgrade: hub3 still runs a protocol 4 build. Its links run at protocol 4 and close
-/// on nothing (it never gets a digest it cannot read, relayed reports included), hub1 shows reports for the
-/// protocol 5 servers and none for hub3, and hub3's own view of the mesh is as before.
+/// A mixed mesh during a rolling upgrade: hub1 and hub2 run a build of the next protocol and link at it, hub3 links
+/// with both at protocol 1. Nothing closes, and every server's reports reach every other one over either protocol.
 #[test]
-fn a_protocol_4_member_links_and_reports_nothing() {
-    let mut m = mesh(3, &[2], &[(0, 1), (0, 2), (1, 2)]);
+fn a_mixed_mesh_carries_reports_over_every_link() {
+    let mut m = mesh(3, &[0, 1], &[(0, 1), (0, 2), (1, 2)]);
     input_at(
         &mut m,
         1,
@@ -176,45 +175,19 @@ fn a_protocol_4_member_links_and_reports_nothing() {
     );
     tick_to(&mut m, 3_500, 6_000);
     assert!(m.closed.is_empty(), "{:?}", m.closed);
-    assert_eq!(link_protocols(&m.nodes[0]), [(2, Some(5)), (3, Some(4))]);
-    assert_eq!(link_protocols(&m.nodes[2]), [(1, Some(4)), (2, Some(4))]);
-    assert_eq!(seen(&m, 0, 3).link_reports, None, "a protocol 4 server");
-    assert!(seen(&m, 0, 3).links.is_some_and(|l| l.len() == 2));
-    assert_eq!(
-        report(&seen(&m, 0, 2), 3).dial.map(|d| d.step),
-        Some(DialStep::Identify)
-    );
-    // hub3 hears everyone's topology, without reports.
-    for id in [1, 2] {
-        let s = seen(&m, 2, id);
+    assert_eq!(link_protocols(&m.nodes[0]), [(2, Some(2)), (3, Some(1))]);
+    assert_eq!(link_protocols(&m.nodes[2]), [(1, Some(1)), (2, Some(1))]);
+    for (at, of) in [(0, 2), (0, 3), (2, 1), (2, 2)] {
+        let s = seen(&m, at, of);
         assert!(s.links.as_ref().is_some_and(|l| l.len() == 2), "{s:?}");
-        assert_eq!(s.link_reports, None);
+        assert!(s.link_reports.is_some(), "{at} sees {of}: {s:?}");
     }
+    assert_eq!(
+        report(&seen(&m, 2, 2), 3).dial.map(|d| d.step),
+        Some(DialStep::Identify),
+        "over protocol 1"
+    );
     for n in &m.nodes {
         assert_eq!(reachable(n), vec![1, 2, 3]);
     }
-}
-
-/// hub4's topology reaches hub1 through hub2, a protocol 4 server (without its reports), and through hub3 (with
-/// them): whichever comes first, hub1 ends up with the reports. Through hub2 alone it has none.
-#[test]
-fn reports_relayed_past_a_protocol_4_server_arrive_by_another_path() {
-    // hub1 - hub2 (protocol 4) - hub4, and later hub1 - hub3 - hub4.
-    let mut m = mesh(4, &[1], &[(0, 1), (1, 3)]);
-    assert!(m.closed.is_empty(), "{:?}", m.closed);
-    let hub4 = seen(&m, 0, 4);
-    assert!(hub4.links.is_some(), "{:?}", hub4.links);
-    assert_eq!(hub4.link_reports, None, "only through hub2");
-    m.connect(0, 2);
-    m.connect(2, 3);
-    m.run();
-    tick_to(&mut m, 3_500, 6_000);
-    assert!(m.closed.is_empty(), "{:?}", m.closed);
-    let hub4 = seen(&m, 0, 4);
-    assert!(report(&hub4, 2).since_ms.is_some(), "{hub4:?}");
-    assert!(report(&hub4, 3).since_ms.is_some(), "{hub4:?}");
-    assert_eq!(report(&hub4, 1).since_ms, None, "never linked to hub1");
-    // hub2 relays everything and reads every digest it gets.
-    assert_eq!(seen(&m, 1, 4).link_reports, None);
-    assert_eq!(seen(&m, 1, 3).link_reports, None);
 }

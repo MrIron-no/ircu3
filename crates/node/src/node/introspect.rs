@@ -67,7 +67,7 @@ impl Node {
                 peer: l.peer,
                 peer_incarnation: l.hello.as_ref().map(|h| h.incarnation),
                 established: l.hello.is_some(),
-                protocol: l.decoder.version().map(|v| v.0),
+                protocol: l.send_version().map(|v| v.0),
                 established_ms: l.established_wall_ms.filter(|_| l.hello.is_some()),
             })
             .collect()
@@ -217,6 +217,7 @@ impl Node {
             service_refused: log.service_refused,
             service_refused_local: node.service_refused_local,
             protocol_mismatches: node.protocol_mismatches,
+            protocol_switches: node.protocol_switches,
         }
     }
 }

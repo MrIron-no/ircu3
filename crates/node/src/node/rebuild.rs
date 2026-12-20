@@ -314,8 +314,9 @@ impl Node {
             }
             ChunkResult::Complete(bytes) => {
                 let provider = self.rebase.fetch_peer();
+                // The chunks were encoded at the version their frames came in (the serving end sends them at once).
                 let version = self
-                    .link_version(link)
+                    .link_received_version(link)
                     .expect("a chunk arrived on a negotiated link");
                 let old = self.history();
                 // The rollback check guards a config this node holds as the network's. A joining node holds none: its

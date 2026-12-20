@@ -375,18 +375,15 @@ lines follow the replayed channel state.
 
 The lease of a primary on a leaf, and the P10 gateway's hub lease (p10-border.md, "Hub lease"), rest on hub echoes of
 the server's own beacons. A beacon's `view` carries the echo, so a confirmation would otherwise arrive with the hub's
-next beacon, up to the idle interval later. Mesh protocol 4 therefore adds frame kind 12, `Echo { origin, branch,
+next beacon, up to the idle interval later. Mesh protocol 1 therefore has frame kind 12, `Echo { origin, branch,
 of }`: when a hub accepts a new beacon from the non-hub at the other end of the link, it answers at once with its own
 current origin, its branch and the beacon number. Echoes are never relayed. The receiver accepts one only from a link
 whose peer is `origin.server`, only if `origin` is that server's current origin and `branch` is its own branch, and
 records it as a beacon of that hub whose `view` echoes `of` (`lease::Echoes::note`). The beacon `view` echoes stay as
 the fallback.
 
-- **Rolling upgrades.** Protocol 3 builds close a link on an unknown frame kind, so an `Echo` never reaches one. The
-  protocol version is negotiated per link (each side offers `min..=max`; the build that added it spoke 3 and 4, current builds speak 4 and 5, so every link
-  carries `Echo`). A link
-  negotiated at 3 carries no `Echo` (`Frame::spoken_at`), and the protocol 3 decoder refuses kind 12. Against an
-  older hub the lease gets the beacon echoes only, with the old timing.
+- **Every link carries it.** `Echo` is part of protocol 1, the first protocol any release speaks, so every link
+  carries it.
 - **The lease stays sound.** The lease rests on what an echo proves, not on when it arrives: an echo of beacon `n` from
   hub `h` on our branch proves `h` had heard `n` while on our branch. An immediate echo proves the same fact as a
   beacon's view, under the same branch rule, so it gives the lease sooner but never longer. The takeover and removal

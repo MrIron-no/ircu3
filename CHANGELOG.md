@@ -4,7 +4,7 @@ All notable changes to ircu3 are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
-The first release. It starts at rules version 1 and speaks mesh protocols 4 and 5.
+The first release. It starts at rules version 1 and speaks mesh protocol 1.
 
 ### Added
 
@@ -17,8 +17,8 @@ The first release. It starts at rules version 1 and speaks mesh protocols 4 and 
   counts as confirmed, bounded replay buffers, and crash restart with a new incarnation and a snapshot fetch.
 - Rules versions: every change to replicated behaviour is gated by a numbered version that the network activates as a
   whole once every member supports it.
-- Rolling upgrades: the mesh protocol is negotiated per link (protocols 4 and 5; 4 adds the `Echo` frame, 5 the link
-  reports in beacon topologies).
+- Rolling upgrades: the mesh protocol is negotiated per link (this release speaks protocol 1), and after a hot upgrade
+  each link moves to the newest protocol both ends speak in-band, without a reconnect.
 - A mesh dashboard, an admin HTTP API and `GET /summary` and `GET /state` for operators.
 
 #### Netsplits

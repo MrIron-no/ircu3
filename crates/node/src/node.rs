@@ -18,7 +18,7 @@
 //! `inject` (inject ops and event creation), `activation` (rules gate wiring), `rebuild` (Readmits, restart events,
 //! snapshot adoption, history rebuild), `introspect` (snapshot, audit, counters), `heal` (split bookkeeping, Merge),
 //! `network` (network config), `hydra`, `resume`, `parity`, `p10` (the P10 border's batches), `messages`, `query`,
-//! `link_ctl` and `visibility`.
+//! `link_ctl`, `renegotiation` (moving a link to a higher protocol version in-band) and `visibility`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,7 +35,7 @@ use crate::ack::Acks;
 use crate::buffer::Buffer;
 use crate::config::{NetworkConfig, NodeConfig};
 use crate::delivery::Delivery;
-use crate::frame::{DialReport, FrameDecoder, Hello, ProtocolRange};
+use crate::frame::{DialReport, FrameDecoder, Hello, ProtocolRange, ProtocolVersion};
 use crate::io::{Input, LinkId, Output, Phase, TimerId};
 use crate::lease::{self, OwnBeacons};
 use crate::liveness::Liveness;
@@ -293,6 +293,17 @@ struct Link {
     /// included: the peer had observed that stamp when it sent it (`Node::unconfirmed_absent`). 0: none yet.
     #[serde(default)]
     relayed_wall_ms: u64,
+    /// In-band renegotiation of the link's protocol version (`node/renegotiation.rs`).
+    #[serde(default)]
+    renegotiation: renegotiation::Renegotiation,
+}
+
+impl Link {
+    /// The protocol version this end encodes the link's frames at: the one the decoder reads, or while a switch this
+    /// end accepted is pending, the version the link moves to. `None` before the preamble.
+    fn send_version(&self) -> Option<ProtocolVersion> {
+        self.decoder.switching_to().or(self.decoder.version())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +423,8 @@ struct NodeCounters {
     service_refused_local: u64,
     #[serde(default)]
     protocol_mismatches: u64,
+    #[serde(default)]
+    protocol_switches: u64,
 }
 
 fn settled_hub_lease() -> Option<u64> {
@@ -836,6 +849,7 @@ mod p10;
 mod parity;
 mod query;
 mod rebuild;
+mod renegotiation;
 mod resume;
 mod service;
 mod tick;

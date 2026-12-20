@@ -143,7 +143,7 @@ pub enum Input {
         hold_ms: u64,
     },
     /// The shell's dial of `peer` failed at `step` with `error`: counted for the link reports this node puts in its
-    /// topology (protocol 5, `frame::LinkReport::dial`) until a link to `peer` is established or `DialCleared`
+    /// topology (`frame::LinkReport::dial`) until a link to `peer` is established or `DialCleared`
     /// comes. The error is cut to `frame::MAX_DIAL_ERROR_BYTES`.
     DialFailed {
         peer: ServerId,
@@ -752,7 +752,8 @@ pub struct LinkInfo {
     pub peer: ServerId,
     pub peer_incarnation: Option<Incarnation>,
     pub established: bool,
-    /// The mesh protocol version negotiated with the peer; `None` while its preamble is awaited.
+    /// The mesh protocol version this server encodes the link's frames at: the one negotiated with the peer, or the
+    /// one an in-band renegotiation moved the link to; `None` while the peer's preamble is awaited.
     #[serde(default)]
     pub protocol: Option<u16>,
     /// Wall time (ms since the epoch) the link was established (the peer's Hello arrived); `None` while it is not,
@@ -947,6 +948,9 @@ pub struct Counters {
     /// Links closed because the peer's preamble named no protocol version this build speaks.
     #[serde(default)]
     pub protocol_mismatches: u64,
+    /// Links moved to a higher protocol version in-band (`node/renegotiation.rs`), counted by both ends.
+    #[serde(default)]
+    pub protocol_switches: u64,
 }
 
 /// A server of the soft split (split-semantics.md, "Soft split"): a `Partition` cut it off, and its users stay
@@ -1027,8 +1031,8 @@ pub struct LinkHold {
     pub remaining_ms: u64,
 }
 
-/// Why a peer's links are held down. Part of mesh protocol 5's link reports (`frame::HoldReport`, encoded as the
-/// variant's index): a new cause needs a new protocol version.
+/// Why a peer's links are held down. Part of the link reports (`frame::HoldReport`, encoded as the variant's index):
+/// a new cause needs a new protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HoldCause {
@@ -1060,7 +1064,7 @@ pub struct MeshServer {
     /// The servers it hears (its reachable set, itself left out).
     pub hears: Option<Vec<ServerId>>,
     /// Its account of each of its link neighbours, from its latest topology report (`frame::Topology::reports`);
-    /// `None` if that report had none (the server speaks protocol 4, or the report came through one that does).
+    /// `None` if that report had none.
     #[serde(default)]
     pub link_reports: Option<Vec<LinkReport>>,
 }

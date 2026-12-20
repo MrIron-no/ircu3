@@ -1246,12 +1246,11 @@ fn frame_decoder_rejects_malformed_streams_at_any_chunking() {
         (u32::MAX.to_be_bytes().to_vec(), "too-large"),
         (vec![0, 0, 0, 1, V, 1], "decode"),
         (vec![0, 0, 0, 0], "decode"),
-        // Version 1: a build from before the beacon digests.
-        (vec![0, 0, 0, 4, 1, 1, 0, 0], "bad-version"),
-        // Version 2: a build from before the version preamble.
+        // Any version but the negotiated one (5: a development build before protocol 1).
         (vec![0, 0, 0, 4, 2, 1, 0, 0], "bad-version"),
+        (vec![0, 0, 0, 4, 5, 1, 0, 0], "bad-version"),
         (vec![0, 0, 0, 4, V, 0, 0, 0], "unknown-kind"),
-        (vec![0, 0, 0, 4, V, 13, 0, 0], "unknown-kind"),
+        (vec![0, 0, 0, 4, V, 14, 0, 0], "unknown-kind"),
         (vec![0, 0, 0, 4, V, 255, 0, 0], "unknown-kind"),
         (vec![0, 0, 0, 5, V, 2, 0xff, 0xff, 0xff], "decode"),
     ];

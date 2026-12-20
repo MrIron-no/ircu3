@@ -12,13 +12,9 @@
 //! that revision yet. [`MeshBook`] keeps the latest entry and topology per origin for relaying and for the
 //! `/summary` mesh section, so one node can describe the whole mesh.
 //!
-//! **Link reports** (protocol 5, `frame::Topology::reports`) travel inside the topology and share its revision. A
-//! protocol 4 link carries the topology without them, so a server may first hold a revision without its reports (it
-//! came through a protocol 4 server) and later learn the same revision with them: it keeps the richer copy, and a
-//! protocol 5 link that carried the revision only without reports ([`LinkKnown`]) gets it again from a server that
-//! holds them. A change of the own reports that only moves a dial's failure count or a hold's end by a moment raises
-//! the revision at most every [`REPORT_REFRESH_MS`], so a peer redialled every few seconds does not resend the
-//! topology on every tick.
+//! **Link reports** (`frame::Topology::reports`) travel inside the topology and share its revision. A change of the
+//! own reports that only moves a dial's failure count or a hold's end by a moment raises the revision at most every
+//! [`REPORT_REFRESH_MS`], so a peer redialled every few seconds does not resend the topology on every tick.
 //!
 //! **Idle back-off.** A node with no activity (no event created or accepted, no message, no link, reachability
 //! or visibility change) for `beacon_idle_after_ms` ticks every `beacon_idle_interval_ms` instead of every
@@ -61,14 +57,11 @@ pub(crate) struct MeshBook {
     last_activity_ns: u64,
 }
 
-/// What a link has carried, either way: per origin the highest beacon number and topology revision, and the highest
-/// revision it carried with its link reports.
+/// What a link has carried, either way: per origin the highest beacon number and topology revision.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LinkKnown {
     beacons: BTreeMap<OriginId, u64>,
     topology: BTreeMap<OriginId, u64>,
-    #[serde(default)]
-    reported: BTreeMap<OriginId, u64>,
 }
 
 impl LinkKnown {
@@ -81,27 +74,12 @@ impl LinkKnown {
         if let Some(r) = &entry.report {
             let t = self.topology.entry(o).or_default();
             *t = (*t).max(r.topology_rev);
-            if r.topology.as_ref().is_some_and(|t| t.reports.is_some()) {
-                let t = self.reported.entry(o).or_default();
-                *t = (*t).max(r.topology_rev);
-            }
         }
     }
 
-    /// Whether the link should carry `origin`'s topology of revision `rev`: it has not carried that revision, or
-    /// (`link_reports`: a protocol 5 link) it carried it only without the link reports that `with_reports` says
-    /// the sender holds.
-    pub(crate) fn wants_topology(
-        &self,
-        origin: OriginId,
-        rev: u64,
-        with_reports: bool,
-        link_reports: bool,
-    ) -> bool {
+    /// Whether the link should carry `origin`'s topology of revision `rev`: it has not carried that revision.
+    pub(crate) fn wants_topology(&self, origin: OriginId, rev: u64) -> bool {
         rev > self.topology(origin)
-            || (link_reports
-                && with_reports
-                && rev > self.reported.get(&origin).copied().unwrap_or(0))
     }
 
     pub(crate) fn beacon(&self, o: OriginId) -> u64 {
@@ -114,17 +92,16 @@ impl LinkKnown {
 }
 
 impl MeshBook {
-    /// Stores an accepted entry (its topology apart, if it is not oversized and is newer than the one held, or the
-    /// same revision with the link reports the one held lacks).
+    /// Stores an accepted entry (its topology apart, if it is not oversized and is newer than the one held).
     pub(crate) fn record(&mut self, mut entry: DigestEntry) {
         let origin = entry.beacon.origin;
         if let Some(r) = entry.report.as_mut()
             && let Some(t) = r.topology.take()
             && within_limits(&t)
-            && self.topology.get(&origin).is_none_or(|(rev, held)| {
-                r.topology_rev > *rev
-                    || (r.topology_rev == *rev && held.reports.is_none() && t.reports.is_some())
-            })
+            && self
+                .topology
+                .get(&origin)
+                .is_none_or(|(rev, _)| r.topology_rev > *rev)
         {
             self.topology.insert(origin, (r.topology_rev, t));
         }
@@ -142,43 +119,19 @@ impl MeshBook {
     }
 
     /// The entry of `origin` for a link that has carried `known`, its topology attached if the link wants it
-    /// ([`LinkKnown::wants_topology`]; `link_reports`: the link speaks protocol 5); `None` if the link carried this
-    /// beacon already (or none is held).
-    pub(crate) fn entry_for(
-        &self,
-        origin: OriginId,
-        known: &LinkKnown,
-        link_reports: bool,
-    ) -> Option<DigestEntry> {
+    /// ([`LinkKnown::wants_topology`]); `None` if the link carried this beacon already (or none is held).
+    pub(crate) fn entry_for(&self, origin: OriginId, known: &LinkKnown) -> Option<DigestEntry> {
         let e = self.latest.get(&origin)?;
         if e.beacon.beacon_no <= known.beacon(origin) {
             return None;
         }
         let mut e = e.clone();
-        if let Some(r) = e.report.as_mut() {
-            let held = self.topology_at(origin, r.topology_rev);
-            let with_reports = held.is_some_and(|t| t.reports.is_some());
-            if known.wants_topology(origin, r.topology_rev, with_reports, link_reports) {
-                r.topology = held.cloned();
-            }
+        if let Some(r) = e.report.as_mut()
+            && known.wants_topology(origin, r.topology_rev)
+        {
+            r.topology = self.topology_at(origin, r.topology_rev).cloned();
         }
         Some(e)
-    }
-
-    /// A beacon seen before (not recorded again) whose topology carries the link reports the copy held of the same
-    /// revision lacks: that copy is replaced. The same beacon often arrives over several paths, the first through a
-    /// protocol 4 server.
-    pub(crate) fn enrich(&mut self, entry: &DigestEntry) {
-        let origin = entry.beacon.origin;
-        if let Some(r) = &entry.report
-            && let Some(t) = r.topology.as_ref().filter(|t| t.reports.is_some())
-            && let Some((rev, held)) = self.topology.get_mut(&origin)
-            && *rev == r.topology_rev
-            && held.reports.is_none()
-            && within_limits(t)
-        {
-            *held = t.clone();
-        }
     }
 
     /// Origins with an entry, ascending.
@@ -392,16 +345,16 @@ mod tests {
         let mut m = MeshBook::default();
         m.record(entry(o(2, 1), 1, 1, Some(topo(&[1]))));
         let mut link = LinkKnown::default();
-        let first = m.entry_for(o(2, 1), &link, true).expect("new");
+        let first = m.entry_for(o(2, 1), &link).expect("new");
         assert_eq!(
             first.report.as_ref().and_then(|r| r.topology.clone()),
             Some(topo(&[1]))
         );
         link.note(&first);
-        assert_eq!(m.entry_for(o(2, 1), &link, true), None, "carried");
+        assert_eq!(m.entry_for(o(2, 1), &link), None, "carried");
         // The next beacon, same topology revision: sent without it.
         m.record(entry(o(2, 1), 2, 1, None));
-        let second = m.entry_for(o(2, 1), &link, true).expect("newer beacon");
+        let second = m.entry_for(o(2, 1), &link).expect("newer beacon");
         assert_eq!(
             second.report.as_ref().and_then(|r| r.topology.clone()),
             None
@@ -410,7 +363,7 @@ mod tests {
         // A new revision goes out with its topology.
         link.note(&second);
         m.record(entry(o(2, 1), 3, 3, Some(topo(&[1, 3]))));
-        let third = m.entry_for(o(2, 1), &link, true).expect("newer");
+        let third = m.entry_for(o(2, 1), &link).expect("newer");
         assert_eq!(third.report.and_then(|r| r.topology), Some(topo(&[1, 3])));
     }
 
@@ -420,9 +373,9 @@ mod tests {
         link.note(&entry(o(2, 1), 5, 4, None));
         let mut m = MeshBook::default();
         m.record(entry(o(2, 1), 5, 4, Some(topo(&[3]))));
-        assert_eq!(m.entry_for(o(2, 1), &link, true), None);
+        assert_eq!(m.entry_for(o(2, 1), &link), None);
         m.record(entry(o(2, 1), 6, 4, None));
-        let e = m.entry_for(o(2, 1), &link, true).expect("newer");
+        let e = m.entry_for(o(2, 1), &link).expect("newer");
         assert_eq!(
             e.report.and_then(|r| r.topology),
             None,
@@ -444,67 +397,17 @@ mod tests {
         assert_eq!(m.topology(o(2, 1)), None);
     }
 
-    /// A revision first learned without its link reports (through a protocol 4 server) is replaced by the same
-    /// revision with them, never the other way round.
+    /// A topology with an oversized dial error is not kept.
     #[test]
-    fn the_same_revision_with_link_reports_replaces_one_without() {
+    fn an_oversized_topology_is_not_kept() {
         let mut m = MeshBook::default();
-        m.record(entry(o(2, 1), 1, 1, Some(topo(&[1]))));
-        m.record(entry(o(2, 1), 2, 1, Some(reported(&[1], 7, 1))));
-        assert_eq!(m.topology(o(2, 1)), Some(&reported(&[1], 7, 1)));
-        m.record(entry(o(2, 1), 3, 1, Some(topo(&[1]))));
-        assert_eq!(m.topology(o(2, 1)), Some(&reported(&[1], 7, 1)), "kept");
-        // An oversized error is not kept.
+        m.record(entry(o(2, 1), 1, 1, Some(reported(&[1], 7, 1))));
         let mut long = reported(&[1, 3], 7, 1);
         if let Some(d) = long.reports.as_mut().and_then(|r| r[1].dial.as_mut()) {
             d.error = "x".repeat(MAX_DIAL_ERROR_BYTES + 1);
         }
         m.record(entry(o(2, 1), 4, 4, Some(long)));
         assert_eq!(m.topology(o(2, 1)), Some(&reported(&[1], 7, 1)));
-    }
-
-    /// The same beacon over a second path, with the link reports the first copy lacked: they are kept.
-    #[test]
-    fn a_duplicate_beacon_brings_the_reports_of_its_revision() {
-        let mut m = MeshBook::default();
-        m.record(entry(o(2, 1), 1, 1, Some(topo(&[1]))));
-        m.enrich(&entry(o(2, 1), 1, 2, Some(reported(&[1, 3], 7, 1))));
-        assert_eq!(m.topology(o(2, 1)), Some(&topo(&[1])), "another revision");
-        m.enrich(&entry(o(2, 1), 1, 1, Some(reported(&[1], 7, 1))));
-        assert_eq!(m.topology(o(2, 1)), Some(&reported(&[1], 7, 1)));
-        m.enrich(&entry(o(2, 1), 1, 1, Some(reported(&[1], 9, 1))));
-        assert_eq!(
-            m.topology(o(2, 1)),
-            Some(&reported(&[1], 7, 1)),
-            "held with reports"
-        );
-    }
-
-    /// A protocol 5 link that carried a revision without its link reports gets it again from a server that holds
-    /// them; a protocol 4 link never does (it cannot carry them).
-    #[test]
-    fn a_link_that_carried_a_revision_without_reports_gets_them() {
-        let mut m = MeshBook::default();
-        m.record(entry(o(2, 1), 1, 1, Some(topo(&[1]))));
-        let mut link = LinkKnown::default();
-        link.note(&m.entry_for(o(2, 1), &link, true).expect("new"));
-        // The reports arrive with the next beacon, through another link.
-        m.record(entry(o(2, 1), 2, 1, Some(reported(&[1], 7, 1))));
-        let again = m.entry_for(o(2, 1), &link, true).expect("newer beacon");
-        assert_eq!(
-            again.report.as_ref().and_then(|r| r.topology.clone()),
-            Some(reported(&[1], 7, 1))
-        );
-        link.note(&again);
-        m.record(entry(o(2, 1), 3, 1, None));
-        let then = m.entry_for(o(2, 1), &link, true).expect("newer beacon");
-        assert_eq!(then.report.and_then(|r| r.topology), None, "carried now");
-        // A protocol 4 link that carried the revision does not get it again.
-        let mut v4 = LinkKnown::default();
-        v4.note(&entry(o(2, 1), 1, 1, Some(topo(&[1]))));
-        let e = m.entry_for(o(2, 1), &v4, false).expect("newer beacon");
-        assert_eq!(e.report.and_then(|r| r.topology), None);
-        assert!(v4.wants_topology(o(2, 1), 2, false, false));
     }
 
     /// A dial's failure count moving alone raises the own revision only every `REPORT_REFRESH_MS`; any other

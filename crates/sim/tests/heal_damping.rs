@@ -1,17 +1,14 @@
 //! Heal damping over repeated cut-offs, as a test network's milestone runs produce them: hub1 and the service member
-//! x (zero votes, linked to every hub, a protocol 4 build) cut off from hub2, hub3, leaf1 and leaf2 by a firewall
+//! x (zero votes, linked to every hub) cut off from hub2, hub3, leaf1 and leaf2 by a firewall
 //! (black holes, no reset) for 10 s, every 3 minutes. From the second cut-off on, each heal waits out its hold
 //! (`Split::heal_hold_ms`: 15 s, doubling up to `ping_freq`), and never much longer: every server shows every other
 //! one again within the hold plus a few seconds. Runs are deterministic per seed.
 
-use std::collections::BTreeMap;
-
 use ircu3_core::ids::ServerId;
 use ircu3_node::config::{LinkSpec, Member, NetworkConfig, NodeConfig, Role};
-use ircu3_node::frame::{ProtocolRange, ProtocolVersion};
 use ircu3_node::split::{HEAL_DAMP_BASE_MS, HEAL_DAMP_FORGET_MS};
 use ircu3_sim::net::Impairment;
-use ircu3_sim::{BOOT_MS, SimNodeSpec, World, WorldOptions, seed_range_capped};
+use ircu3_sim::{BOOT_MS, SimNodeSpec, World, seed_range_capped};
 
 const MS: u64 = 1_000_000;
 
@@ -81,19 +78,7 @@ fn world(seed: u64) -> World {
         .iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
-    let old = ProtocolRange {
-        min: ProtocolVersion::V4,
-        max: ProtocolVersion::V4,
-    };
-    let mut w = World::with_options(
-        seed,
-        specs,
-        links,
-        WorldOptions {
-            protocols: BTreeMap::from([("x".to_string(), old)]),
-            ..WorldOptions::default()
-        },
-    );
+    let mut w = World::new(seed, specs, links);
     w.run_for_ms(BOOT_MS + 5_000);
     w
 }

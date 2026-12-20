@@ -202,23 +202,46 @@ per-server edit.
 
 The first thing each end of a link sends, before any frame, is a **preamble**: the magic `MESH`, the lowest and
 highest mesh protocol version it speaks, and its build name (for diagnostics). The preamble layout never changes, so
-any two builds can read each other's. Each side picks the highest version both speak and the link uses only that
-version from then on. If the ranges do not overlap, the link is refused and the reason is logged.
+any two builds can read each other's. Each side picks the highest version both speak and the link uses that version.
+If the ranges do not overlap, the link is refused and the reason is logged.
 
-A build speaks its own protocol version and the one before it, so a network is upgraded one server at a time:
-old and new builds link at the old version until the last server is upgraded.
+This build speaks **protocol 1**: the preamble and frame kinds 1 to 13 below, with the `Echo` frame and link reports.
 
-| Protocol | Adds |
-| --- | --- |
-| 3 | The preamble itself, and frame kinds 1 to 11. No longer spoken. |
-| 4 | Frame kind 12, **Echo** (below). |
-| 5 | **Link reports** in the topology a `Digest` carries (below). On a link negotiated at 4 digests are sent in the protocol 4 layout, without them. |
-
-This build speaks protocols 4 and 5.
+**The version rule.** A build that introduces a new protocol also speaks the one before it, so a network is upgraded
+one server at a time: old and new builds link at the old version, and links between upgraded servers use the new
+one. A server that is hot upgraded (`ircd upgrade`) keeps every link with the version it negotiated, and moves each
+link to the newest version both ends speak by itself, without dropping it (below).
 
 The mesh protocol version (how bytes travel on a link) and the rules version (what the servers apply to state) are
 independent. After the preamble every frame is a length, the protocol version byte, a kind byte and a body, at most
-1 MiB.
+1 MiB. The version byte names the layout of that one frame, which is what lets a link change version between two
+frames.
+
+### Renegotiation after a hot upgrade
+
+A link handed over to a new process keeps its version, but the new build may speak a newer one. The link then moves
+up in-band with frame kind 13, `Protocol`:
+
+1. **Offer.** An end whose range changed since the peer heard it (in its preamble or an earlier offer) sends, while
+   the link runs below its own highest version, an `Offer` with its range. Without an answer it offers again after
+   1, 2, 4 and 8 s, five offers at most. Any answer ends the round.
+2. **Accept.** A peer that speaks a common version above the link's answers `Accept` with the highest one, as the
+   preambles would have chosen it. The accept is sent at the old version; every frame after it at the new one. A
+   peer that cannot go higher answers with an offer of its own range if the offer names a version above its highest
+   (so the offering end stops offering), and otherwise ignores the offer.
+3. **Switch.** The offering end reads the accept and from then on reads and writes the new version. The accepting end
+   reads either version until the first frame of the new one arrives: the offering end may have sent frames at the
+   old version before it read the accept, but none after.
+
+Each frame names its version, so the switch falls exactly between two frames on each direction of the link and no
+frame is read in the wrong layout. When both ends offer at once (both were upgraded), each accepts the other's offer
+with the same version and reads the other's accept as the end of its own switch. A link never moves down in-band: an
+offer that would not raise it is not accepted, and an accept below the link's version, or of a version the receiver
+does not speak, closes the link. A link that drops mid-switch is redialled and negotiates from the preambles as any
+new link does. A hot upgrade during a pending switch carries the switch with the link; the successor completes it.
+
+With protocol 1 the only version, nothing switches yet; the mechanism is part of protocol 1 so that every build can
+move to the next protocol without a reconnect.
 
 ### Frame kinds
 
@@ -227,13 +250,14 @@ independent. After the preamble every frame is a length, the protocol version by
 | 1 | `Hello` | First frame after the preamble: who this server is, its incarnation, the rules versions it supports and has active, which events it holds per origin, whether it is ready, and which branch it is on (section 6). |
 | 2 | `Event` | One state-changing event of the log. |
 | 3 | `Ack` | The receiver holds this event contiguously; the sender may count it durable. |
-| 4 | `Digest` | Beacons (heartbeats) of any number of servers, each with a short report about that server: its beacon interval, a digest of its state and, when it changed, its links, the servers it hears and (protocol 5) its link reports. |
+| 4 | `Digest` | Beacons (heartbeats) of any number of servers, each with a short report about that server: its beacon interval, a digest of its state and, when it changed, its links, the servers it hears and its link reports. |
 | 5 | `ReplayRequest` | Ask the peer for events the receiver is missing. |
 | 6, 7 | `SnapshotRequest`, `Snapshot` | A state snapshot in chunks, and also the side states a merge needs. |
 | 8 | `Bye` | The sender is closing this link, with a reason (`shutdown` for a clean shutdown). |
 | 9 | `Message` | A client message (`PRIVMSG`, `NOTICE`, ...) flooded outside the log. |
 | 10, 11 | `Query`, `QueryReply` | A remote query (`WHOIS`, `ADMIN`, `INFO`, ...) flooded towards a server, and its answer. |
-| 12 | `Echo` | Protocol 4: a hub's immediate acknowledgement of a beacon it just received from the server at the other end of the link. Never relayed. |
+| 12 | `Echo` | A hub's immediate acknowledgement of a beacon it just received from the server at the other end of the link. Never relayed. |
+| 13 | `Protocol` | Renegotiation of the link's protocol version: an `Offer` of the sender's range or an `Accept` of a version (above). Never relayed. |
 
 On connect, the two sides send `Hello`, then exchange the events the other lacks according to the `Hello`'s record of
 what each holds. A reconnect is a replay of the difference, not a new burst.
@@ -250,7 +274,7 @@ in the log. They are used for three things:
   receivers stretch their timeouts to match, so an idle network does not chatter.
 - **Finality.** The frontiers in the beacons give the watermark W (section 4).
 - **Leases.** A hub confirms a non-hub server by echoing its beacon number, either in its own next beacon or, at
-  protocol 4, at once in an `Echo` frame. The Hydra lease and the P10 gateway's link depend on that confirmation.
+  at once in an `Echo` frame. The Hydra lease and the P10 gateway's link depend on that confirmation.
   An echo proves only that the hub had heard the beacon, so it can safely arrive late.
 
 With its beacon a server reports its **topology**: its direct links (established, or TLS up with the `Hello`
@@ -258,9 +282,9 @@ awaited) and the servers it hears. The topology has a revision, the beacon numbe
 each link once per revision; a link that carried the revision gets only the beacon. One server's view of the
 topologies is enough to draw the whole mesh (`GET /summary`, the admin map).
 
-### Link reports (protocol 5)
+### Link reports
 
-From protocol 5 on, the topology also carries the server's **link reports**: one per link neighbour (each server
+The topology also carries the server's **link reports**: one per link neighbour (each server
 the signed configuration links it to, and any other it has a link to), saying why that link is in its state.
 
 | Field | Meaning |
@@ -277,20 +301,8 @@ does not resend the topology on every beacon. A healthy hub of seven members wit
 its topology (2 bytes, then 9 per neighbour), once per change; a hold adds 7 bytes and a failing dial at most
 about 106. The beacon sent on every interval does not grow.
 
-**Negotiation and compatibility.** A protocol 4 server refuses any trailing bytes in a frame body, so it cannot
-skip a longer topology: the link reports go only to links that negotiated protocol 5. On a protocol 4 link a digest is
-encoded exactly as protocol 4 lays it out, its topologies without reports, and nothing else of protocol 4 changes.
-A topology received on a protocol 4 link has no reports, so one relayed from a protocol 5 server through a protocol 4
-server arrives without them. A server keeps the copy of a revision that has its reports: when the same revision
-arrives with them later, on another path, it replaces the one without, and a protocol 5 link that carried the revision
-only without its reports gets it once more from a server that holds them. So in a mixed mesh every protocol 5 server
-learns the reports of every protocol 5 server reachable over protocol 5 links, and a protocol 4 server sees and relays
-the mesh exactly as before. Neither the rules version nor the replicated state changes.
-
-A hot reload carries each link over with the protocol it negotiated, so links between servers that were hot upgraded
-carry link reports once they are next established. The admin map shows a server's hold-downs and failing dials
-from its link reports, and "not in its link report" for a server that sends none (a protocol 4 server, or one heard
-only through one).
+The admin map shows a server's hold-downs and failing dials from its link reports, and "not in its link report" for a
+server whose reports it has not heard yet.
 
 ### Link timers
 
@@ -643,7 +655,7 @@ whose owner is one server.
   move a session, which comes back at the heal. When several standbys qualify, a hash of the session spreads the
   choice.
 - **The lease.** A primary on a leaf accepts commands only while it holds a **lease**: a hub that the session's
-  uplinks include has confirmed it recently, by an echo of its beacon (an `Echo` frame at protocol 4). The lease is
+  uplinks include has confirmed it recently, by an echo of its beacon (an `Echo` frame). The lease is
   `hydra_lease_ms` (3 s) long from the beacon's send time and is kept shorter than the time the mesh needs to
   partition the leaf off, so the old primary stops before another side can promote a standby. A primary on a hub of
   its own uplinks needs no lease. The server that takes a session over waits for the old primary's lease to have run
@@ -785,7 +797,7 @@ Details: [gateway.md](gateway.md) (setup, compatibility, numerics, hub lease and
 
 **Digest.** The frame that carries beacons, each with a short report about its sender.
 
-**Echo.** A hub's immediate acknowledgement of a beacon it just received (frame kind 12, protocol 4). Evidence for leases.
+**Echo.** A hub's immediate acknowledgement of a beacon it just received (frame kind 12). Evidence for leases.
 
 **Event.** A state-changing, stamped, replicated entry of the log.
 
@@ -807,7 +819,7 @@ Details: [gateway.md](gateway.md) (setup, compatibility, numerics, hub lease and
 
 **Lease.** The time a Hydra primary on a leaf, or the P10 gateway, may act on a hub's recent confirmation.
 
-**Link report.** What a server says about one of its link neighbours in its topology (protocol 5): since when the
+**Link report.** What a server says about one of its link neighbours in its topology: since when the
 link is in its state, its hold-down, and its failing dials.
 
 **Log.** The totally ordered, replicated collection of events that every server holds and applies.
@@ -831,6 +843,9 @@ link is in its state, its hold-down, and its failing dials.
 **Primary, standby.** The connection of a Hydra session that may send commands, and the passive mirrors of it.
 
 **Probe dial.** A second connection opened alongside a silent link to see whether the peer can still be reached.
+
+**Protocol version.** How frames are laid out on a mesh link; this build speaks protocol 1. Negotiated per link from
+the preambles, and raised in-band after a hot upgrade (renegotiation).
 
 **Reachable.** A server whose beacon has been heard within the reachability timeout.
 

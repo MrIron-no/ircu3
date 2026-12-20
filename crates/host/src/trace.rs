@@ -196,6 +196,7 @@ pub fn kind_name(frame: &Frame) -> &'static str {
         Frame::Query(_) => "Query",
         Frame::QueryReply(_) => "QueryReply",
         Frame::Echo(_) => "Echo",
+        Frame::Protocol(_) => "Protocol",
     }
 }
 
@@ -244,6 +245,7 @@ pub fn render_body(frame: &Frame, full: bool) -> String {
             v.to_string()
         }
         Frame::Echo(b) => json(b),
+        Frame::Protocol(b) => json(b),
     }
 }
 
@@ -946,6 +948,21 @@ mod tests {
     fn every_kind_has_a_name() {
         let names: Vec<_> = [ack(1), chunk(vec![])].iter().map(kind_name).collect();
         assert_eq!(names, ["Ack", "Snapshot"]);
+    }
+
+    #[test]
+    fn renegotiation_frames_render_as_protocol() {
+        use ircu3_node::frame::ProtocolFrame;
+        let offer = Frame::Protocol(ProtocolFrame::Offer(ProtocolRange::BUILD));
+        assert_eq!(
+            render_frame(&offer.encode(), false),
+            r#"Protocol {"Offer":{"min":1,"max":1}}"#
+        );
+        let accept = Frame::Protocol(ProtocolFrame::Accept(ProtocolVersion(2)));
+        assert_eq!(
+            render_frame(&accept.encode(), false),
+            r#"Protocol {"Accept":2}"#
+        );
     }
 
     #[test]

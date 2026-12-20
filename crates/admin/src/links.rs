@@ -13,9 +13,8 @@
 //! Each end carries the reasons the data has: an end the hub does not hear (no beacon for how long), a handshake in
 //! progress, its hold-downs (operator `SQUIT`, flap damping) and failing dials with the error. For the hub's own end
 //! these come from its summary (`Summary::link_holds`, `Summary::dials`); for another server's end from the link
-//! reports in its topology (`SummaryMeshServer::link_reports`, mesh protocol 5), with times on that server's clock.
-//! A server of protocol 4 sends no link reports, nor does a report that came through one: for its end the reason is
-//! "not in its link report". How long a link has been in its state comes from that evidence where there is some
+//! reports in its topology (`SummaryMeshServer::link_reports`), with times on that server's clock. For the end of a
+//! server whose link reports the hub has not heard the reason is "not in its link report". How long a link has been in its state comes from that evidence where there is some
 //! (last beacon, first failed dial, the time an end established the link or lost it), else from when this process
 //! saw it change ([`History`]).
 
@@ -160,7 +159,7 @@ pub struct LinkEnd {
     pub report: EndReport,
     pub reasons: Vec<Reason>,
     /// Wall time (ms) since which the end reports the link as it does (established, in its handshake, or without
-    /// it), where the end says: the hub's own links and the link reports of protocol 5 servers.
+    /// it), where the end says: the hub's own links and the other servers' link reports.
     pub since_ms: Option<u64>,
 }
 
@@ -291,7 +290,7 @@ pub fn build(
 
     let mesh: BTreeMap<ServerId, &SummaryMeshServer> =
         summary.mesh.iter().map(|m| (m.id, m)).collect();
-    // What each server says about its link to a peer (protocol 5 link reports; the hub's own included).
+    // What each server says about its link to a peer (its link reports; the hub's own included).
     let link_report = |me: ServerId, peer: ServerId| -> Option<&SummaryLinkReport> {
         mesh.get(&me)?
             .link_reports
@@ -1127,7 +1126,7 @@ mod tests {
         assert_eq!((l.since_ms, l.since_exact), (NOW - 30_000, true));
     }
 
-    /// `name`'s link reports (mesh protocol 5): every peer it reports linked since `NOW - 60 s`.
+    /// `name`'s link reports: every peer it reports linked since `NOW - 60 s`.
     fn with_link_reports(s: &mut Summary, name: &str) {
         let m = mesh_mut(s, name);
         let reports = m
@@ -1161,8 +1160,8 @@ mod tests {
             .expect("just added")
     }
 
-    /// A protocol 5 server's end of a link names its hold-down and failing dials from its link reports; a protocol 4
-    /// server's end (no reports) stays "not in its link report".
+    /// A server's end of a link names its hold-down and failing dials from its link reports; the end of a server
+    /// whose reports were not heard stays "not in its link report".
     #[test]
     fn remote_ends_name_their_holds_and_failing_dials() {
         use ircu3_node::frame::{DialReport, DialStep, HoldReport};
@@ -1203,7 +1202,7 @@ mod tests {
         assert_eq!(l.a.since_ms, Some(NOW - 300_000));
         assert_eq!(
             l.b.reasons[0].text, "not in its link report",
-            "hub3 speaks protocol 4"
+            "no reports heard from hub3"
         );
         assert_eq!(l.b.since_ms, None);
         assert_eq!((l.since_ms, l.since_exact), (NOW - 200_000, true));
@@ -1256,7 +1255,7 @@ mod tests {
         // hub1-hub3: only the hub's end says.
         let l = link(&v, "hub1", "hub3");
         assert_eq!((l.since_ms, l.since_exact), (NOW - 90_000, true));
-        // hub2-hub3: hub2 says; hub3 (protocol 4) does not.
+        // hub2-hub3: hub2 says; hub3 (no reports heard) does not.
         let l = link(&v, "hub2", "hub3");
         assert_eq!((l.since_ms, l.since_exact), (NOW - 60_000, true));
         // Nobody says: what this process saw.

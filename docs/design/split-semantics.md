@@ -670,7 +670,7 @@ a server no staler than the rest, nor one heard of only through what it relays);
 `lag.rs` (a hub with 50 % loss never splits off a server the rest hears; no split `QUIT` for any impairment under 180 s: a 2.5 s stall, 5 % and 20-50 % loss, 0/5 s alternating
 latency, 60 s and 120 s black holes, minutes of latency up to 120 s; exactly one netsplit and one netjoin per watcher
 for a 200 s or 300 s black hole; W and checkpoints moving throughout, also under a link flickering around the
-timeouts and a slow reader), `heal_damping.rs` (hub1 and a protocol 4 service member cut off for 10 s every 3 minutes:
+timeouts and a slow reader), `heal_damping.rs` (hub1 and a service member cut off for 10 s every 3 minutes:
 each heal within its hold plus a few seconds, also when only one side partitioned before the cut ended) and
 `p10_lag.rs` (the tree sees no `Q` in
 stage 1; the gateway waits for a settled lease before it relinks).

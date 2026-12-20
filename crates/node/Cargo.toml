@@ -19,3 +19,8 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# The test-only mesh protocol after the current one (`frame::ProtocolVersion::TEST_NEXT`), for simulator tests of
+# protocol upgrades. Never enabled in a release build.
+test-protocol = []

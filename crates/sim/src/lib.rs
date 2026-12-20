@@ -1138,19 +1138,19 @@ mod tests {
         }
     }
 
-    /// A rolling upgrade's mixed mesh: nodes `a` and `c` run a build of mesh protocol 4 (no link reports), `b` and
-    /// `d` this one, under the usual partitions, flaps, crashes and clock faults. Links between the two builds speak
-    /// protocol 4, the others 5, and the mesh converges as a single-build one does: no frame of either build closes
-    /// a link of the other.
+    /// A rolling upgrade's mixed mesh: nodes `b` and `d` run a build that also speaks the test-only protocol after
+    /// the current one, `a` and `c` this one, under the usual partitions, flaps, crashes and clock faults. Links
+    /// between the two builds speak protocol 1, the link between the new ones the next protocol, and the mesh
+    /// converges as a single-build one does: no frame of either build closes a link of the other.
     #[test]
     fn run_seeds_converge_in_a_mixed_protocol_mesh() {
         use ircu3_node::frame::ProtocolVersion;
-        let old = ProtocolRange {
-            min: ProtocolVersion::V4,
-            max: ProtocolVersion::V4,
+        let new = ProtocolRange {
+            min: ProtocolVersion::V1,
+            max: ProtocolVersion::TEST_NEXT,
         };
         let mut cfg = config("mixed-protocol");
-        cfg.protocols = BTreeMap::from([("a".to_string(), old), ("c".to_string(), old)]);
+        cfg.protocols = BTreeMap::from([("b".to_string(), new), ("d".to_string(), new)]);
         for seed in seed_range_capped(CHANNEL_SUITE_DEFAULT_SEEDS) {
             let r = run_seed(seed, &cfg);
             assert_eq!(r.hashes.len(), 4, "seed {seed}");

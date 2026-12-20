@@ -1,23 +1,25 @@
-//! A rolling upgrade to mesh protocol 5 in the simulator: servers of a protocol 4 build and of this one share one
-//! mesh, links between them speak protocol 4 and carry no link reports, and the link reports of the protocol 5
-//! servers reach every protocol 5 server. Hot upgrading the old servers keeps their links at protocol 4 until they
-//! reconnect; from then on they report their links too.
+//! A rolling hot upgrade to a newer mesh protocol in the simulator. The newer build is played by the test-only
+//! protocol after the current one (`ProtocolVersion::TEST_NEXT`): every server starts on this build (protocol 1), then
+//! each is hot upgraded (`ircd upgrade`, a handover) to a build that speaks protocols 1 and 2. A link between an
+//! upgraded and a not yet upgraded server stays at 1; a link moves to 2 in-band as soon as both its ends are upgraded,
+//! without being dropped, and the mesh never notices.
 
 use std::collections::BTreeMap;
 
 use ircu3_core::ids::ServerId;
 use ircu3_node::frame::{ProtocolRange, ProtocolVersion};
-use ircu3_node::io::{HoldCause, Input, MeshServer, NodeSnapshot, RequestId};
-use ircu3_sim::{BOOT_MS, World, WorldOptions, node_specs};
+use ircu3_node::io::{LinkId, MeshServer, NodeSnapshot};
+use ircu3_sim::{BOOT_MS, World, for_each_seed, node_specs, seed_range_capped};
 
 const NAMES: [&str; 4] = ["h1", "h2", "h3", "h4"];
 
-const OLD: ProtocolRange = ProtocolRange {
-    min: ProtocolVersion::V4,
-    max: ProtocolVersion::V4,
+/// The upgraded build: this one's protocol and the next.
+const UPGRADED: ProtocolRange = ProtocolRange {
+    min: ProtocolVersion::V1,
+    max: ProtocolVersion::TEST_NEXT,
 };
 
-/// h1-h4 fully meshed, h3 and h4 running a protocol 4 build.
+/// h1-h4 fully meshed, all on this build.
 fn world(seed: u64) -> World {
     let members: Vec<(String, ServerId)> = NAMES
         .iter()
@@ -30,15 +32,7 @@ fn world(seed: u64) -> World {
             links.push((a.to_string(), b.to_string()));
         }
     }
-    World::with_options(
-        seed,
-        node_specs(&members, &links),
-        links,
-        WorldOptions {
-            protocols: BTreeMap::from([("h3".to_string(), OLD), ("h4".to_string(), OLD)]),
-            ..WorldOptions::default()
-        },
-    )
+    World::new(seed, node_specs(&members, &links), links)
 }
 
 fn id(name: &str) -> ServerId {
@@ -67,94 +61,124 @@ fn protocol(w: &World, at: &str, peer: &str) -> Option<u16> {
         .and_then(|l| l.protocol)
 }
 
-fn assert_converged(w: &World) {
-    let hashes: Vec<String> = NAMES.iter().map(|n| snap(w, n).state_hash).collect();
-    assert!(hashes.iter().all(|h| *h == hashes[0]), "{hashes:?}");
+/// Every server's links: per (server, peer), the link id and when it was established. A link that dropped and came
+/// back has another id and a later time.
+fn links(w: &World) -> BTreeMap<(String, ServerId), (LinkId, Option<u64>)> {
+    let mut all = BTreeMap::new();
     for n in NAMES {
-        assert_eq!(snap(w, n).reachable.len(), 4, "{n}");
+        for l in snap(w, n).links {
+            assert!(l.established, "{n}: {l:?}");
+            all.insert((n.to_string(), l.peer), (l.link, l.established_ms));
+        }
+    }
+    all
+}
+
+fn assert_converged(w: &World, seed: u64) {
+    let hashes: Vec<String> = NAMES.iter().map(|n| snap(w, n).state_hash).collect();
+    assert!(
+        hashes.iter().all(|h| *h == hashes[0]),
+        "seed {seed}: {hashes:?}"
+    );
+    for n in NAMES {
+        assert_eq!(snap(w, n).reachable.len(), 4, "seed {seed}: {n}");
     }
 }
 
+/// The protocol of every link, as `(a, b, protocol)` with `a` before `b`, each seen from both ends alike.
+fn protocols(w: &World, seed: u64) -> Vec<(&'static str, &'static str, Option<u16>)> {
+    let mut all = Vec::new();
+    for (i, a) in NAMES.iter().enumerate() {
+        for b in &NAMES[i + 1..] {
+            let p = protocol(w, a, b);
+            assert_eq!(
+                p,
+                protocol(w, b, a),
+                "seed {seed}: {a}-{b} seen from both ends"
+            );
+            all.push((*a, *b, p));
+        }
+    }
+    all
+}
+
 #[test]
-fn a_rolling_upgrade_mixes_protocol_4_and_5_and_ends_with_link_reports_everywhere() {
-    for seed in 0..5 {
+fn a_rolling_hot_upgrade_moves_each_link_to_the_next_protocol_without_a_drop() {
+    for_each_seed(seed_range_capped(5), |seed| {
         let mut w = world(seed);
         w.run_for_ms(BOOT_MS + 5_000);
-        assert_converged(&w);
-        assert_eq!(protocol(&w, "h1", "h2"), Some(5), "seed {seed}");
-        assert_eq!(protocol(&w, "h1", "h3"), Some(4), "seed {seed}");
-        assert_eq!(protocol(&w, "h3", "h4"), Some(4), "seed {seed}");
-        assert!(heard(&w, "h1", "h2").link_reports.is_some(), "seed {seed}");
-        for old in ["h3", "h4"] {
-            let m = heard(&w, "h1", old);
-            assert!(m.links.is_some_and(|l| l.len() == 3), "seed {seed}: {old}");
-            assert_eq!(m.link_reports, None, "seed {seed}: {old}");
-        }
+        assert_converged(&w, seed);
+        let before = links(&w);
+        assert!(
+            protocols(&w, seed).iter().all(|&(_, _, p)| p == Some(1)),
+            "seed {seed}"
+        );
 
-        // h2's SQUIT of h3 reaches h1 in h2's link reports; the old h3 says nothing about it.
-        w.input(
-            "h2",
-            Input::LinkDrop {
-                request: RequestId(1),
-                peer: id("h3"),
-                hold_ms: 60_000,
-            },
-        )
-        .expect("alive");
-        w.run_for_ms(3_000);
-        let hold = heard(&w, "h1", "h2")
-            .link_reports
-            .and_then(|r| r.into_iter().find(|r| r.peer == id("h3")))
-            .and_then(|r| r.hold)
-            .map(|h| h.cause);
-        assert_eq!(hold, Some(HoldCause::Operator), "seed {seed}");
-        assert_eq!(heard(&w, "h1", "h3").link_reports, None, "seed {seed}");
-        w.input(
-            "h2",
-            Input::LinkDial {
-                request: RequestId(2),
-                peer: id("h3"),
-            },
-        )
-        .expect("alive");
-        w.link_down("h2", "h3");
-        w.link_up("h2", "h3");
-        w.run_for_ms(3_000);
-        assert_converged(&w);
+        // h3 first: its peers cannot go higher, every link stays at protocol 1.
+        w.handover_to("h3", UPGRADED).expect("handover");
+        w.run_for_ms(20_000);
+        assert!(
+            protocols(&w, seed).iter().all(|&(_, _, p)| p == Some(1)),
+            "seed {seed}: {:?}",
+            protocols(&w, seed)
+        );
 
-        // Hot upgrade of h3 and h4: their links keep protocol 4 until they reconnect.
-        for old in ["h3", "h4"] {
-            w.handover(old).expect("handover");
-        }
-        w.run_for_ms(2_000);
-        assert_eq!(protocol(&w, "h1", "h3"), Some(4), "seed {seed}");
-        assert_eq!(heard(&w, "h1", "h3").link_reports, None, "seed {seed}");
-        for (a, b) in [
-            ("h1", "h3"),
-            ("h2", "h3"),
-            ("h1", "h4"),
-            ("h2", "h4"),
-            ("h3", "h4"),
-        ] {
-            w.link_down(a, b);
-            w.link_up(a, b);
-        }
+        // h4 next: the h3-h4 link moves to 2, a mixed pair stays at 1.
+        w.handover_to("h4", UPGRADED).expect("handover");
         w.run_for_ms(5_000);
-        assert_converged(&w);
-        for a in NAMES {
-            for b in NAMES.iter().filter(|b| **b != a) {
-                assert_eq!(protocol(&w, a, b), Some(5), "seed {seed}: {a}-{b}");
-            }
+        for (a, b, p) in protocols(&w, seed) {
+            let both = [a, b].iter().all(|n| ["h3", "h4"].contains(n));
+            assert_eq!(p, Some(if both { 2 } else { 1 }), "seed {seed}: {a}-{b}");
+        }
+        assert_converged(&w, seed);
+
+        // Then the rest: every link at 2, none of them ever dropped.
+        w.handover_to("h1", UPGRADED).expect("handover");
+        w.handover_to("h2", UPGRADED).expect("handover");
+        w.run_for_ms(5_000);
+        assert!(
+            protocols(&w, seed).iter().all(|&(_, _, p)| p == Some(2)),
+            "seed {seed}: {:?}",
+            protocols(&w, seed)
+        );
+        assert_converged(&w, seed);
+        assert_eq!(links(&w), before, "seed {seed}: no link dropped");
+        for n in NAMES {
+            let c = snap(&w, n).counters;
+            assert_eq!(c.protocol_switches, 3, "seed {seed}: {n}, one per link");
+            assert_eq!(c.protocol_mismatches, 0, "seed {seed}: {n}");
         }
         for name in ["h2", "h3", "h4"] {
             let reports = heard(&w, "h1", name).link_reports.expect("link reports");
             assert_eq!(reports.len(), 3, "seed {seed}: {name}");
-            assert!(
-                reports
-                    .iter()
-                    .all(|r| r.since_ms > 0 && r.hold.is_none() && r.dial.is_none()),
-                "seed {seed}: {name}: {reports:?}"
+        }
+    });
+}
+
+/// A server hot upgraded alone keeps protocol 1 on all its links, and a reconnect does not change that: the peers'
+/// preambles still say 1.
+#[test]
+fn a_mixed_pair_stays_at_protocol_1() {
+    for_each_seed(seed_range_capped(5), |seed| {
+        let mut w = world(seed);
+        w.run_for_ms(BOOT_MS + 5_000);
+        w.handover_to("h1", UPGRADED).expect("handover");
+        w.run_for_ms(20_000);
+        w.link_down("h1", "h2");
+        w.link_up("h1", "h2");
+        w.run_for_ms(5_000);
+        assert_converged(&w, seed);
+        assert!(
+            protocols(&w, seed).iter().all(|&(_, _, p)| p == Some(1)),
+            "seed {seed}: {:?}",
+            protocols(&w, seed)
+        );
+        for n in NAMES {
+            assert_eq!(
+                snap(&w, n).counters.protocol_switches,
+                0,
+                "seed {seed}: {n}"
             );
         }
-    }
+    });
 }

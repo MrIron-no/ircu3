@@ -127,13 +127,12 @@ pub struct SummaryMeshServer {
     pub links: Option<Vec<SummaryPeer>>,
     /// The servers it hears.
     pub hears: Option<Vec<ServerId>>,
-    /// Its account of each of its link neighbours, from its latest report; `None` if the report had none (the server
-    /// speaks mesh protocol 4, or its report came through a server that does).
+    /// Its account of each of its link neighbours, from its latest report; `None` if no report with them was heard.
     #[serde(default)]
     pub link_reports: Option<Vec<SummaryLinkReport>>,
 }
 
-/// What a server reports about one of its link neighbours (mesh protocol 5). Times are wall times in ms since the
+/// What a server reports about one of its link neighbours. Times are wall times in ms since the
 /// epoch on that server's clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryLinkReport {

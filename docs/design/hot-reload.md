@@ -54,6 +54,12 @@ every beacon: `RulesGate::advertised_by`), never the stored `Hello`. `Node::floo
 that need a rules version) does so. The values read from a `Hello` only at the
 moment it arrives (seq vector, readiness, branch, the pruning claim) are not affected.
 
+**Mesh protocol after a reload.** Each link keeps the protocol version it negotiated (the decoder travels in the
+blob). When the new binary speaks a newer protocol, it offers its range on each link at its first ticks and moves every
+link whose peer speaks it too to the newest common version in-band, without a reconnect (`node/renegotiation.rs`,
+mesh-protocol.md "Renegotiation after a hot upgrade"). A switch pending at the freeze travels with the link and
+completes in the successor.
+
 ## Edge cases
 - TLS 1.2 via kTLS (AES-GCM, ChaCha20; 5.11+) — no KeyUpdate; renegotiation → same clean close.
 - Plaintext fds passed as is.

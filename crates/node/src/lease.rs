@@ -9,7 +9,7 @@
 //! domain, needs none. The evidence is the beacon echo, which a hub gives in two ways:
 //! - every hub puts the highest beacon number it has seen from each server into its own beacons (`Beacon::view`);
 //! - a hub that accepts a beacon from the server at the other end of a direct link, not itself a hub, sends it back
-//!   at once in a `Frame::Echo` (protocol 4) naming the hub's origin, its branch and the beacon number.
+//!   at once in a `Frame::Echo` naming the hub's origin, its branch and the beacon number.
 //!
 //! When hub `h` on our own branch echoes our beacon `n` either way, `h` had heard from us no earlier than we sent
 //! `n`, and keeps us reachable for at least a reachability timeout (stretched by our announced idle back-off) after

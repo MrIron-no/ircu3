@@ -8,8 +8,8 @@
 //!
 //! Also the rest of a link's life outside the protocol: probe dials for a link that fell silent
 //! ([`Node::probe_silent_links`], [`Node::supersede_silent_links`]), the goodbye at shutdown
-//! ([`Node::on_shutdown`]), and the link reports this node gives about its neighbours in its topology (protocol 5,
-//! [`Node::link_reports`]): since when each link is in its state, its hold-down and the shell's failing dials.
+//! ([`Node::on_shutdown`]), and the link reports this node gives about its neighbours in its topology
+//! ([`Node::link_reports`]): since when each link is in its state, its hold-down and the shell's failing dials.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -303,7 +303,7 @@ impl Node {
         }
     }
 
-    /// The link reports of this node's topology (protocol 5): one per configured link neighbour and per other peer it
+    /// The link reports of this node's topology: one per configured link neighbour and per other peer it
     /// has a link to, by ascending peer id. `since_ms` is the earliest establishment among the peer's established
     /// links, else the earliest `LinkUp` among its links in the handshake, else when its last established link ended
     /// (0 where unknown); a hold-down's end is its time left from now.

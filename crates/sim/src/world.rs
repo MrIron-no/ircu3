@@ -943,6 +943,20 @@ impl World {
         Ok(blob.len())
     }
 
+    /// [`World::handover`] to a build that speaks the mesh protocol versions `protocols` (`Node::set_protocols`): a hot
+    /// upgrade to a newer build, whose links then move to the highest version both ends speak in-band.
+    pub fn handover_to(
+        &mut self,
+        name: &str,
+        protocols: ProtocolRange,
+    ) -> Result<usize, WorldError> {
+        let len = self.handover(name)?;
+        if let Some(server) = self.nodes.get_mut(name).and_then(|sn| sn.server.as_mut()) {
+            server.set_mesh_protocols(protocols);
+        }
+        Ok(len)
+    }
+
     /// Tells `name`'s server it was just hot reloaded to `build` after a freeze of `freeze_ms`
     /// (`ServerInput::HotReloaded`), as the ircd's runtime does once it adopted a handover; [`World::handover`] does not.
     pub fn hot_reloaded(

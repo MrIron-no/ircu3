@@ -74,8 +74,8 @@ mod tests {
         assert_eq!(back, m);
     }
 
-    /// A topology held by a build of mesh protocol 4 (no link reports) restores without them; one with them
-    /// survives the codec.
+    /// A topology encoded without its `reports` field restores without link reports; one with them survives the
+    /// codec.
     #[test]
     fn topologies_from_before_link_reports_decode() {
         use ircu3_core::ids::ServerId;

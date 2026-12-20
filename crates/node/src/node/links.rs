@@ -8,6 +8,7 @@ use crate::io::{LinkId, Output, Phase, TimerId};
 use crate::mesh::LinkKnown;
 use crate::replay;
 
+use super::renegotiation::Renegotiation;
 use super::{Link, Node};
 
 impl Node {
@@ -52,6 +53,7 @@ impl Node {
                 told_pruned: std::collections::BTreeMap::new(),
                 behind_since_mono_ns: None,
                 relayed_wall_ms: 0,
+                renegotiation: Default::default(),
             },
         );
         // Both ends send their preamble first; the Hello follows once the peer's preamble settled the version.
@@ -68,6 +70,7 @@ impl Node {
             Ok(version) => {
                 if let Some(l) = self.links.get_mut(&link) {
                     l.decoder.set_version(version);
+                    l.renegotiation = Renegotiation::told_in_preamble(self.protocols);
                 }
                 // Hello carries the sender's reachable hub votes as of now.
                 self.liveness.recompute(
@@ -154,6 +157,7 @@ impl Node {
             (true, Frame::Query(q)) => self.on_query_frame(link, q),
             (true, Frame::QueryReply(r)) => self.on_query_reply_frame(link, r),
             (true, Frame::Echo(e)) => self.on_echo(link, &e),
+            (true, Frame::Protocol(p)) => self.on_protocol_frame(link, p),
         }
     }
 
@@ -511,10 +515,9 @@ impl Node {
 
     /// Sends `frame` on `link` in the link's protocol version. Nothing is sent before the version is negotiated:
     /// only a Hello can be due then (a join finishing), and the peer's preamble sends a fresh one. Nor on a link in a
-    /// version this build does not speak (see `link_version`), nor a frame the link's version lacks
-    /// ([`Frame::spoken_at`]: an `Echo` to an older build).
+    /// version this build does not speak (see `link_version`).
     pub(super) fn send(&mut self, link: LinkId, frame: &Frame) {
-        let Some(version) = self.link_version(link).filter(|&v| frame.spoken_at(v)) else {
+        let Some(version) = self.link_version(link) else {
             return;
         };
         self.out.push(Output::Send {
@@ -531,7 +534,7 @@ impl Node {
             if l.hello.is_none() || Some(link) == except {
                 continue;
             }
-            let Some(version) = l.decoder.version().filter(|&v| frame.spoken_at(v)) else {
+            let Some(version) = l.send_version().filter(|v| v.is_spoken()) else {
                 continue;
             };
             let data = match encoded.iter().find(|(v, _)| *v == version) {
@@ -546,13 +549,19 @@ impl Node {
         }
     }
 
-    /// The protocol version negotiated on `link`; `None` for a link that is gone, still awaits the preamble, or was
-    /// handed over from a build in a version this one does not speak (it closes at the next bytes it receives).
+    /// The protocol version this node encodes `link`'s frames at (`Link::send_version`); `None` for a link that is
+    /// gone, still awaits the preamble, or was handed over from a build in a version this one does not speak (it
+    /// closes at the next bytes it receives).
     pub(super) fn link_version(&self, link: LinkId) -> Option<ProtocolVersion> {
         self.links
             .get(&link)
-            .and_then(|l| l.decoder.version())
+            .and_then(Link::send_version)
             .filter(|v| v.is_spoken())
+    }
+
+    /// The protocol version of the last frame read on `link` (`FrameDecoder::version`).
+    pub(super) fn link_received_version(&self, link: LinkId) -> Option<ProtocolVersion> {
+        self.links.get(&link).and_then(|l| l.decoder.version())
     }
 
     /// A frame of a server this node never knew as a member (`known_servers`). It closes `link` ("unknown origin")

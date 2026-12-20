@@ -228,7 +228,7 @@ async fn the_app_serves_the_map_of_a_live_mesh() {
     assert_eq!(l13["b"]["reasons"][0]["kind"], "never_heard");
     let l23 = link(map, "hub2", "hub3").expect("hub2-hub3");
     assert_eq!(l23["status"], "member_down");
-    // hub2's failing dials reach hub1 in its link reports (mesh protocol 5).
+    // hub2's failing dials reach hub1 in its link reports.
     let reason = &l23["a"]["reasons"][0];
     assert_eq!(reason["kind"], "dial_failing", "{l23}");
     assert!(

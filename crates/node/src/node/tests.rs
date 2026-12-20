@@ -1619,6 +1619,8 @@ mod link_reports;
 
 mod protocol;
 
+mod renegotiation;
+
 mod rebase;
 
 mod restart;

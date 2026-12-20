@@ -600,10 +600,10 @@ every user and channel, so it gets the same protection. Per link end, as far as 
 `link_holds` (its hold-downs: an operator `SQUIT` or flap damping, each with `peer`, `cause` `operator` or `flapping`,
 and `remaining_ms`) and `dials` (the configured link neighbours it dials and has not reached since its last link to
 them: `peer`, `failures` in a row, the latest `error`, `failing_since_ms` and `last_failure_ms`). Other servers'
-holds and failing dials come with their beacons, from servers of mesh protocol 5: `mesh[].link_reports`, one per link
+holds and failing dials come with their beacons: `mesh[].link_reports`, one per link
 neighbour, with `peer`, `since_ms` (since when the link is in its state; `null` when not linked since that server
 started), `hold` (`cause`, `until_ms`) and `dial` (`step`, `error`, `failures`, `failing_since_ms`), times on that
-server's clock; `null` for a server that sends none. `links[].established_ms` is when each of this server's links
+server's clock; `null` for a server whose reports have not been heard. `links[].established_ms` is when each of this server's links
 was established. The [network admin UI](#network-admin-ui-ircu3-admin) draws the mesh from
 `/summary`. A `ready` server whose `visible_to_network`
 stays false is an outage that looks healthy otherwise: other servers' clients do not see its users.
@@ -1454,8 +1454,8 @@ A link that is not up carries a label with its state and for how long. Each end 
 them: an end the hub does not hear ("no beacon for 3 min", "never heard"), a TLS link waiting for its Hello, and for the
 hold-downs (`held down by SQUIT, 4 min left`, flap damping) and failing dials with the error
 (`dial failing: connect: Connection refused (37 attempts)`): for the hub's own end from its summary, for other members
-from the link reports in their beacons (mesh protocol 5). A member that sends no link reports (a server of an older
-release, or one the hub hears only through one) gets "not in its link report". "For how long" comes from that
+from the link reports in their beacons. A member whose link reports the hub has not heard yet gets "not in its link
+report". "For how long" comes from that
 evidence where there is some (the last beacon, the first failed dial, when an end established or lost the link) and
 otherwise from when `ircu3-admin` saw the state change ("at least", when the state was already there at its start).
 
@@ -1628,7 +1628,8 @@ A network is upgraded one server at a time, with no downtime: every server keeps
 release while the others are upgraded. Two separate versions make that work, and they move independently:
 
 - the **mesh protocol** version: how bytes travel on a mesh link (frame layout and encodings). Negotiated per link,
-  so a link between an old and a new server simply uses the old protocol.
+  so a link between an old and a new server simply uses the old protocol, and raised in-band once both ends speak a
+  newer one.
 - the **rules version**: what every server applies to the replicated state (see [Rules versions](#rules-versions)).
   It changes for the whole network at once, only after every member advertises the new one.
 
@@ -1642,43 +1643,42 @@ snapshots and side states all travel in it. Two servers whose windows do not ove
 refuses logs the link closing with
 
 ```text
-no common mesh protocol: the peer speaks 6 to 7, this server 4 to 5 (peer build "ircu3 0.3.0")
+no common mesh protocol: the peer speaks 3 to 4, this server 1 (peer build "ircu3 0.3.0")
 ```
 
 and counts the refusal in `GET /state` (`counters.protocol_mismatches`); the other sees the link go down. `GET /summary` shows the version every link runs
 (`links[].protocol`), so you can watch a rollout move links to the new protocol as both ends are upgraded.
 
-This release speaks mesh protocols **4 and 5**. Protocol 5 adds **link reports** to the topology each server sends
-with its beacons: for each of its link neighbours since when the link is up or down, its hold-down (an operator
-`SQUIT` or flap damping, and until when) and its failing dials (the step, the error, how many attempts, since when),
-so that one server's `GET /summary` (`mesh[].link_reports`) and the admin map explain every link of the mesh, not only
-its own. Protocol 4 adds the `Echo` frame (a hub's immediate answer to a beacon, used by Hydra and the gateway leases).
-Protocol 3 is no longer spoken: a server of this release links with servers of the previous release (protocols 3 and
-4) at protocol 4, and not with builds older than that.
+This release speaks mesh protocol **1**. A network on an earlier development build (which spoke protocols numbered
+3 to 5) does not link with it: restart the whole network onto this release (see
+[Restarting the whole network](#restarting-the-whole-network)). Protocol 1 carries the topology each server sends
+with its beacons with **link reports**: for each of its link neighbours since when the link is up or down, its
+hold-down (an operator `SQUIT` or flap damping, and until when) and its failing dials (the step, the error, how many
+attempts, since when), so that one server's `GET /summary` (`mesh[].link_reports`) and the admin map explain every
+link of the mesh, not only its own.
 
-**Mixed versions are fine.** During a rolling upgrade servers of this release and of the previous one share the mesh:
-links between them speak protocol 4, links between upgraded servers protocol 5. A server of the previous release sees
-the mesh and relays everything exactly as before; it never receives a link report (on a protocol 4 link digests are
-sent in the protocol 4 layout). Upgraded servers learn each other's link reports over protocol 5 links, also when a
-report has travelled part of the way through an older server. Until the end of the rollout the admin map says
-"not in its link report" for the end of a link at a server that sends no reports (or that the hub hears only through
-older servers). Neither the rules version nor the replicated state changes, so nothing has to be activated or signed.
+**Mixed versions are fine.** When a later release brings protocol 2, it will also speak protocol 1: during a rolling
+upgrade links between an upgraded server and one not yet upgraded speak protocol 1, links between upgraded servers
+protocol 2. Neither the rules version nor the replicated state changes with the mesh protocol, so nothing has to be
+activated or signed.
 
 `GET /summary` also gives the hub's own established links their establishment time (`links[].established_ms`), so the
 map shows exactly since when a link is up.
 
-A hot reload (`ircd upgrade`) carries every mesh link over with the protocol version it negotiated. Since a build
-speaks the protocol before its own, upgrade by one release at a time: a link carried into a build that no longer
-speaks its version is closed (`protocol <n> is not spoken by this build`) and dialled again in a version both speak.
-A link carried over keeps its protocol until it is next established, so after a rollout by hot reload the links
-between upgraded servers move to protocol 5, and start carrying link reports, as they reconnect. To move one at
-once, `SQUIT` it and then `CONNECT` it (the `CONNECT` ends the hold the `SQUIT` set and asks for a dial at once).
+**Hot upgrades move links by themselves.** A hot reload (`ircd upgrade`) carries every mesh link over with the
+protocol version it negotiated. If the new build speaks a newer protocol, it offers it on each of its links, and each
+link whose other end speaks it too moves to the newest protocol both ends speak at once, without being dropped: no
+`SQUIT` or `CONNECT` is needed. A link whose other end is not upgraded yet stays on the old protocol and moves when
+that end is upgraded. `links[].protocol` in `GET /summary` shows the move, and `counters.protocol_switches` in
+`GET /state` counts the links each server moved. Since a build speaks the protocol before its own, upgrade by one
+release at a time: a link carried into a build that no longer speaks its version is closed
+(`protocol <n> is not spoken by this build`) and dialled again in a version both speak.
 
 ### Order of an upgrade
 
 1. Upgrade the servers one by one, by hot reload (`ircd upgrade`, no client or link drops) or by a restart. Links
-   between upgraded servers move to the new protocol when they are next established; links to servers not yet
-   upgraded stay on the old one. Upgrade service members before the hubs when a release brings a new rules version
+   between upgraded servers move to the new protocol on their own (in-band after a hot reload, at the next link after
+   a restart); links to servers not yet upgraded stay on the old one. Upgrade service members before the hubs when a release brings a new rules version
    (see [Service members](#service-members)).
 2. Once every member runs the new build and advertises the new rules version (`max_rules_version`), the network
    activates it on its own and every server notices its operators. Nothing needs to be signed for that.

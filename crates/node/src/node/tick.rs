@@ -43,6 +43,8 @@ impl Node {
         // Queries unanswered for `QUERY_EXPIRY_MS` time out; hold-downs that passed are forgotten.
         self.expire_queries();
         self.forget_passed_holds();
+        // A hot upgrade to a build of a newer protocol offers it on links that run below it.
+        self.offer_higher_protocols();
         // A joining node checks each tick whether it caught up.
         self.maybe_finish_join();
         // Step 2: beacons whose events are now held become usable.
