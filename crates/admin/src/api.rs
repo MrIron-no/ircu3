@@ -10,6 +10,7 @@
 //! | `GET /api/compare` | every node's own view, when the harness polls them all (else 404) |
 //! | `GET`/`POST /api/layout` | the user's map positions |
 //! | `GET /api/audit`, `GET /api/users` | the audit log's newest records, the users (admins only) |
+//! | `/api/network/*` | the config editor and the history ([`network`]) |
 //!
 //! Every request passes [`session::check_request`] (`Host`, and for `POST` a same-origin `Origin` and
 //! `Content-Type: application/json`) and gets the security headers ([`SECURITY_HEADERS`]). Every `/api` request but
@@ -31,6 +32,7 @@ use serde_json::json;
 use crate::assets;
 use crate::audit::{self, Audit};
 use crate::config::{AppConfig, ServeConfig};
+use crate::draft::Drafts;
 use crate::hub::HubClient;
 use crate::layout::{Layouts, Positions};
 use crate::meshview::MeshView;
@@ -73,6 +75,7 @@ struct Inner {
     limiter: LoginLimiter,
     layouts: Layouts,
     audit: Audit,
+    drafts: Drafts,
     /// The CSRF token of the open mode (no logins): one for every browser.
     open_csrf: String,
 }
@@ -89,6 +92,7 @@ impl App {
                 limiter: LoginLimiter::default(),
                 layouts,
                 audit: Audit::new(cfg.audit_log.clone()),
+                drafts: Drafts::default(),
                 open_csrf: session::random_token(),
                 cfg,
             }),
@@ -132,6 +136,7 @@ impl App {
             .route("/api/layout", get(layout_get).post(layout_set))
             .route("/api/audit", get(audit_tail))
             .route("/api/users", get(users))
+            .merge(network::routes())
             .fallback(api_not_found)
             .route_layer(axum::middleware::from_fn_with_state(
                 self.clone(),
@@ -169,6 +174,8 @@ impl App {
             result: result.to_string(),
             address: addr.map(|a| a.to_string()),
             detail: None,
+            base_head: None,
+            new_head: None,
         });
     }
 }
@@ -454,6 +461,8 @@ pub async fn run(serve: ServeConfig, cfg: AppConfig) -> anyhow::Result<()> {
     crate::serve::serve(listener, app.router(), tls).await;
     Ok(())
 }
+
+mod network;
 
 #[cfg(test)]
 mod tests;

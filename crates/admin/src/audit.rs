@@ -1,5 +1,6 @@
-//! The audit log: one JSON object per line, appended, never rewritten. Logins (and failed ones) and logouts are
-//! recorded; every change to the network made through the UI will be.
+//! The audit log: one JSON object per line, appended, never rewritten. Logins (and failed ones), logouts, every
+//! change to a config draft (start, edit, paste, undo, rebase, discard), every signature and every apply with its
+//! outcome are recorded; config records name the draft's base head and, once known, the new head.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -18,15 +19,21 @@ pub struct Entry {
     pub unix_ms: u64,
     /// The user acting (or the name tried at a failed login).
     pub user: String,
-    /// `login`, `logout`, ...
+    /// `login`, `logout`, `draft_edit`, `sign`, `apply`, ...
     pub action: String,
-    /// `ok`, `denied`, `rate_limited`, ...
+    /// `ok`, `denied`, `rate_limited`, `applied`, `stale`, ...
     pub result: String,
     /// The client's address, where known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// For config records: the chain head the draft is based on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_head: Option<String>,
+    /// For an apply: the chain head after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_head: Option<String>,
 }
 
 #[derive(Debug)]
@@ -116,6 +123,8 @@ mod tests {
             result: "ok".into(),
             address: Some("127.0.0.1".into()),
             detail: None,
+            base_head: None,
+            new_head: None,
         }
     }
 

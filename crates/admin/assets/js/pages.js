@@ -1,17 +1,9 @@
-// The smaller pages: audit log, users, and the sections later versions fill in.
+// The smaller pages: audit log, users, and the admins-only notice.
 
 import {h, icon, dateTime} from "./dom.js";
 
 function head(title, sub) {
   return h("div", {class: "page-head"}, h("div", {}, h("h1", {}, title), sub ? h("p", {}, sub) : null));
-}
-
-export function placeholder(title, iconName, text) {
-  return [head(title),
-    h("section", {class: "card placeholder"},
-      h("div", {class: "big"}, icon(iconName)),
-      h("h2", {}, "Not in this version"),
-      h("p", {}, text))];
 }
 
 export function adminsOnly(title) {
@@ -20,21 +12,31 @@ export function adminsOnly(title) {
     h("p", {}, "Your role is viewer."))];
 }
 
+const GOOD = ["ok", "applied"];
+const BAD = ["denied", "refused", "error", "overtaken", "stale"];
+
+function resultClass(result) {
+  return GOOD.includes(result) ? "up" : BAD.includes(result) ? "broken" : "asym";
+}
+
 export function auditPage(data) {
   const rows = data.entries.map(e => h("tr", {},
     h("td", {}, dateTime(e.unix_ms)),
     h("td", {class: "name"}, e.user),
     h("td", {}, e.action),
-    h("td", {}, h("span", {class: `badge ${e.result === "ok" ? "up" : e.result === "denied" ? "broken" : "asym"}`}, e.result)),
+    h("td", {}, h("span", {class: `badge ${resultClass(e.result)}`}, e.result)),
     h("td", {class: "mono"}, e.address || ""),
-    h("td", {class: "wrap"}, e.detail || "")));
+    h("td", {class: "wrap"}, e.detail || "",
+      e.base_head || e.new_head ? h("div", {class: "mono muted small"},
+        e.base_head ? `base ${e.base_head.slice(0, 12)}` : "", e.base_head && e.new_head ? " → " : "",
+        e.new_head ? `new ${e.new_head.slice(0, 12)}` : "") : null)));
   const body = !data.enabled
     ? h("p", {class: "muted"}, "No audit log is kept: set audit_log in admin.toml.")
     : rows.length ? h("div", {class: "table-wrap"}, h("table", {class: "table"},
       h("thead", {}, h("tr", {}, ["Time", "User", "Action", "Result", "Address", "Detail"].map(c => h("th", {scope: "col"}, c)))),
       h("tbody", {}, rows)))
       : h("p", {class: "muted"}, "Nothing recorded yet.");
-  return [head("Audit log", "Newest first: sign-ins, failed sign-ins and sign-outs."),
+  return [head("Audit log", "Newest first: sign-ins and sign-outs, every draft change and paste, every signature and apply with its outcome."),
     h("section", {class: "card"}, h("div", {class: "card-body"}, body))];
 }
 

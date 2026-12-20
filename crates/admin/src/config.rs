@@ -37,8 +37,9 @@ pub struct AppConfig {
     pub hub_url: String,
     /// The hub's `admin_token`, sent as `Authorization: Bearer`; `None` for a hub without one.
     pub hub_token: Option<String>,
-    /// The network admin key file. Used only by config editing, which this build does not offer yet; never sent
-    /// to the browser or the hub.
+    /// The network admin key file (`netadmin::read_secret`, mode 0600): read for each "Sign and apply" by an admin;
+    /// never sent to the browser or the hub. Without it, or when its public key is not the running config's
+    /// `admin_key`, drafts and reviews work and apply is disabled.
     pub network_admin_key: Option<PathBuf>,
     /// The audit log (JSON lines); `None`: not kept.
     pub audit_log: Option<PathBuf>,

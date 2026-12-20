@@ -457,7 +457,8 @@ their state. Both lists should show every member you started.
 ## Network admin UI (optional)
 
 `ircu3-admin` is a web UI for the network's operators: a live map of the mesh (every member, every link with its state
-as both ends report it), sign-in with roles and an audit log. It runs on one hub's host and talks to that hub's admin
+as both ends report it), an editor that signs and applies the network config with compare-and-swap, the config's
+history, sign-in with roles and an audit log. It runs on one hub's host and talks to that hub's admin
 API only. Build it with `cargo build --release -p ircu3-admin`, install it with
 [`contrib/systemd/ircu3-admin.service`](contrib/systemd/ircu3-admin.service) and
 [`examples/admin.toml`](examples/admin.toml), and reach it through an SSH tunnel; the steps and its security model are

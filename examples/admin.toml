@@ -24,11 +24,12 @@ hub_url = "http://127.0.0.1:8080"
 # A file holding the hub's `admin_token`, readable by the ircu3-admin user only (mode 0600).
 hub_token_file = "/etc/ircu3-admin/hub.token"
 
-# The network admin key (`ircd network keygen`), mode 0600. Not used by this version: config editing comes later.
-# It is never sent to the browser or to the hub.
+# The network admin key (`ircd network keygen`), mode 0600, owned by the ircu3-admin user: read for each "Sign and
+# apply". Without it the config editor works but cannot apply. It is never sent to the browser or to the hub.
 # network_admin_key = "/etc/ircu3-admin/admin.key"
 
-# The audit log: one JSON object per line, appended (sign-ins, failed sign-ins, sign-outs). Default: none.
+# The audit log: one JSON object per line, appended (sign-ins, sign-outs, config drafts, signatures and applies).
+# Default: none.
 audit_log = "/var/lib/ircu3-admin/audit.jsonl"
 
 # Where each user's map positions are kept. Default: none (in memory until a restart).

@@ -28,6 +28,11 @@ macro_rules! asset {
 pub static ASSETS: &[Asset] = &[
     asset!("/", "index.html", "text/html; charset=utf-8"),
     asset!("/assets/app.css", "app.css", "text/css; charset=utf-8"),
+    asset!(
+        "/assets/editor.css",
+        "editor.css",
+        "text/css; charset=utf-8"
+    ),
     asset!("/assets/favicon.svg", "favicon.svg", "image/svg+xml"),
     asset!(
         "/assets/js/app.js",
@@ -62,6 +67,31 @@ pub static ASSETS: &[Asset] = &[
     asset!(
         "/assets/js/pages.js",
         "js/pages.js",
+        "text/javascript; charset=utf-8"
+    ),
+    asset!(
+        "/assets/js/editor.js",
+        "js/editor.js",
+        "text/javascript; charset=utf-8"
+    ),
+    asset!(
+        "/assets/js/forms.js",
+        "js/forms.js",
+        "text/javascript; charset=utf-8"
+    ),
+    asset!(
+        "/assets/js/linkgraph.js",
+        "js/linkgraph.js",
+        "text/javascript; charset=utf-8"
+    ),
+    asset!(
+        "/assets/js/diffview.js",
+        "js/diffview.js",
+        "text/javascript; charset=utf-8"
+    ),
+    asset!(
+        "/assets/js/history.js",
+        "js/history.js",
         "text/javascript; charset=utf-8"
     ),
 ];

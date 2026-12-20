@@ -5,12 +5,15 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use ircu3_core::netconfig::NetConfig;
+use ircu3_core::netconfig::{ChainEntry, NetConfig};
+use ircu3_host::netadmin::SignedConfig;
 use ircu3_node::summary::Summary;
 use serde::Deserialize;
 
 /// How long one request to the hub may take.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// How long `POST /network-config` may take: the hub waits for the event's acknowledgements (`ack_timeout_ms`).
+pub const POST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The hub's running network config (`GET /network-config`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -95,5 +98,44 @@ impl HubClient {
         serde_json::from_str(&body)
             .map(Some)
             .context("parsing /network-config")
+    }
+
+    /// `GET /network-chain`: the signed config chain as the hub holds it (not verified here).
+    pub async fn network_chain(&self) -> anyhow::Result<Vec<ChainEntry>> {
+        let (status, body) = self.get("/network-chain").await?;
+        anyhow::ensure!(
+            status.is_success(),
+            "GET /network-chain: {status}: {}",
+            body.trim()
+        );
+        ircu3_host::netverify::parse_chain(body.as_bytes()).context("parsing /network-chain")
+    }
+
+    /// `POST /network-config` of `signed` with `If-Match: "<if_match>"`: the status and the JSON answer
+    /// (`{"accepted", "confirmed", ...}`, `{"error", "head"}` on 412, `{"error"}` on 409).
+    pub async fn post_network_config(
+        &self,
+        signed: &SignedConfig,
+        if_match: &str,
+    ) -> anyhow::Result<(reqwest::StatusCode, serde_json::Value)> {
+        let url = format!("{}/network-config", self.base());
+        let mut req = self
+            .http
+            .post(&url)
+            .timeout(POST_TIMEOUT)
+            .header(reqwest::header::IF_MATCH, format!("\"{if_match}\""))
+            .json(signed);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .with_context(|| format!("reading {url}"))?;
+        let json = serde_json::from_str(&body)
+            .unwrap_or_else(|_| serde_json::json!({ "error": body.trim() }));
+        Ok((status, json))
     }
 }

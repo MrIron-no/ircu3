@@ -3,9 +3,10 @@
 let csrf = "";
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, data) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -29,7 +30,7 @@ async function call(method, path, body) {
   } catch (e) {
     data = null;
   }
-  if (!resp.ok) throw new ApiError(resp.status, (data && data.error) || `${resp.status} ${resp.statusText}`);
+  if (!resp.ok) throw new ApiError(resp.status, (data && data.error) || `${resp.status} ${resp.statusText}`, data);
   return data;
 }
 
@@ -63,3 +64,19 @@ export const layout = () => call("GET", "/api/layout");
 export const saveLayout = positions => call("POST", "/api/layout", {positions});
 export const audit = () => call("GET", "/api/audit");
 export const users = () => call("GET", "/api/users");
+
+// The network config editor and the history.
+export const editor = () => call("GET", "/api/network/editor");
+export const draftStart = (body = {}) => call("POST", "/api/network/draft/start", body);
+export const draftEdit = edit => call("POST", "/api/network/draft/edit", {edit});
+export const draftUndo = () => call("POST", "/api/network/draft/undo", {});
+export const draftDiscard = () => call("POST", "/api/network/draft/discard", {});
+export const draftPaste = (text, replace, merge) => call("POST", "/api/network/draft/paste", {text, replace, merge});
+export const draftRebase = () => call("POST", "/api/network/draft/rebase", {});
+export const review = () => call("GET", "/api/network/review");
+export const apply = (digest, confirmDanger) =>
+  call("POST", "/api/network/apply", {digest, confirm_danger: confirmDanger});
+export const chain = () => call("GET", "/api/network/chain");
+export const chainDiff = (from, to) =>
+  call("GET", `/api/network/chain/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+export const chainToml = id => call("GET", `/api/network/chain/${encodeURIComponent(id)}/toml`);

@@ -15,7 +15,7 @@ How to configure, run, upgrade and try out an ircu3 server. To install one for t
 - [Network config and membership changes (`network.toml`)](#network-config-and-membership-changes-networktoml)
   - [Editing the running config: export, diff and lost updates](#editing-the-running-config-export-diff-and-lost-updates) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
 - [Network admin UI (`ircu3-admin`)](#network-admin-ui-ircu3-admin)
-  - [Install](#install) · [`admin.toml`](#admintoml) · [Users](#users) · [Security model](#security-model) · [The mesh map](#the-mesh-map)
+  - [Install](#install) · [`admin.toml`](#admintoml) · [Users](#users) · [Security model](#security-model) · [The mesh map](#the-mesh-map) · [Editing the network config](#editing-the-network-config) · [History](#history)
 - [Hot reload](#hot-reload)
   - [Rules versions](#rules-versions)
 - [Upgrading](#upgrading)
@@ -1331,11 +1331,11 @@ its hubs).
 ## Network admin UI (`ircu3-admin`)
 
 `ircu3-admin` is an optional web UI for the people who run the network. It runs next to one hub and talks to that
-hub's admin API only (`GET /summary` every second, `GET /network-config` when the config changes): everything it knows
-about the other members comes over the mesh, through the beacon digests the hub hears. It never contacts another
-member. This version shows the mesh and keeps an audit log of sign-ins; editing and applying the signed network config
-from the UI comes later (the navigation has its place). It is a separate binary: a network that does not install it
-does not run it.
+hub's admin API only (`GET /summary` every second, `GET /network-config` when the config changes, `GET /network-chain`
+and `POST /network-config` for the config editor): everything it knows about the other members comes over the mesh,
+through the beacon digests the hub hears. It never contacts another member. It shows the mesh, edits, signs and applies
+the signed network config, shows the config's history, and keeps an audit log. It is a separate binary: a network that
+does not install it does not run it.
 
 ### Install
 
@@ -1352,8 +1352,9 @@ sudo install -m 0644 contrib/systemd/ircu3-admin.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now ircu3-admin
 ```
 
-Run it on the hub's host, as its own user (not `ircu3`): it holds the hub's admin token, and with config editing it
-will hold the network admin key. Then open `http://127.0.0.1:8091/` through an SSH tunnel
+Run it on the hub's host, as its own user (not `ircu3`): it holds the hub's admin token and, to sign configs, the
+network admin key. To let it sign, copy the key file (`ircd network keygen`) to `/etc/ircu3-admin/admin.key`, owned by
+`ircu3-admin`, mode 0600, and set `network_admin_key`. Then open `http://127.0.0.1:8091/` through an SSH tunnel
 (`ssh -L 8091:127.0.0.1:8091 hub1.example.net`).
 
 ### `admin.toml`
@@ -1365,7 +1366,7 @@ will hold the network admin key. Then open `http://127.0.0.1:8091/` through an S
 | `public_name` | none | Host names the UI may be reached by besides IP addresses and `localhost` (a list); every other `Host` is refused. |
 | `hub_url` | required | The hub's admin API, e.g. `http://127.0.0.1:8080`. Must be a loopback address unless `allow_remote_hub = true`, and an IP address in any case (the admin API refuses host names). |
 | `hub_token_file` | none | A file holding the hub's `admin_token` (mode 0600), sent as `Authorization: Bearer`. |
-| `network_admin_key` | none | The network admin key file (mode 0600), for config editing in a later version. Never sent to the browser or the hub. |
+| `network_admin_key` | none | The network admin key file (mode 0600), read for each "Sign and apply". Never sent to the browser or the hub. Without it, or when its public key is not the running config's `admin_key`, drafts and reviews work and apply is disabled. |
 | `audit_log` | none | The audit log, JSON lines, appended (mode 0600). Without it nothing is recorded. |
 | `layout_file` | none | Where each user's map positions are kept (JSON). Without it they last until a restart. |
 | `read_only` | `false` | Nothing may be changed through the UI. |
@@ -1382,15 +1383,16 @@ ircu3-admin hash-password          # type the password, then Ctrl-D; prints $arg
 ```
 
 The hash goes into a `[[user]]` table; restart `ircu3-admin` to load it. A **viewer** sees everything the UI shows
-(which includes every nick and channel on the network). An **admin** also sees the audit log and the user list, and
-will be the role that may change the network config. Every sign-in, failed sign-in and sign-out is recorded in
-`audit_log` with the user name and the client's address.
+(which includes every nick and channel on the network) and can read the running config and its history. An **admin**
+also sees the audit log and the user list, and edits, signs and applies the network config (unless `read_only`).
+Every sign-in, failed sign-in and sign-out is recorded in `audit_log` with the user name and the client's address, and
+so is every config change (see [Editing the network config](#editing-the-network-config)).
 
 ### Security model
 
 - The UI listens on loopback by default. Reaching it from elsewhere takes TLS (`tls_cert`, `tls_key`); an SSH tunnel
-  to a loopback listener is the recommended way. A signed-in admin will be able to have the network config signed, so
-  treat the UI like the network admin key.
+  to a loopback listener is the recommended way. A signed-in admin can have the network config signed, so treat the UI
+  like the network admin key.
 - Sign-in checks argon2id hashes; after 5 failed attempts from one address in a minute that address gets `429` for
   the rest of the minute. An unknown name takes as long to refuse as a wrong password.
 - The session is a random 256-bit cookie (`ircu3_admin`, `HttpOnly`, `SameSite=Strict`, `Secure` under TLS), kept in
@@ -1432,8 +1434,80 @@ members table and a links table. The Diagnostics page shows the disagreements be
 servers, every server's beacon report, channels and users.
 
 The browser's JSON API: `GET /api/map` (the map and the poll status), `GET /api/mesh` (the diagnostics view),
-`GET`/`POST /api/layout`, `GET /api/session`, `POST /api/login`, `POST /api/logout`, and for admins `GET /api/audit`
-and `GET /api/users`.
+`GET`/`POST /api/layout`, `GET /api/session`, `POST /api/login`, `POST /api/logout`, for admins `GET /api/audit`
+and `GET /api/users`, and the editor's `/api/network/*` (below).
+
+### Editing the network config
+
+**Drafts.** Edit config starts a draft from the config the hub runs: ircu3-admin records the chain head it started
+from (the `ETag` of `GET /network-config`) and keeps the draft in memory, one per user (a restart drops it). The page
+has a tab for every table of `network.toml`: Members, Links, Operator classes, Features, Settings, Limits, P10,
+Services, Quorum, Registration checks, Nick jupes, S-lines and Network. Keyed sections list their entries with what the
+draft did to each (added, changed, removed, unchanged), with Edit, Remove and Undo (back to the base's entry); the
+others show their values with an Edit form. Adding a member can link it to members at once; on the Links tab a drag
+from one member to another proposes a link, and clicking a link removes it. Removing a member removes its links and
+its service grant with it; renaming one renames it in links, grants, checks, class scopes and the P10 gateway. The
+`admin_key` is shown read-only: rotate it with the CLI. Every section can be shown as TOML and copied.
+
+Every change is checked by ircu3-admin with the parser of `ircd network sign`, so the UI accepts what the CLI accepts
+and refuses with its message (an unknown field, a wrong type, a privilege that does not exist, a class scoped to no
+member, a link to no member). What only a signature would refuse (`NetConfig::check`: a pin that is not 64 hex digits,
+a nick length out of range, a service member without a grant) is shown as a red banner and blocks the apply, not the
+edit, so that changes that only make sense together can be made one after the other. Undo takes back the latest
+change, then the one before (up to 100); Discard draft drops the draft.
+
+**Paste.** The Paste box takes any `network.toml` tables: the `[[service]]` grant (with its `[[registration.check]]`)
+that `rustworld grant` prints, a `[[member]]` with its `[[link]]`s, an `[oper_class.<name>]`, `[settings]`. Check says
+what the paste does; Merge into draft merges it:
+
+- a `[[member]]` is added; one whose id or name a member has already is refused, unless Replace existing members is
+  ticked (then it replaces the member with both that id and that name);
+- a `[[link]]` is added (one that is there already changes nothing);
+- a `[[service]]` grant, a `[[registration.check]]` or an `[oper_class.<name>]` is added, or replaces the grant of the
+  same member or the check or class of the same name;
+- in `[features]`, `[limits]`, `[quorum]`, `[settings]`, `[p10]`, `[sline]` and `[network]` each field given replaces
+  that field; `[jupe]` replaces the nick jupes.
+
+Syntax and shape errors name their line in the pasted text. Nothing is merged unless all of it can be.
+
+**Review and apply.** The side panel shows the field-by-field diff from the draft's base (the same as
+`ircd network diff`) with its warnings. A danger warning (a member removed, the network renamed, the P10 border removed,
+the admin key changed) needs the "I have read the danger warnings" box ticked. Sign and apply
+(admins only) signs the draft with the network admin key as the version `ircd network sign --current` would give it
+(the signing time, above the base's version) and posts it to the hub with `If-Match: "<base head>"`. Then:
+
+- **Applied**: the hub's chain has the new entry on top of the draft's base. The page says how many members
+  confirmed it: those whose beacons show they applied every event the hub had once the config took effect.
+- **Not applied, the config changed** (`412`): another config was applied since the draft started. The page shows
+  the three-way diff: what changed on the network since the draft's base, and what the draft changes. Rebase the draft
+  re-applies the draft's changes onto the running config, entry by entry and field by field; where both changed the
+  same thing differently, the draft keeps its value and the conflict is listed. Review and apply again.
+- **Applied over a change you had not seen**: a config posted at another member at the same moment was applied
+  first, and ours on top of it, overwriting its changes. The page lists what was overwritten and loads those changes
+  into a new draft on the new head, to review and apply again.
+- **Overtaken**: that other config came first and ours was refused as not newer. Rebase the draft and apply again.
+- **Refused** (`409`): the network refused it (no majority, ...), with the reason.
+
+Apply is disabled, with a banner saying why, for viewers, with `read_only`, without `network_admin_key`, when the key
+file cannot be read, and when its public key is not the running config's `admin_key` (after a key rotation by the CLI,
+for instance). Drafts, the paste and the review work all the same.
+
+The audit log records every draft start, edit, paste, undo, rebase and discard (with what it did), every signature
+(with the version) and every apply with its outcome (`applied`, `applied_over_unseen`, `overtaken`, `pending`,
+`stale`, `refused`), each with the user, the draft's base head and, for an apply, the new head. The Audit log page lists
+them.
+
+### History
+
+The History page lists the config chain the hub holds, newest first: each entry's version (with the signing time it
+stands for), its id, whether the admin signed it or it is the merge of split sides (recomputed by every node), its
+parent, and how many servers were on the side that applied it. Pick any two entries to see the field-by-field diff
+between their configs; export any version as `network.toml` (comments are not kept); admins can load any version as a
+new draft, to revert to it by signing it as the next version.
+
+The editor's JSON API: `GET /api/network/editor`, `POST /api/network/draft/{start,edit,undo,discard,paste,rebase}`,
+`GET /api/network/review`, `POST /api/network/apply`, `GET /api/network/chain`,
+`GET /api/network/chain/diff?from=<id>&to=<id>` and `GET /api/network/chain/<id>/toml`.
 
 ## Hot reload
 

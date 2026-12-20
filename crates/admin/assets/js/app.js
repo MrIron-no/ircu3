@@ -5,7 +5,9 @@ import {h, icon, mount, $, duration, clock} from "./dom.js";
 import {MeshMap} from "./mesh.js";
 import {alerts, tiles, sidePanel, membersTable, linksTable} from "./panels.js";
 import {diagnostics} from "./diag.js";
-import {placeholder, adminsOnly, auditPage, usersPage} from "./pages.js";
+import {adminsOnly, auditPage, usersPage} from "./pages.js";
+import {editPage} from "./editor.js";
+import {historyPage} from "./history.js";
 
 const POLL_MS = 1000;
 const STALE_MS = 4000;
@@ -14,8 +16,8 @@ const NAV = [
   {route: "mesh", label: "Mesh", icon: "mesh"},
   {route: "diagnostics", label: "Diagnostics", icon: "pulse"},
   {section: "Network config"},
-  {route: "edit", label: "Edit config", icon: "edit", soon: true},
-  {route: "history", label: "History", icon: "clock", soon: true},
+  {route: "edit", label: "Edit config", icon: "edit"},
+  {route: "history", label: "History", icon: "clock"},
   {section: "Access"},
   {route: "audit", label: "Audit log", icon: "list"},
   {route: "users", label: "Users", icon: "users"},
@@ -291,6 +293,11 @@ async function diagPage(fresh) {
   window.scrollTo(0, y);
 }
 
+/** What the editor and history pages need from the shell. */
+function pageEnv() {
+  return {session: state.session, lost: sessionLost, toast};
+}
+
 async function adminPage(title, load, render) {
   const page = $("#page");
   if (state.session.role !== "admin") {
@@ -310,12 +317,10 @@ function renderPage(fresh) {
     case "mesh": return meshPage(fresh);
     case "diagnostics": return diagPage(fresh);
     case "edit":
-      if (fresh) mount($("#page"), placeholder("Edit config", "edit",
-        "Editing, reviewing and applying the signed network config from here comes with a later version. Until then, sign configs with ircd network sign and post them with netconfig-deploy."));
+      if (fresh) editPage($("#page"), pageEnv());
       return;
     case "history":
-      if (fresh) mount($("#page"), placeholder("History", "clock",
-        "The signed config chain with diffs between versions comes with config editing. ircd network export prints the running config today."));
+      if (fresh) historyPage($("#page"), pageEnv());
       return;
     case "audit":
       if (fresh) adminPage("Audit log", api.audit, auditPage);
