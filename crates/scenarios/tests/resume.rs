@@ -5,8 +5,13 @@
 //!
 //! - `resume_after_drop_on_another_leaf`: alice (on leaf1) loses her connection without QUIT; her session is held
 //!   everywhere; a new connection on leaf2 sends `RESUME <token>` and gets `RESUME SUCCESS alice` and the replay;
-//!   bob (leaf3, with `chghost`) sees no QUIT/JOIN, the `CHGHOST` to the address of alice's new connection and her
-//!   next message; every node holds alice owned by leaf2 at generation 1.
+//!   bob (leaf3, with `chghost`) sees no QUIT/JOIN and her next message, and a `CHGHOST` to the address of alice's
+//!   new connection exactly when that address differs from her old one (the simulator gives every connection its
+//!   own; on Docker both come from the Docker host, so there is no host change to show); every node holds alice
+//!   owned by leaf2 at generation 1, at the new connection's address.
+//! - `resume_from_the_same_address`: the same with both of alice's connections from one address, on the simulator
+//!   (Docker cannot choose a client's address; it skips with a SKIP line): the session keeps its address and bob
+//!   sees no `CHGHOST`.
 //! - `resume_brb_expiry`: `BRB :<reason>` answers `BRB <secs>` and closes; bob sees the reason as alice's away
 //!   message and, when the window closes, `QUIT :Quit: <reason>`.
 //! - `resume_python_client`: `contrib/hydra-client/hydra_client.py` through `ircu3_harness::hydra::run_demo` in
@@ -21,7 +26,7 @@ use ircu3_harness::hydra::{
     self, CHANNEL, DemoOpts, HYDRA_NICK, Mode, OBSERVER_LEAF, OBSERVER_NICK, PRIMARY_LEAF,
     STANDBY_LEAF, membership_violations, password,
 };
-use ircu3_harness::irc::line::IrcLine;
+use ircu3_harness::irc::line::{IrcLine, parse};
 use ircu3_harness::irc_client::{RESUME_CAP, resume_token};
 use ircu3_harness::topology::ResumeSection;
 use ircu3_harness::{ClientId, IrcConnectOpts};
@@ -35,6 +40,8 @@ const READY: Duration = Duration::from_secs(90);
 const SEEDS: u64 = 10;
 /// The BRB window of these scenarios.
 const BRB_SECS: u64 = 5;
+/// The one client address of `resume_from_the_same_address` (TEST-NET-1).
+const CLIENT_IP: &str = "192.0.2.7";
 
 /// Starts the Hydra topology with resume on (plaintext allowed: the harness's clients use the plaintext port).
 async fn start(ctx: &mut Ctx) -> anyhow::Result<()> {
@@ -68,14 +75,17 @@ struct Setup {
 }
 
 async fn setup(ctx: &mut Ctx) -> anyhow::Result<Setup> {
+    setup_from(ctx, None).await
+}
+
+/// [`setup`] with alice connecting from `from_ip` where the backend chooses the client's address.
+async fn setup_from(ctx: &mut Ctx, from_ip: Option<&str>) -> anyhow::Result<Setup> {
     let mut lines = IrcLines::new();
-    let alice = ctx
-        .net
-        .irc_connect(
-            PRIMARY_LEAF,
-            IrcConnectOpts::new(HYDRA_NICK).extra_caps(&[RESUME_CAP]),
-        )
-        .await?;
+    let mut opts = IrcConnectOpts::new(HYDRA_NICK).extra_caps(&[RESUME_CAP]);
+    if let Some(ip) = from_ip {
+        opts = opts.from_ip(ip);
+    }
+    let alice = ctx.net.irc_connect(PRIMARY_LEAF, opts).await?;
     let token = lines
         .expect(ctx.net.as_mut(), alice, "RESUME TOKEN", LINE, |l| {
             resume_token(l).is_some()
@@ -148,6 +158,21 @@ async fn wait_held(ctx: &mut Ctx, held: bool) -> anyhow::Result<()> {
     .await
 }
 
+/// alice's host and IP as `node` holds them.
+async fn alice_address(ctx: &mut Ctx, node: &str) -> anyhow::Result<(String, String)> {
+    let s = ctx.net.state(node).await?;
+    s.state
+        .users
+        .values()
+        .find(|u| u.nick.eq_ignore_ascii_case(HYDRA_NICK))
+        .map(|u| (u.host.clone(), u.ip.clone()))
+        .with_context(|| format!("{node} holds no {HYDRA_NICK}"))
+}
+
+fn is_chghost_of(nick: &str, l: &IrcLine) -> bool {
+    l.command == "CHGHOST" && prefix_nick(l).is_some_and(|n| n.eq_ignore_ascii_case(nick))
+}
+
 fn all_nodes(ctx: &Ctx) -> Vec<String> {
     ctx.topology.members().into_iter().map(|m| m.name).collect()
 }
@@ -160,84 +185,135 @@ async fn no_quit_or_join(ctx: &mut Ctx, s: &mut Setup) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// alice drops on leaf1 and resumes on leaf2, both connections from `from_ip` where the backend chooses the
+/// client's address (else the sim gives each its own).
+async fn resume_after_drop(ctx: &mut Ctx, from_ip: Option<&str>) -> anyhow::Result<()> {
+    start(ctx).await?;
+    let mut s = setup_from(ctx, from_ip).await?;
+    let before = alice_address(ctx, PRIMARY_LEAF).await?;
+    ctx.net.irc_close(s.alice).await?;
+    wait_held(ctx, true).await?;
+    let nodes = all_nodes(ctx);
+    let mut opts = IrcConnectOpts::new("backup").resume(&s.token);
+    if let Some(ip) = from_ip {
+        opts = opts.from_ip(ip);
+    }
+    let back = ctx.net.irc_connect(STANDBY_LEAF, opts).await?;
+    let lines = &mut s.lines;
+    let bob = s.bob;
+    lines
+        .expect(ctx.net.as_mut(), back, "RESUME SUCCESS", LINE, |l| {
+            l.command == "RESUME"
+                && l.params.first().is_some_and(|p| p == "SUCCESS")
+                && l.params
+                    .get(1)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(HYDRA_NICK))
+        })
+        .await?;
+    lines
+        .expect(ctx.net.as_mut(), back, "the replayed JOIN", LINE, |l| {
+            l.command == "JOIN"
+                && prefix_nick(l).is_some_and(|n| n.eq_ignore_ascii_case(HYDRA_NICK))
+                && l.params.first().is_some_and(|c| c == CHANNEL)
+        })
+        .await?;
+    // leaf2 replicates the new connection's address (`UserAddress`) before it answers `RESUME SUCCESS`, and only
+    // when it differs from the session's.
+    let after = alice_address(ctx, STANDBY_LEAF).await?;
+    let moved = after != before;
+    if ctx.is_sim() {
+        ensure!(
+            moved == from_ip.is_none(),
+            "alice's address {before:?} -> {after:?} with from_ip {from_ip:?}"
+        );
+    }
+    if moved {
+        // The session takes the new connection's address: bob sees a host change, not a quit.
+        let chghost = lines
+            .expect(ctx.net.as_mut(), bob, "alice's CHGHOST", LINE, |l| {
+                is_chghost_of(HYDRA_NICK, l)
+            })
+            .await?;
+        ensure!(
+            chghost.params.get(1).is_some_and(|h| *h == after.0),
+            "CHGHOST not to the new host {}: {chghost:?}",
+            after.0
+        );
+    }
+    ctx.net
+        .irc_send(back, &format!("PRIVMSG {CHANNEL} :resumed on leaf2"))
+        .await?;
+    lines
+        .expect(
+            ctx.net.as_mut(),
+            bob,
+            "alice's message",
+            LINE,
+            says(HYDRA_NICK, "resumed on leaf2"),
+        )
+        .await?;
+    let leaf2 = ctx
+        .topology
+        .members()
+        .into_iter()
+        .find(|m| m.name == STANDBY_LEAF)
+        .map(|m| m.id)
+        .context("leaf2")?;
+    hydra::wait_all(
+        ctx.net.as_mut(),
+        &nodes,
+        "holding alice owned by leaf2 at generation 1",
+        LINE,
+        |_, s| {
+            let alices: Vec<_> = s
+                .state
+                .users
+                .values()
+                .filter(|u| u.nick.eq_ignore_ascii_case(HYDRA_NICK))
+                .collect();
+            alices.len() == 1
+                && alices[0].owner.server.0 == leaf2
+                && alices[0].generation.0 == 1
+                && alices[0].resume.as_ref().is_some_and(|r| r.held.is_none())
+                && (alices[0].host.as_str(), alices[0].ip.as_str())
+                    == (after.0.as_str(), after.1.as_str())
+        },
+    )
+    .await?;
+    if !moved {
+        // Same address as before: no host change to show. bob already saw alice's later message, so a CHGHOST
+        // sent before it would be among these lines.
+        let all = s.lines.all(ctx.net.as_mut(), s.bob).await?;
+        let shown: Vec<&String> = all[s.watch_from..]
+            .iter()
+            .filter(|raw| parse(raw.as_bytes()).is_ok_and(|l| is_chghost_of(HYDRA_NICK, &l)))
+            .collect();
+        ensure!(shown.is_empty(), "CHGHOST without a host change: {shown:?}");
+    }
+    no_quit_or_join(ctx, &mut s).await?;
+    ctx.wait_converged().await?;
+    Ok(())
+}
+
 scenario!(
     seeds = SEEDS,
     async fn resume_after_drop_on_another_leaf(ctx: &mut Ctx) -> anyhow::Result<()> {
-        start(ctx).await?;
-        let mut s = setup(ctx).await?;
-        ctx.net.irc_close(s.alice).await?;
-        wait_held(ctx, true).await?;
-        let nodes = all_nodes(ctx);
-        let back = ctx
-            .net
-            .irc_connect(STANDBY_LEAF, IrcConnectOpts::new("backup").resume(&s.token))
-            .await?;
-        let lines = &mut s.lines;
-        let bob = s.bob;
-        // The session takes the new connection's address (`UserAddress`): bob sees a host change, not a quit.
-        lines
-            .expect(ctx.net.as_mut(), bob, "alice's CHGHOST", LINE, |l| {
-                l.command == "CHGHOST"
-                    && prefix_nick(l).is_some_and(|n| n.eq_ignore_ascii_case(HYDRA_NICK))
-            })
-            .await?;
-        lines
-            .expect(ctx.net.as_mut(), back, "RESUME SUCCESS", LINE, |l| {
-                l.command == "RESUME"
-                    && l.params.first().is_some_and(|p| p == "SUCCESS")
-                    && l.params
-                        .get(1)
-                        .is_some_and(|n| n.eq_ignore_ascii_case(HYDRA_NICK))
-            })
-            .await?;
-        lines
-            .expect(ctx.net.as_mut(), back, "the replayed JOIN", LINE, |l| {
-                l.command == "JOIN"
-                    && prefix_nick(l).is_some_and(|n| n.eq_ignore_ascii_case(HYDRA_NICK))
-                    && l.params.first().is_some_and(|c| c == CHANNEL)
-            })
-            .await?;
-        ctx.net
-            .irc_send(back, &format!("PRIVMSG {CHANNEL} :resumed on leaf2"))
-            .await?;
-        lines
-            .expect(
-                ctx.net.as_mut(),
-                bob,
-                "alice's message",
-                LINE,
-                says(HYDRA_NICK, "resumed on leaf2"),
-            )
-            .await?;
-        let leaf2 = ctx
-            .topology
-            .members()
-            .into_iter()
-            .find(|m| m.name == STANDBY_LEAF)
-            .map(|m| m.id)
-            .context("leaf2")?;
-        hydra::wait_all(
-            ctx.net.as_mut(),
-            &nodes,
-            "holding alice owned by leaf2 at generation 1",
-            LINE,
-            |_, s| {
-                let alices: Vec<_> = s
-                    .state
-                    .users
-                    .values()
-                    .filter(|u| u.nick.eq_ignore_ascii_case(HYDRA_NICK))
-                    .collect();
-                alices.len() == 1
-                    && alices[0].owner.server.0 == leaf2
-                    && alices[0].generation.0 == 1
-                    && alices[0].resume.as_ref().is_some_and(|r| r.held.is_none())
-            },
-        )
-        .await?;
-        no_quit_or_join(ctx, &mut s).await?;
-        ctx.wait_converged().await?;
-        Ok(())
+        resume_after_drop(ctx, None).await
+    }
+);
+
+scenario!(
+    seeds = SEEDS,
+    async fn resume_from_the_same_address(ctx: &mut Ctx) -> anyhow::Result<()> {
+        if !ctx.is_sim() {
+            eprintln!(
+                "SKIP resume_from_the_same_address on {}: every Docker client connects from the Docker host, \
+                 so resume_after_drop_on_another_leaf already resumes from the same address there",
+                ctx.net.label()
+            );
+            return Ok(());
+        }
+        resume_after_drop(ctx, Some(CLIENT_IP)).await
     }
 );
 
