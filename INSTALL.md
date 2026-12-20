@@ -408,6 +408,18 @@ have posted one, and `net_members` lists every member. `links` has one entry per
 runs. `"visible_to_network": false` on a ready server means other servers do not show its users; `ircd` logs a warning
 when that lasts 30 s.
 
+**Monitoring (optional).** To watch the network in Prometheus and Grafana, add a `[metrics]` table to each server's
+`node.toml` (off by default) and restart or upgrade the server:
+
+```toml
+[metrics]
+listen = "127.0.0.1:9615"   # GET /metrics only; a non-loopback address needs token = "..."
+```
+
+`curl -s http://127.0.0.1:9615/metrics | grep -E '^ircu3_(ready|majority|member_reachable)'` should show `1`s. The
+metric list, a scrape config and a Grafana Node Graph of the mesh are in
+[Metrics (Prometheus)](docs/operating.md#metrics-prometheus).
+
 **A client.** Connect to a server's TLS port, 6697. The certificate is self-signed unless you configured
 `client_cert`, so in irssi:
 

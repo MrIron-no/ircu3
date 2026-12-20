@@ -389,6 +389,10 @@ enum Command {
     Clients {
         reply: oneshot::Sender<Vec<ClientInfo>>,
     },
+    /// The server's `LUSERS` counts (local clients and links among them), for the metrics endpoint.
+    Lusers {
+        reply: oneshot::Sender<ircu3_irc::conn::Lusers>,
+    },
     Inject {
         op: InjectOp,
         reply: oneshot::Sender<InjectOutcome>,
@@ -480,6 +484,7 @@ impl std::fmt::Debug for Command {
             }
             Command::AccountLookupDone { id, .. } => write!(f, "AccountLookupDone({id})"),
             Command::Clients { .. } => write!(f, "Clients"),
+            Command::Lusers { .. } => write!(f, "Lusers"),
             Command::Freeze { .. } => write!(f, "Freeze"),
             Command::P10(c) => write!(f, "{c:?}"),
             #[cfg(test)]

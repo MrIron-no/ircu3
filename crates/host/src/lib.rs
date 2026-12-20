@@ -11,6 +11,7 @@ pub mod config;
 pub mod handover;
 pub mod launch;
 pub mod lookup;
+pub mod metrics;
 pub mod netadmin;
 pub mod netdiff;
 pub mod netverify;

@@ -152,3 +152,12 @@ serverinfo = "The ExampleNet Underworld"
 # allow_rules_downgrade = false
 # drain_ms = 1000
 # max_freeze_ms = 500
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Prometheus metrics, as in node-hub.toml; a gateway adds ircu3_p10_link_up and the P10 server and user counts
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [metrics]
+# listen = "127.0.0.1:9615"
+# token = "<random token: 16 to 256 printable characters, no spaces>"
+# on_admin = false

@@ -402,3 +402,14 @@ serverinfo = "The ExampleNet Underworld"   # HIS_SERVERINFO; default "The <netwo
 # drain_ms = 1000                # wait for client TLS handshakes in progress before freezing, in ms; 1 to 60000
 # max_freeze_ms = 500            # longest freeze, in ms; 1 to 60000 and at most half of reachability_timeout_ms;
 #                                # longer rolls the upgrade back
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Prometheus metrics (GET /metrics; off unless this table is set; see docs/operating.md, "Metrics (Prometheus)")
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [metrics]
+# listen = "127.0.0.1:9615"      # a listener of its own serving GET /metrics only, so the scraper needs no admin
+#                                # token; its own ip:port. Not loopback needs token. Default: none
+# token = "<random token: 16 to 256 printable characters, no spaces>"  # bearer token listen requires; differs from
+#                                # admin_token. Default: none
+# on_admin = false               # also serve GET /metrics on admin_listen, behind admin_token. Default: false

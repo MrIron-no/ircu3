@@ -10,7 +10,7 @@ How to configure, run, upgrade and try out an ircu3 server. To install one for t
 - [Build and test](#build-and-test)
 - [Configuring a server (`node.toml`)](#configuring-a-server-nodetoml)
   - [Naming servers](#naming-servers) · [Mesh links and dial addresses](#mesh-links-and-dial-addresses) · [Pinning a member's certificate or key](#pinning-a-members-certificate-or-key) · [Member addresses](#member-addresses) · [Startup checks](#startup-checks) · [Accounts](#accounts) · [Connection limits](#connection-limits) · [Client listeners: WebSocket and proxies](#client-listeners-websocket-and-proxies-port) · [DNS, ident and WebIRC](#dns-ident-and-webirc) · [Operators](#operators) ·
-    [Admin API](#admin-api) · [Files](#files) · [Client certificate](#client-certificate)
+    [Admin API](#admin-api) · [Metrics (Prometheus)](#metrics-prometheus) · [Files](#files) · [Client certificate](#client-certificate)
 - [P10 gateway (`ircu3-gateway`)](#p10-gateway-ircu3-gateway): see [gateway.md](gateway.md)
 - [Network config and membership changes (`network.toml`)](#network-config-and-membership-changes-networktoml)
   - [Editing the running config: export, diff and lost updates](#editing-the-running-config-export-diff-and-lost-updates) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
@@ -657,9 +657,156 @@ replacing the other, or the one signed first can arrive second and be refused as
 (applied), another head (applied over a change you had not seen), or the entry is missing and the head is as new
 (overtaken). `contrib/scripts/netconfig-deploy` does all of this; see the next section.
 
+With `[metrics] on_admin = true` the admin API also serves `GET /metrics`, behind the same token and guards (see
+[Metrics (Prometheus)](#metrics-prometheus)); without it `/metrics` is `404` here.
+
 The test harness gives every node it starts a token (`IRCU3_HARNESS_ADMIN_TOKEN`, else one
 generated once and kept in `~/.config/ircu3/harness-admin-token`) and sends it from `irc-up`, the
 dashboard and `s2s-tap`.
+
+### Metrics (Prometheus)
+
+A server can serve its health, the mesh as it sees it, user and channel counts and its counters as Prometheus
+metrics, for Grafana dashboards (a Node Graph of the mesh, history) and alerts. It is off unless `node.toml` (or
+`gateway.toml`: `ircu3-gateway` serves the same, plus its P10 link) has a `[metrics]` table:
+
+```toml
+[metrics]
+listen = "127.0.0.1:9615"   # a listener of its own that serves GET /metrics only
+# token = "<random token: 16 to 256 printable characters, no spaces>"
+# on_admin = true           # also GET /metrics on admin_listen, behind admin_token
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `listen` | none | A listener of its own, `ip:port` (not a listener address already in use), that answers `GET /metrics` and `404` to anything else. Prometheus needs no admin token for it. |
+| `token` | none | A bearer token `listen` requires (`Authorization: Bearer <token>`, `401` otherwise), 16 to 256 printable ASCII characters without spaces, different from `admin_token`. Only with `listen`. |
+| `on_admin` | `false` | Serve `GET /metrics` on the admin API too, behind `admin_token` like every admin endpoint. Needs `admin_listen`. |
+
+Set `listen`, `on_admin = true` or both; a `[metrics]` table that serves nothing is refused. Without the table there
+is no `/metrics` anywhere (the admin API answers `404`). The metrics carry no user, channel, address or key pin, but
+they do name every member and link, which are not public: like `admin_listen`, `ircd` refuses a `listen` that is not a
+loopback address unless `token` is set. Without a token the listener applies the admin API's browser guard (a `Host`
+that is not an IP address or `localhost`, or an `Origin` header, gets `403`), so scrape it by IP address; with a token
+any `Host` is accepted. Scraping through `on_admin` goes through the admin API's guard too.
+
+A hot reload does not hand the metrics listener over: the old process closes it at the switch and the new one binds it
+as soon as the address is free (a scrape in between fails). An address in use at a fresh start fails the start.
+
+The response is the Prometheus text format (`text/plain; version=0.0.4`). Each scrape takes one snapshot of the
+node, as `GET /summary` does. The families, with their labels (`member` is a member's name; a link's `a` is the name
+that sorts first, `b` the other):
+
+| Metric | Type | Value |
+| --- | --- | --- |
+| `ircu3_up` | gauge | 1 |
+| `ircu3_build_info{version,build}` | gauge | 1; the crate version and the build id (`GET /upgrade/status`'s `build`) |
+| `ircu3_process_start_time_seconds` | gauge | when this process started (a hot reload starts a new one), Unix seconds |
+| `ircu3_server_info{member,id,program}` | gauge | 1; this server, `program` `ircd` or `ircu3-gateway` |
+| `ircu3_ready`, `ircu3_halted`, `ircu3_majority` | gauge | 0 or 1, as in `GET /summary` |
+| `ircu3_network_config_version` | gauge | the running network config's version (absent before the first) |
+| `ircu3_member_info{member,id,role}` | gauge | 1 for every member of the running network config; `role` `hub`, `leaf`, `service` or `gateway` |
+| `ircu3_member_votes{member}` | gauge | the member's vote weight |
+| `ircu3_member_reachable{member}` | gauge | 1 if this server reaches it through the mesh (itself included) |
+| `ircu3_member_on_side{member}` | gauge | 1 if it is on this server's side of the last split (every member while there was none) |
+| `ircu3_link_configured{a,b}` | gauge | 1 for every link of the running network config |
+| `ircu3_link_up{a,b}` | gauge | 1 if both ends are reachable and report the link established, else 0; from the beacon digests `GET /summary`'s mesh section shows, for every configured link and any other link a server reports |
+| `ircu3_soft_split_servers` | gauge | servers a split cut off whose users clients still see |
+| `ircu3_users{member}` | gauge | users on each member, as this server's state holds them |
+| `ircu3_users_total`, `ircu3_channels_total` | gauge | users and channels in this server's state |
+| `ircu3_local_clients` | gauge | registered clients connected to this server |
+| `ircu3_server_links` | gauge | members this server has an established mesh link with |
+| `ircu3_events_created_total`, `ircu3_events_applied_total`, `ircu3_rewinds_total` | counter | events created here, events applied, rewinds |
+| `ircu3_mesh_bytes_sent_total`, `ircu3_mesh_bytes_received_total` | counter | bytes on mesh links |
+| `ircu3_partitions_emitted_total`, `ircu3_merges_emitted_total`, `ircu3_merges_applied_total` | counter | splits this server declared as its side's leader, heals it led, heals applied |
+| `ircu3_adoptions_total`, `ircu3_snapshot_joins_total`, `ircu3_gap_requests_total` | counter | state adoptions, joins by snapshot, requests for missing events |
+| `ircu3_confirm_timeouts_total`, `ircu3_query_timeouts_total` | counter | own events not confirmed in time, own queries not answered in time |
+| `ircu3_protocol_mismatches_total`, `ircu3_flap_holds_total`, `ircu3_links_superseded_total` | counter | mesh links closed for no common protocol version, links held down by flap damping, silent links replaced by a new one |
+| `ircu3_service_refused_total` | counter | service member events their grant refused |
+| `ircu3_network_downgrades_total`, `ircu3_resolution_drift_total` | counter | must stay 0 |
+| `ircu3_messages_dropped_total{reason}` | counter | client messages dropped between servers: `duplicate`, `overflow`, `out_of_window`, `stale`, `too_large`, `gap_skipped`, `dependency_timeout`, `hidden_timeout`, `hold_ended`, `hold_overflow` |
+| `ircu3_events_dropped_total{reason}` | counter | received events dropped: `duplicate`, `pending`, `pending_expired`, `incarnation`, `unknown_origin`, `foreign_hold` |
+| `ircu3_upgrades_total{outcome}` | counter | hot reloads as this process saw them: `succeeded` is 1 in a process an upgrade started, `failed` counts the upgrades it rolled back |
+| `ircu3_upgrade_freeze_seconds` | gauge | how long the upgrade that started this process froze clients and links (absent otherwise) |
+| `ircu3_p10_link_open` | gauge | gateway only: 1 while its P10 link gate is open (`p10_link: "open"`) |
+| `ircu3_p10_link_up` | gauge | gateway only: 1 while it holds a registered P10 link |
+| `ircu3_p10_servers`, `ircu3_p10_users` | gauge | gateway only: P10 servers and users behind the gateway |
+
+The counters are the node's (`GET /state`'s `counters`): they carry across a hot reload and start from zero when the
+server restarts. A successful upgrade ends the process that ran it, so count upgrades with
+`changes(ircu3_process_start_time_seconds[1d])`. There is no link round-trip time: the beacons do not measure one.
+
+**Scraping.** Every server serves its own view; scrape them all, so a server that is down or cut off still shows up
+in the others' `ircu3_member_reachable` and `ircu3_link_up`:
+
+```yaml
+scrape_configs:
+  - job_name: ircu3
+    # With [metrics] token:
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/ircu3-metrics.token
+    static_configs:
+      - targets: ["10.0.0.11:9615", "10.0.0.12:9615", "10.0.0.21:9615"]
+```
+
+Without a token the listener is on loopback, so run Prometheus (or an agent that forwards to it) on each host and
+scrape `127.0.0.1:9615`. Through the admin API (`on_admin`), use the admin token and an IP address target:
+`metrics_path: /metrics`, `authorization: {type: Bearer, credentials_file: ...}`, `targets: ["127.0.0.1:8080"]`.
+Do not add target labels named `member`, `id`, `role`, `a` or `b`: Prometheus would rename the metrics' own labels
+(`exported_member`, ...).
+
+**Grafana: the mesh as a Node Graph.** Add a dashboard variable `instance` (query
+`label_values(ircu3_up, instance)`) to choose whose view to draw, and a Node graph panel with two Prometheus queries,
+both with *Format* `Table` and *Type* `Instant`:
+
+- `nodes`, one row per member, its value 1 if this server reaches it:
+
+  ```promql
+  max by (member, role) (ircu3_member_info{instance="$instance"})
+    * on (member) group_left ()
+  max by (member) (ircu3_member_reachable{instance="$instance"})
+  ```
+
+- `edges`, one row per configured link, its value 1 if the link is up; `label_join` makes the unique `id` an edge
+  needs:
+
+  ```promql
+  label_join(
+    max by (a, b) (ircu3_link_configured{instance="$instance"})
+      * on (a, b) group_left ()
+    max by (a, b) (ircu3_link_up{instance="$instance"}),
+    "id", "--", "a", "b")
+  ```
+
+Then the transformations, which apply to both frames (a field a frame does not have is skipped):
+
+1. *Organize fields by name*: hide `Time`; rename `member` to `id`, `role` to `subtitle`, `a` to `source`, `b` to
+   `target` and `Value` to `mainstat`. The panel now reads the first frame as its nodes (`id`, `subtitle`,
+   `mainstat`) and the second as its edges (`id`, `source`, `target`, `mainstat`).
+2. *Add field from calculation*: mode *Binary operation*, `mainstat` `*` `1`, alias `color`. A node's (and, on
+   Grafana versions that colour edges, an edge's) colour comes from this field.
+
+In the panel's field options set *Color scheme* to *From thresholds* with base red and 1 green, and a value mapping
+on `mainstat`: 1 to `up`, 0 to `down`. Members a server cannot reach are drawn red, and so are links that are down.
+To show each member's users on its node instead, use `ircu3_users` in place of `ircu3_member_reachable` in the
+`nodes` query and give the node colours their own thresholds (or drop step 2).
+
+**Grafana: history.** Time series panels, legend `{{member}}` or `{{reason}}`:
+
+| Panel | Query |
+| --- | --- |
+| Users per member | `max by (member) (ircu3_users{instance="$instance"})` |
+| Members reachable | `sum(ircu3_member_reachable{instance="$instance"})` against `count(ircu3_member_info{instance="$instance"})` |
+| Configured links down | `count(ircu3_link_up{instance="$instance"} == 0 and on (a, b) ircu3_link_configured{instance="$instance"}) or vector(0)` |
+| Mesh traffic | `rate(ircu3_mesh_bytes_sent_total[5m])`, `rate(ircu3_mesh_bytes_received_total[5m])` |
+| Dropped messages | `sum by (reason) (rate(ircu3_messages_dropped_total{instance="$instance"}[5m]))` |
+| Splits and heals | `increase(ircu3_partitions_emitted_total[1h])`, `increase(ircu3_merges_applied_total[1h])` |
+
+Alert rules worth having: `up{job="ircu3"} == 0` (a server down), `ircu3_ready == 0` or `ircu3_halted == 1` for a few
+minutes, `ircu3_majority == 0`, a configured link down for 5 minutes (`ircu3_link_up == 0 and on (a, b)
+ircu3_link_configured`), `ircu3_soft_split_servers > 0` for longer than a netsplit takes, and any increase of
+`ircu3_network_downgrades_total` or `ircu3_resolution_drift_total`.
 
 ### Files
 

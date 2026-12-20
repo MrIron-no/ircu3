@@ -152,6 +152,18 @@ pub struct Busy(pub String);
 pub struct Upgrades {
     requests: mpsc::Sender<UpgradeRequest>,
     status: Arc<Mutex<UpgradeStatus>>,
+    /// Upgrades this process attempted that failed (rolled back, or never got anywhere).
+    failed: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// How the upgrades seen by this process ended, for the metrics endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpgradeOutcomes {
+    /// 1 when this process was started by a successful upgrade (it took over from its predecessor), else 0. A
+    /// successful upgrade ends the process that ran it, so no process counts more than one.
+    pub succeeded: u64,
+    /// Upgrades this process ran that failed and were rolled back.
+    pub failed: u64,
 }
 
 impl Upgrades {
@@ -161,8 +173,19 @@ impl Upgrades {
         let upgrades = Upgrades {
             requests,
             status: Arc::new(Mutex::new(status)),
+            failed: Arc::default(),
         };
         (upgrades, rx)
+    }
+
+    /// How the upgrades seen by this process ended.
+    pub fn outcomes(&self) -> UpgradeOutcomes {
+        // `last_upgrade` is set only in a process that an upgrade started.
+        let took_over = self.lock().last_upgrade.is_some();
+        UpgradeOutcomes {
+            succeeded: u64::from(took_over),
+            failed: self.failed.load(std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     /// Starts an upgrade unless one is running; returns its id.
@@ -210,6 +233,8 @@ impl Upgrades {
     }
 
     fn failed(&self, error: String) {
+        self.failed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut s = self.lock();
         s.state = UpgradeState::Failed;
         s.error = Some(error);

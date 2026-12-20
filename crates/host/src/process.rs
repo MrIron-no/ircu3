@@ -20,7 +20,7 @@ use crate::handover::upgrade::{UpgradeState, UpgradeStatus, Upgrades};
 use crate::launch::{self, Profile};
 #[cfg(feature = "test-control")]
 use crate::trace;
-use crate::{admin, bootstrap, config, handover, runtime};
+use crate::{admin, bootstrap, config, handover, metrics, runtime};
 
 /// Runs the server of `profile` on the config file `config` until it stops: what both programs do once their command
 /// line is parsed. Errors go to stderr, prefixed with the program's name.
@@ -37,6 +37,7 @@ pub fn main(profile: Profile, config: PathBuf, pidfile: Option<PathBuf>) -> Exit
     let cwd = std::env::current_dir().unwrap_or_default();
     let argv0 = std::env::args_os().next().unwrap_or_default();
     let inv = Invocation {
+        started_unix_ms: runtime::unix_ms(),
         profile,
         config,
         pidfile,
@@ -86,6 +87,8 @@ fn init_logging() {
 
 /// How the process is started: what an upgrade runs (the successor gets the same arguments).
 struct Invocation {
+    /// When this process started (ms since the Unix epoch).
+    started_unix_ms: u64,
     profile: Profile,
     config: PathBuf,
     pidfile: Option<PathBuf>,
@@ -97,7 +100,7 @@ struct Invocation {
 
 async fn run(inv: Invocation) -> anyhow::Result<()> {
     let handover_fd = std::env::var(handover::control::ENV_HANDOVER_FD).ok();
-    let (node, runtime, admin, status) = match handover_fd {
+    let (node, runtime, admin, status, metrics) = match handover_fd {
         Some(fd) => {
             let fd = fd
                 .parse()
@@ -116,7 +119,9 @@ async fn run(inv: Invocation) -> anyhow::Result<()> {
             status.phase = Some("done".into());
             status.finished_unix_ms = Some(runtime::unix_ms());
             notify(&format!("MAINPID={}\nREADY=1", std::process::id()));
-            (t.node, t.runtime, t.admin, status)
+            // The predecessor serves the metrics listener until it exits: bind it once it is free.
+            let metrics = t.node.cfg.metrics.listen.map(MetricsListener::Wait);
+            (t.node, t.runtime, t.admin, status, metrics)
         }
         None => {
             // No network.toml and no cache yet: fetch and verify the signed config from a seed first.
@@ -125,17 +130,34 @@ async fn run(inv: Invocation) -> anyhow::Result<()> {
             }
             let node = launch::NodeParts::load(&inv.config, inv.profile)?;
             let listeners = node.bind().await?;
+            let metrics = match node.cfg.metrics.listen {
+                Some(addr) => Some(MetricsListener::Bound(metrics::bind(addr).await?)),
+                None => None,
+            };
             let setup = node.setup(listeners.mesh, listeners.clients, listeners.p10)?;
             let runtime = runtime::Runtime::launch(setup).context("starting node")?;
             notify("READY=1");
-            (node, runtime, listeners.admin, UpgradeStatus::idle(None))
+            (
+                node,
+                runtime,
+                listeners.admin,
+                UpgradeStatus::idle(None),
+                metrics,
+            )
         }
     };
     if let Some(path) = &inv.pidfile {
         write_pidfile(path, std::process::id())
             .with_context(|| format!("{}: cannot write the pidfile", path.display()))?;
     }
-    serve(&inv, node, runtime, admin, status).await
+    serve(&inv, node, runtime, admin, metrics, status).await
+}
+
+/// The `[metrics] listen` listener: bound at a fresh start (an address in use fails the start), or after a hot
+/// reload bound as soon as the predecessor lets go of it.
+enum MetricsListener {
+    Bound(TcpListener),
+    Wait(std::net::SocketAddr),
 }
 
 /// Tells systemd (`Type=notify`) about the process; nothing without `NOTIFY_SOCKET`.
@@ -184,10 +206,39 @@ async fn serve(
     node: launch::NodeParts,
     mut node_runtime: runtime::Runtime,
     admin: Option<TcpListener>,
+    metrics_listener: Option<MetricsListener>,
     status: UpgradeStatus,
 ) -> anyhow::Result<()> {
     let (upgrades, mut requests) = Upgrades::new(status);
     let live = admin::LiveNode::new(node_runtime.handle());
+    let metrics_source = metrics::Source {
+        node: live.clone(),
+        upgrades: upgrades.clone(),
+        profile: inv.profile,
+        started_unix_ms: inv.started_unix_ms,
+    };
+    let (stop_metrics, metrics_stopped) = oneshot::channel::<()>();
+    let metrics_task = metrics_listener.map(|listener| {
+        let router =
+            metrics::listener_router(metrics_source.clone(), node.cfg.metrics.token.as_ref());
+        tokio::spawn(async move {
+            let run = async move {
+                let l = match listener {
+                    MetricsListener::Bound(l) => l,
+                    MetricsListener::Wait(addr) => metrics::bind_retrying(addr).await,
+                };
+                admin::serve(l, router, std::future::pending()).await
+            };
+            // Stopping drops the listener at once, so a successor can bind it; a scrape in flight is cut off.
+            tokio::select! {
+                r = run => if let Err(e) = r {
+                    warn!(error = %e, "metrics endpoint failed");
+                },
+                _ = metrics_stopped => {}
+            }
+        })
+    });
+    let mut stop_metrics = Some((stop_metrics, metrics_task));
     let admin_fd = admin
         .as_ref()
         .map(|l| l.as_fd().try_clone_to_owned())
@@ -197,6 +248,11 @@ async fn serve(
     let mut admin_task = admin.map(|l| {
         let router = admin::router(live.clone(), node.cfg.node.ack_timeout_ms)
             .merge(admin::upgrade_routes(upgrades.clone()));
+        let router = if node.cfg.metrics.on_admin {
+            router.merge(metrics::routes(metrics_source.clone()))
+        } else {
+            router
+        };
         let router = admin::harden(admin::with_tokens(
             router,
             node.cfg.admin_token.as_ref(),
@@ -302,7 +358,9 @@ async fn serve(
                     handover::upgrade::HandOver::Committed(committed) => {
                         // The successor serves the admin listener already: stop accepting on it, answer what is in
                         // flight (the `POST /upgrade` response) and close the kept-alive connections, so no client
-                        // loses an answer or goes on asking this process.
+                        // loses an answer or goes on asking this process. The metrics listener is let go of too, for
+                        // the successor to bind.
+                        stop_metrics_task(stop_metrics.take()).await;
                         let _ = stop_admin.send(());
                         if let Some(task) = admin_task
                             && !finish_admin(task, COMMIT_ADMIN_GRACE).await
@@ -318,6 +376,7 @@ async fn serve(
             }
         }
     };
+    stop_metrics_task(stop_metrics.take()).await;
     let _ = stop_admin.send(());
     if let Some(task) = admin_task
         && !task.is_finished()
@@ -330,6 +389,15 @@ async fn serve(
     }
     node_runtime.shutdown().await;
     result
+}
+
+/// Stops the metrics listener's task, if there is one, and waits until it has let go of the listener.
+async fn stop_metrics_task(stop: Option<(oneshot::Sender<()>, Option<JoinHandle<()>>)>) {
+    let Some((stop, task)) = stop else { return };
+    let _ = stop.send(());
+    if let Some(task) = task {
+        let _ = task.await;
+    }
 }
 
 /// An operator's `REHASH` (or SIGHUP): the config file's server settings (MOTD, `[his]`, `[[oper]]`, `[[client]]`,

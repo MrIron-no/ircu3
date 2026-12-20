@@ -295,6 +295,111 @@ async fn the_admin_api_serves_exactly_the_active_chain() {
     r.shutdown().await;
 }
 
+/// `GET /metrics` on a running node: every family is served, from the node's own state (its member, the running
+/// config's version, readiness); an admin router without `on_admin` has no `/metrics`.
+#[tokio::test]
+async fn the_metrics_endpoint_serves_a_running_node() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    async fn get(app: axum::Router) -> (StatusCode, String) {
+        let req = Request::builder()
+            .uri("/metrics")
+            .header("host", "127.0.0.1")
+            .body(Body::empty())
+            .expect("request");
+        let resp = app.oneshot(req).await.expect("infallible");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .expect("body");
+        (status, String::from_utf8(bytes.to_vec()).expect("UTF-8"))
+    }
+
+    let (l1, a1) = loopback().await;
+    let net = network(vec![member("hub1", 1, &a1.to_string())], vec![]);
+    let r = start(admin_cfg("hub1", 1, &net), l1);
+    let h = r.handle();
+    proposable(&h, "hub1").await;
+    let (config, signature) = signed(&net, 7);
+    let outcome = h
+        .propose_network_within(config, signature, Duration::from_millis(300))
+        .await
+        .expect("propose");
+    assert!(
+        !matches!(outcome, InjectOutcome::Refused { .. }),
+        "{outcome:?}"
+    );
+    eventually(&h, "config applied", |s| {
+        s.state.network.as_ref().is_some_and(|c| c.version == 7)
+    })
+    .await;
+
+    let live = crate::admin::LiveNode::new(h.clone());
+    let (upgrades, _requests) = crate::handover::upgrade::Upgrades::new(
+        crate::handover::upgrade::UpgradeStatus::idle(None),
+    );
+    let source = crate::metrics::Source {
+        node: live.clone(),
+        upgrades,
+        profile: crate::launch::Profile::Server,
+        started_unix_ms: crate::runtime::unix_ms(),
+    };
+    let (status, body) = get(crate::metrics::listener_router(source, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for family in [
+        "ircu3_up",
+        "ircu3_build_info",
+        "ircu3_process_start_time_seconds",
+        "ircu3_server_info",
+        "ircu3_ready",
+        "ircu3_halted",
+        "ircu3_majority",
+        "ircu3_network_config_version",
+        "ircu3_member_info",
+        "ircu3_member_votes",
+        "ircu3_member_reachable",
+        "ircu3_member_on_side",
+        "ircu3_link_configured",
+        "ircu3_link_up",
+        "ircu3_soft_split_servers",
+        "ircu3_users",
+        "ircu3_users_total",
+        "ircu3_channels_total",
+        "ircu3_local_clients",
+        "ircu3_server_links",
+        "ircu3_events_applied_total",
+        "ircu3_protocol_mismatches_total",
+        "ircu3_messages_dropped_total",
+        "ircu3_events_dropped_total",
+        "ircu3_upgrades_total",
+    ] {
+        assert!(
+            body.contains(&format!("\n# TYPE {family} "))
+                || body.starts_with(&format!("# HELP {family} ")),
+            "no {family} in\n{body}"
+        );
+    }
+    for sample in [
+        "\nircu3_ready 1\n",
+        "\nircu3_majority 1\n",
+        "\nircu3_network_config_version 7\n",
+        "\nircu3_member_info{member=\"hub1\",id=\"1\",role=\"hub\"} 1\n",
+        "\nircu3_member_reachable{member=\"hub1\"} 1\n",
+        "\nircu3_local_clients 0\n",
+        "\nircu3_server_links 0\n",
+    ] {
+        assert!(body.contains(sample), "no {sample:?} in\n{body}");
+    }
+    assert!(!body.contains("ircu3_p10_"), "{body}");
+
+    // Not enabled on the admin API: absent.
+    let (status, _) = get(crate::admin::router(live, 2_000)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    r.shutdown().await;
+}
+
 /// Lost-update protection on a running node, through the admin API: two configs signed against the same head
 /// (`If-Match` with `GET /network-config`'s `ETag`) both reach the node, the first is taken and the second refused
 /// with `412` and the head that replaced it. `If-None-Match: *` guards the first config.

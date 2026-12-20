@@ -1,5 +1,6 @@
-//! Admin HTTP/JSON API (`/state`, `/summary`, `/network-config`, `/network-chain`, `/upgrade`, and under
-//! `test-control`: `/audit`, `/inject`, `/clock`, `/clients`, `/trace`, `/links/drop`).
+//! Admin HTTP/JSON API (`/state`, `/summary`, `/network-config`, `/network-chain`, `/upgrade`, `/metrics` when
+//! `[metrics] on_admin` is set (`crate::metrics`), and under `test-control`: `/audit`, `/inject`, `/clock`,
+//! `/clients`, `/trace`, `/links/drop`).
 //!
 //! **Exposure.** `/state` returns the whole merged state: every user's nick, ident, real host and
 //! IP-derived host, account, away message, every channel with its key and ban lists, plus the
@@ -88,6 +89,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ircu3_core::netconfig::{self, ChainEntry, EntryId, NetConfig};
+use ircu3_irc::conn::Lusers;
 use ircu3_node::io::{ExpectHead, NodeSnapshot};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -118,6 +120,9 @@ pub trait NodeApi: Clone + Send + Sync + 'static {
     /// The node's signed network config chain (`State::network_chain`).
     fn network_chain(&self)
     -> impl Future<Output = Result<Vec<ChainEntry>, RuntimeStopped>> + Send;
+
+    /// The server's `LUSERS` counts (the metrics endpoint's local client count).
+    fn lusers(&self) -> impl Future<Output = Result<Lusers, RuntimeStopped>> + Send;
 
     /// The running network config and its chain head id; `None` before any config was signed.
     fn network_head(
@@ -180,6 +185,10 @@ impl NodeApi for RuntimeHandle {
         &self,
     ) -> impl Future<Output = Result<Option<NetworkHead>, RuntimeStopped>> + Send {
         RuntimeHandle::network_head(self)
+    }
+
+    fn lusers(&self) -> impl Future<Output = Result<Lusers, RuntimeStopped>> + Send {
+        RuntimeHandle::lusers(self)
     }
 
     fn propose_network(
@@ -493,7 +502,7 @@ fn error(status: StatusCode, message: impl std::fmt::Display) -> Response {
     (status, axum::Json(json!({ "error": message.to_string() }))).into_response()
 }
 
-fn stopped(e: RuntimeStopped) -> Response {
+pub(crate) fn stopped(e: RuntimeStopped) -> Response {
     error(StatusCode::SERVICE_UNAVAILABLE, e)
 }
 
@@ -645,11 +654,11 @@ async fn network_config<N: NodeApi>(
 /// The node's refusal of a proposal whose expected chain head is not the head.
 const STALE: &str = "stale";
 
-async fn not_found() -> Response {
+pub(crate) async fn not_found() -> Response {
     error(StatusCode::NOT_FOUND, "not found")
 }
 
-async fn method_not_allowed() -> Response {
+pub(crate) async fn method_not_allowed() -> Response {
     error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
 }
 
@@ -730,6 +739,11 @@ impl NodeApi for LiveNode {
     ) -> impl Future<Output = Result<Option<NetworkHead>, RuntimeStopped>> + Send {
         let h = self.get();
         async move { h.network_head().await }
+    }
+
+    fn lusers(&self) -> impl Future<Output = Result<Lusers, RuntimeStopped>> + Send {
+        let h = self.get();
+        async move { h.lusers().await }
     }
 
     fn propose_network(
@@ -1041,6 +1055,14 @@ mod tests {
 
         async fn network_chain(&self) -> Result<Vec<ChainEntry>, RuntimeStopped> {
             self.chain.clone().ok_or(RuntimeStopped)
+        }
+
+        async fn lusers(&self) -> Result<Lusers, RuntimeStopped> {
+            self.snapshot.as_ref().ok_or(RuntimeStopped)?;
+            Ok(Lusers {
+                local_clients: 3,
+                ..Lusers::default()
+            })
         }
 
         async fn network_head(&self) -> Result<Option<NetworkHead>, RuntimeStopped> {
@@ -2375,6 +2397,173 @@ mod tests {
         } else {
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
+    }
+
+    // ---- Metrics (`crate::metrics`) ----
+
+    fn metrics_source() -> crate::metrics::Source<Stub> {
+        let (upgrades, _requests) =
+            Upgrades::new(crate::handover::upgrade::UpgradeStatus::idle(None));
+        crate::metrics::Source {
+            node: Stub::new(),
+            upgrades,
+            profile: crate::launch::Profile::Server,
+            started_unix_ms: 1_700_000_000_000,
+        }
+    }
+
+    /// `method uri` on `app` with `headers`: the status, the `Content-Type` and the body as text.
+    async fn text(
+        app: Router,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, String, String) {
+        let mut req = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = app
+            .oneshot(req.body(Body::empty()).expect("request"))
+            .await
+            .expect("infallible");
+        let status = resp.status();
+        let ctype = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .expect("body");
+        (
+            status,
+            ctype,
+            String::from_utf8(bytes.to_vec()).expect("UTF-8"),
+        )
+    }
+
+    /// Without `on_admin` the admin API has no `/metrics`.
+    #[tokio::test]
+    async fn the_admin_api_has_no_metrics_unless_enabled() {
+        let (status, body) = call(router(Stub::new(), 2_000), "GET", "/metrics", "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, json!({"error": "not found"}));
+    }
+
+    /// With `on_admin`: `GET /metrics` in the text format, behind the admin token like every endpoint.
+    #[tokio::test]
+    async fn metrics_on_the_admin_api_need_the_admin_token() {
+        let app = || {
+            with_tokens(
+                router(Stub::new(), 2_000).merge(crate::metrics::routes(metrics_source())),
+                Some(&AdminToken(TOKEN.into())),
+                None,
+            )
+        };
+        let (status, _, _) = text(app(), "GET", "/metrics", &[]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let auth = format!("Bearer {TOKEN}");
+        let (status, ctype, body) =
+            text(app(), "GET", "/metrics", &[("authorization", &auth)]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ctype, crate::metrics::CONTENT_TYPE);
+        for want in [
+            "# TYPE ircu3_up gauge\nircu3_up 1\n",
+            "ircu3_local_clients 3\n",
+            "ircu3_process_start_time_seconds 1700000000\n",
+            "ircu3_upgrades_total{outcome=\"failed\"} 0\n",
+        ] {
+            assert!(body.contains(want), "missing {want:?} in\n{body}");
+        }
+        // The rest of the admin API is unchanged.
+        let (status, _) = call_auth(app(), "GET", "/summary", "", Some(&auth)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call_auth(app(), "POST", "/metrics", "{}", Some(&auth)).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// The metrics listener serves `GET /metrics` and nothing else; without a token, behind the browser guard.
+    #[tokio::test]
+    async fn the_metrics_listener_serves_only_metrics() {
+        let app = || crate::metrics::listener_router(metrics_source(), None);
+        let local = [("host", "127.0.0.1:9615")];
+        let (status, ctype, body) = text(app(), "GET", "/metrics", &local).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ctype, crate::metrics::CONTENT_TYPE);
+        assert!(body.contains("\nircu3_ready "), "{body}");
+        for uri in [
+            "/state",
+            "/summary",
+            "/network-chain",
+            "/upgrade/status",
+            "/",
+        ] {
+            let (status, _, _) = text(app(), "GET", uri, &local).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let json_post = [local[0], ("content-type", "application/json")];
+        let (status, _, _) = text(app(), "POST", "/metrics", &json_post).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        // DNS rebinding: a name for a Host, or a cross-origin request, is refused.
+        let (status, _, _) = text(app(), "GET", "/metrics", &[("host", "evil.example:9615")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = text(
+            app(),
+            "GET",
+            "/metrics",
+            &[
+                ("host", "127.0.0.1:9615"),
+                ("origin", "http://evil.example"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    /// With `token`, the metrics listener needs it, and takes any `Host` (a scraper may name the server).
+    #[tokio::test]
+    async fn the_metrics_token_guards_the_metrics_listener() {
+        const METRICS_TOKEN: &str = "metrics-t0ken-0123456789";
+        let app = || {
+            crate::metrics::listener_router(
+                metrics_source(),
+                Some(&AdminToken(METRICS_TOKEN.into())),
+            )
+        };
+        let host = ("host", "hub1.example.net:9615");
+        let admin = format!("Bearer {TOKEN}");
+        for auth in [None, Some(admin.as_str()), Some("Bearer")] {
+            let mut headers = vec![host];
+            if let Some(a) = auth {
+                headers.push(("authorization", a));
+            }
+            let (status, _, _) = text(app(), "GET", "/metrics", &headers).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth:?}");
+        }
+        let auth = format!("Bearer {METRICS_TOKEN}");
+        let (status, _, body) =
+            text(app(), "GET", "/metrics", &[host, ("authorization", &auth)]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.starts_with("# HELP ircu3_up "), "{body}");
+        let (status, _, _) = text(app(), "GET", "/state", &[host, ("authorization", &auth)]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// A stopped node: `503`, as on every endpoint.
+    #[tokio::test]
+    async fn metrics_of_a_stopped_node_are_unavailable() {
+        let mut source = metrics_source();
+        source.node.snapshot = None;
+        let (status, _, _) = text(
+            crate::metrics::listener_router(source, None),
+            "GET",
+            "/metrics",
+            &[("host", "127.0.0.1")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     // ---- Hardening (DNS rebinding, CSRF, slow headers, /state load) ----

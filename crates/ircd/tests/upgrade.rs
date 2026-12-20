@@ -85,6 +85,8 @@ struct Hub {
     dir: PathBuf,
     mesh: u16,
     admin: SocketAddr,
+    /// `[metrics] listen`: the metrics listener, which a successor binds again after an upgrade.
+    metrics: SocketAddr,
     tls: u16,
     plain: u16,
     max_rules: u16,
@@ -136,11 +138,16 @@ client_throttle = false
 
 [upgrade]
 {upgrade}allow_rules_downgrade = {allow}
+
+[metrics]
+listen = "{metrics}"
+on_admin = true
 {unreleased}{peer}"#,
             name = self.name,
             dir = self.dir.display(),
             mesh = self.mesh,
             admin = self.admin,
+            metrics = self.metrics,
             tls = self.tls,
             plain = self.plain,
             max_rules = self.max_rules,
@@ -193,17 +200,14 @@ client_throttle = false
     }
 
     fn get(&self, path: &str) -> Option<Value> {
-        let mut s = StdTcpStream::connect_timeout(&self.admin, Duration::from_secs(2)).ok()?;
-        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        write!(
-            s,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-        )
-        .ok()?;
-        let mut resp = String::new();
-        s.read_to_string(&mut resp).ok()?;
-        let (_, body) = resp.split_once("\r\n\r\n")?;
-        serde_json::from_str(body).ok()
+        serde_json::from_str(&http_get(self.admin, path)?.1).ok()
+    }
+
+    /// `GET /metrics` on the metrics listener (`None` while nothing answers there with `200`).
+    fn metrics(&self) -> Option<String> {
+        http_get(self.metrics, "/metrics")
+            .filter(|(head, _)| head.starts_with("HTTP/1.1 200"))
+            .map(|(_, body)| body)
     }
 
     fn state(&self) -> Value {
@@ -252,6 +256,21 @@ client_throttle = false
 }
 
 /// A test network: `hub1` (upgraded) and, on Linux, its peer `hub2`. Every process is stopped on drop.
+/// The response head and body of `GET <path>` at `addr`, if it answers.
+fn http_get(addr: SocketAddr, path: &str) -> Option<(String, String)> {
+    let mut s = StdTcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).ok()?;
+    let (head, body) = resp.split_once("\r\n\r\n")?;
+    Some((head.to_string(), body.to_string()))
+}
+
 struct Net {
     dir: PathBuf,
     hubs: Vec<Hub>,
@@ -281,6 +300,7 @@ impl Net {
                 dir: dir.clone(),
                 mesh: free_port(),
                 admin: SocketAddr::from(([127, 0, 0, 1], free_port())),
+                metrics: SocketAddr::from(([127, 0, 0, 1], free_port())),
                 tls: free_port(),
                 plain: free_port(),
                 max_rules: max_rules[i.min(max_rules.len() - 1)],
@@ -665,6 +685,14 @@ async fn upgrade_keeps_every_client_and_the_mesh_link() {
     let before = hub1.state();
     let peer_before = (net.hubs.len() > 1).then(|| links_of(&net.hub(1).state()));
     assert_eq!(hub1.status()["state"], "idle");
+    let metrics = hub1
+        .metrics()
+        .unwrap_or_else(|| panic!("no metrics\n{}", hub1.tail()));
+    assert!(metrics.contains("\nircu3_ready 1\n"), "{metrics}");
+    assert!(
+        metrics.contains("\nircu3_upgrades_total{outcome=\"succeeded\"} 0\n"),
+        "{metrics}"
+    );
 
     let config = hub1.config();
     let (back, out) = chat_through(clients, 40, Duration::from_millis(10), move || {
@@ -712,6 +740,19 @@ async fn upgrade_keeps_every_client_and_the_mesh_link() {
     if let Some(n) = hub1.processes() {
         assert_eq!(n, 1, "one process serves hub1");
     }
+    // The successor binds the metrics listener again once its predecessor let go of it; on the admin API too.
+    until("metrics from the successor", hub1, || {
+        hub1.metrics().is_some_and(|m| {
+            m.contains("\nircu3_upgrades_total{outcome=\"succeeded\"} 1\n")
+                && m.contains("\nircu3_ready 1\n")
+        })
+    });
+    let (head, on_admin) = http_get(hub1.admin, "/metrics").expect("the admin API answers");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        on_admin.contains("\nircu3_upgrade_freeze_seconds "),
+        "{on_admin}"
+    );
 
     // And once more: the successor upgrades too, carrying the previous upgrade along.
     let out = hub1.upgrade(&[]);
@@ -960,6 +1001,7 @@ fn clone_hub(h: &Hub) -> Hub {
         dir: h.dir.clone(),
         mesh: h.mesh,
         admin: h.admin,
+        metrics: h.metrics,
         tls: h.tls,
         plain: h.plain,
         max_rules: h.max_rules,

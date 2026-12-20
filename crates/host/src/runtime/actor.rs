@@ -458,6 +458,9 @@ impl Actor {
             Command::Clients { reply } => {
                 let _ = reply.send(self.server.clients());
             }
+            Command::Lusers { reply } => {
+                let _ = reply.send(self.server.lusers());
+            }
             Command::P10(c) => self.on_p10(c, timers),
             // Handled by `run` (it parks asynchronously).
             Command::Freeze { reply, .. } => {

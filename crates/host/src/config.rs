@@ -110,6 +110,8 @@ pub struct IrcdConfig {
     pub default_list_param: Option<String>,
     /// Hot reload (`[upgrade]`).
     pub upgrade: UpgradeConfig,
+    /// The Prometheus metrics endpoint (`[metrics]`); off unless configured.
+    pub metrics: MetricsConfig,
     /// Operators (`[[oper]]`, IRCu's `Operator` blocks).
     pub opers: Vec<OperBlock>,
     /// IRCu's `CONNEXIT_NOTICES` (`connexit_notices`, off): client connect/exit server notices.
@@ -191,6 +193,18 @@ pub struct UpgradeConfig {
     /// Longest freeze: from parking the connections until the successor is ready; longer aborts the upgrade and
     /// the server carries on (default 500, a quarter of the default reachability timeout).
     pub max_freeze_ms: u64,
+}
+
+/// `[metrics]` of `node.toml`: the Prometheus metrics endpoint (`GET /metrics`, `crate::metrics`). Off by default:
+/// without the table nothing serves `/metrics`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricsConfig {
+    /// A listener of its own that serves `GET /metrics` only (`listen`), so a scraper needs no admin token.
+    pub listen: Option<SocketAddr>,
+    /// A bearer token `listen` requires (`token`); needed when `listen` is not a loopback address.
+    pub token: Option<AdminToken>,
+    /// `GET /metrics` on the admin listener too, behind `admin_token` like every admin endpoint (`on_admin`).
+    pub on_admin: bool,
 }
 
 /// Default [`UpgradeConfig::drain_ms`].
@@ -438,6 +452,8 @@ struct NodeFile {
     /// Hot reload.
     #[serde(default)]
     upgrade: UpgradeFile,
+    /// The Prometheus metrics endpoint.
+    metrics: Option<MetricsFile>,
     #[serde(default)]
     oper: Vec<OperEntry>,
     /// IRCu's `CONNEXIT_NOTICES`.
@@ -1078,6 +1094,15 @@ struct UpgradeFile {
     max_freeze_ms: Option<u64>,
 }
 
+/// The `[metrics]` table of `node.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetricsFile {
+    listen: Option<String>,
+    token: Option<String>,
+    on_admin: Option<bool>,
+}
+
 /// `[his]` in `node.toml`: each key overrides IRCu's default (every flag `true`, `servername = "*.<network>"`,
 /// `serverinfo = "The <network> Underworld"`, no `urlservers`; `[his.stats]` every letter hidden but `u` and `w`).
 #[derive(Debug, Deserialize)]
@@ -1425,6 +1450,7 @@ const GATEWAY_KEYS: &[&str] = &[
     "admin",
     "his",
     "upgrade",
+    "metrics",
     "peer",
     "p10_listen",
     "p10_link",
@@ -1764,6 +1790,12 @@ fn build(
         .as_deref()
         .map(|s| addr("p10_listen", s))
         .transpose()?;
+    let metrics_listen = f
+        .metrics
+        .as_ref()
+        .and_then(|m| m.listen.as_deref())
+        .map(|s| addr("metrics.listen", s))
+        .transpose()?;
     let ports = ports::port_config(f.port).map_err(|(field, reason)| invalid(field, reason))?;
     let websocket_allowed_origins = ports::allowed_origins(f.websocket_allowed_origins)
         .map_err(|(field, reason)| invalid(field, reason))?;
@@ -1774,6 +1806,7 @@ fn build(
         ("client_listen", client_listen),
         ("client_listen_plain", client_listen_plain),
         ("p10_listen", p10_listen),
+        ("metrics.listen", metrics_listen),
     ];
     listeners.extend(ports.iter().map(|p| ("port.address", Some(p.address))));
     for (i, (field, a)) in listeners.iter().enumerate() {
@@ -1865,6 +1898,19 @@ fn build(
             "must differ from admin_token".into(),
         ));
     }
+    let metrics = match f.metrics {
+        None => MetricsConfig::default(),
+        Some(m) => {
+            let metrics = MetricsConfig {
+                listen: metrics_listen,
+                token: token("metrics.token", m.token)?,
+                on_admin: m.on_admin.unwrap_or(false),
+            };
+            check_metrics(&metrics, admin_listen, admin_token.as_ref())
+                .map_err(|(field, reason)| invalid(field, reason))?;
+            metrics
+        }
+    };
     // An admin API anyone on the network can reach must not be open: `/state` shows every user's host and every
     // channel key, `/network-config` and `/upgrade` act on the server.
     if let Some(a) = admin_listen
@@ -2132,6 +2178,7 @@ fn build(
         admin,
         default_list_param,
         upgrade,
+        metrics,
         opers,
         connexit_notices: f.connexit_notices.unwrap_or(false),
         reload_notices: f.reload_notices.unwrap_or(true),
@@ -2150,6 +2197,46 @@ fn build(
         disabled_checks: f.registration.disable_checks.clone(),
         forced_nick: f.registration.forced_nick,
     })
+}
+
+/// Checks a `[metrics]` table: it must serve somewhere, `on_admin` needs the admin listener, and its own listener is
+/// open only on loopback (the member names and the mesh's links are not public). An error is `(field, reason)`.
+fn check_metrics(
+    m: &MetricsConfig,
+    admin_listen: Option<SocketAddr>,
+    admin_token: Option<&AdminToken>,
+) -> Result<(), (&'static str, String)> {
+    if m.listen.is_none() && !m.on_admin {
+        return Err((
+            "metrics",
+            "serves nothing: set listen, or on_admin = true (or remove the table)".into(),
+        ));
+    }
+    if m.on_admin && admin_listen.is_none() {
+        return Err((
+            "metrics.on_admin",
+            "needs admin_listen: /metrics would be served on the admin listener".into(),
+        ));
+    }
+    match (m.listen, &m.token) {
+        (None, Some(_)) => Err((
+            "metrics.token",
+            "guards metrics.listen only; set listen (on the admin listener admin_token applies)"
+                .into(),
+        )),
+        (Some(_), Some(t)) if Some(t) == admin_token => Err((
+            "metrics.token",
+            "must differ from admin_token (a scraper should not hold the admin token)".into(),
+        )),
+        (Some(a), None) if !a.ip().is_loopback() => Err((
+            "metrics.listen",
+            format!(
+                "{a} is not a loopback address and metrics.token is not set: set token \
+                 ({ADMIN_TOKEN_MIN}..={ADMIN_TOKEN_MAX} characters) or listen on 127.0.0.1"
+            ),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The `[upgrade]` table over its defaults; an error is `(field, reason)`.
@@ -3577,6 +3664,108 @@ proxy = false
             assert!(e.contains("invalid field network_chain_token"), "{e}");
             assert!(!e.contains(bad), "the error does not echo the token: {e}");
         }
+    }
+
+    /// `[metrics]`: off without the table; `listen` (a listener of its own) and `on_admin` (on the admin API).
+    #[test]
+    fn metrics_are_off_by_default_and_opt_in() {
+        let c = node(NODE_TOML).expect("parses");
+        assert_eq!(c.metrics, MetricsConfig::default());
+        assert_eq!(c.metrics.listen, None);
+        assert!(!c.metrics.on_admin);
+
+        let c = node(&format!(
+            "{NODE_TOML}\n[metrics]\nlisten = \"127.0.0.1:9615\"\n"
+        ))
+        .expect("parses");
+        assert_eq!(
+            c.metrics,
+            MetricsConfig {
+                listen: Some("127.0.0.1:9615".parse().expect("addr")),
+                token: None,
+                on_admin: false,
+            }
+        );
+        let c = node(&format!("{NODE_TOML}\n[metrics]\non_admin = true\n")).expect("parses");
+        assert_eq!(c.metrics.listen, None);
+        assert!(c.metrics.on_admin);
+
+        let token = "metrics-t0ken-0123456789";
+        let c = node(&format!(
+            "{NODE_TOML}\n[metrics]\nlisten = \"0.0.0.0:9615\"\ntoken = \"{token}\"\non_admin = true\n"
+        ))
+        .expect("parses");
+        assert_eq!(c.metrics.token, Some(AdminToken(token.into())));
+        assert!(c.metrics.on_admin);
+        assert!(!format!("{c:?}").contains(token), "Debug redacts the token");
+    }
+
+    #[test]
+    fn metrics_tables_that_cannot_work_are_refused() {
+        let admin = "s3cr3t-t0ken-0123456789";
+        let token = "metrics-t0ken-0123456789";
+        for (extra, field, says) in [
+            ("[metrics]\n", "metrics", "serves nothing"),
+            ("[metrics]\non_admin = false\n", "metrics", "serves nothing"),
+            (
+                "[metrics]\nlisten = \"0.0.0.0:9615\"\n",
+                "metrics.listen",
+                "not a loopback address",
+            ),
+            (
+                "[metrics]\nlisten = \"localhost:9615\"\n",
+                "metrics.listen",
+                "socket address",
+            ),
+            (
+                "[metrics]\nlisten = \"127.0.0.1:8080\"\n",
+                "metrics.listen",
+                "already used by admin_listen",
+            ),
+            (
+                &format!("[metrics]\non_admin = true\ntoken = \"{token}\"\n"),
+                "metrics.token",
+                "guards metrics.listen only",
+            ),
+            (
+                "[metrics]\nlisten = \"127.0.0.1:9615\"\ntoken = \"short\"\n",
+                "metrics.token",
+                "printable ASCII",
+            ),
+            (
+                "[metrics]\nlisten = \"127.0.0.1:9615\"\nport = 1\n",
+                "",
+                "unknown field",
+            ),
+        ] {
+            let e = err(node(&format!("{NODE_TOML}\n{extra}")));
+            assert!(e.contains(field) && e.contains(says), "{extra}: {e}");
+        }
+        // The scraper's token is not the admin token.
+        let e = err(node(&format!(
+            "{NODE_TOML}\nadmin_token = \"{admin}\"\n[metrics]\nlisten = \"127.0.0.1:9615\"\ntoken = \"{admin}\"\n"
+        )));
+        assert!(
+            e.contains("metrics.token") && e.contains("must differ from admin_token"),
+            "{e}"
+        );
+        // `on_admin` needs the admin listener.
+        let e = err(node(&format!(
+            "{}\n[metrics]\non_admin = true\n",
+            without("admin_listen")
+        )));
+        assert!(
+            e.contains("metrics.on_admin") && e.contains("admin_listen"),
+            "{e}"
+        );
+    }
+
+    /// `ircu3-gateway` reads `[metrics]` too.
+    #[test]
+    fn the_gateway_takes_metrics() {
+        let text = format!("{NODE_TOML}\n[metrics]\nlisten = \"127.0.0.1:9615\"\n");
+        check_profile_keys(&node_path(), &text, Profile::Gateway).expect("a gateway key");
+        check_profile_keys(&node_path(), &text, Profile::Server).expect("an ircd key");
     }
 
     #[cfg(feature = "test-control")]

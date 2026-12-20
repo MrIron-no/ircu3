@@ -191,6 +191,14 @@ impl RuntimeHandle {
         rx.await.map_err(|_| RuntimeStopped)
     }
 
+    /// The server's `LUSERS` counts: local clients, directly linked servers and the network totals as clients see
+    /// them.
+    pub async fn lusers(&self) -> Result<ircu3_irc::conn::Lusers, RuntimeStopped> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Command::Lusers { reply }).await?;
+        rx.await.map_err(|_| RuntimeStopped)
+    }
+
     /// Sets the offset added to the wall clock passed into the node.
     pub fn set_clock_offset_ms(&self, offset_ms: i64) {
         self.clock.offset().store(offset_ms, Ordering::Relaxed);

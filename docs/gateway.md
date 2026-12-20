@@ -221,6 +221,7 @@ run. It takes:
 | `replay_buffer_max_events`, `max_rules_version`, `ack_timeout_ms`, `heartbeat_interval_ms`, `reachability_timeout_ms`, `partition_settle_ms`, `hydra_lease_ms`, `gap_retry_ms`, `snapshot_timeout_ms`, `join_grace_ms`, `max_snapshot_bytes`, `msg_hold_max_bytes` | node tuning, as in `node.toml` |
 | `p10_lease_stable_secs` | how long the hub lease must hold without a lapse before the P10 link opens again (default 15; 0: at once), see [Hub lease and isolation](#hub-lease-and-isolation) |
 | `admin_listen`, `admin_token`, `network_chain_token` | the [admin API](operating.md#admin-api): `/state`, `/summary`, `/network-config`, `/network-chain`, `/upgrade` |
+| `[metrics]` | the [Prometheus metrics](operating.md#metrics-prometheus), off by default; a gateway adds `ircu3_p10_link_open`, `ircu3_p10_link_up`, `ircu3_p10_servers` and `ircu3_p10_users` |
 | `p10_listen`, `[[p10_link]]` | the P10 links, see [P10 links](#p10-links-p10_link) |
 | `motd`, `[admin]`, `[his]`, `client_server_name` | what P10 users see of the gateway: its MOTD (`MO`), `ADMIN` (`AD`), head-in-sand |
 | `[upgrade]` | [hot reload](operating.md#hot-reload) |
