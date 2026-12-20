@@ -1989,7 +1989,9 @@ What users and operators see, by how long a server is silent (defaults):
 | back after 180 s | netjoin (`JOIN`, `MODE +ov`) | `Net junction` | heal (Merge) |
 
 Raising `reachability_timeout_ms` tolerates more lag before stage 1 at the cost of noticing real splits later; the
-Hello deadline, the probe dials and the slow-reader bound scale with it. `ping_freq_secs` sets how long a silent
+Hello deadline, the probe dials and the slow-reader bound scale with it. It must be at least twice
+`heartbeat_interval_ms` (a server refuses to start otherwise): reachability is judged once per heartbeat, so a
+shorter timeout drops healthy peers in and out of reach. `ping_freq_secs` sets how long a silent
 server stays shown to clients (and when its links are pinged out); keep it the same on every server.
 
 ## Hydra demo

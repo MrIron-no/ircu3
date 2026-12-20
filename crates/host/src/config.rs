@@ -2130,6 +2130,19 @@ fn build(
         }
     })?;
 
+    // The reachable set is refreshed once per heartbeat tick, so a peer's last beacon is up to one heartbeat old when
+    // it is judged: a timeout that does not span at least two heartbeats drops healthy peers in and out of reach from
+    // tick to tick (and with them the majority).
+    if node.reachability_timeout_ms < node.heartbeat_interval_ms.saturating_mul(2) {
+        return Err(invalid(
+            "reachability_timeout_ms",
+            format!(
+                "must be at least twice heartbeat_interval_ms ({} ms), or healthy peers flap in and out of reach",
+                node.heartbeat_interval_ms
+            ),
+        ));
+    }
+
     // A hot-reload freeze stalls this node's beacons; if it can last as long as the peers'
     // reachability timeout, every upgrade looks like a netsplit to them (users hidden, flooded
     // messages dropped). Keep the freeze cap at most half the timeout (default 500 of 2000 ms).
@@ -4291,6 +4304,27 @@ proxy = false
         assert!(e.contains("binary"), "{e}");
         let e = err(node(&format!("{NODE_TOML}\n[upgrade]\nfrob = 1\n")));
         assert!(e.contains("frob"), "{e}");
+    }
+
+    #[test]
+    fn the_reachability_timeout_spans_two_heartbeats() {
+        // reachability_timeout_ms is 2000 in NODE_TOML: the heartbeat may be at most 1000.
+        let toml = |heartbeat: u64| {
+            NODE_TOML.replace(
+                "heartbeat_interval_ms = 500",
+                &format!("heartbeat_interval_ms = {heartbeat}"),
+            )
+        };
+        for heartbeat in [1001, 2000] {
+            let e = err(node(&toml(heartbeat)));
+            assert!(e.contains("reachability_timeout_ms"), "{heartbeat}: {e}");
+            assert!(
+                e.contains("twice heartbeat_interval_ms"),
+                "{heartbeat}: {e}"
+            );
+        }
+        let c = node(&toml(1000)).expect("exactly twice is allowed");
+        assert_eq!(c.node.heartbeat_interval_ms, 1000);
     }
 
     #[test]
