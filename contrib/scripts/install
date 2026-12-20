@@ -4,7 +4,7 @@
 #
 #   install [--prefix DIR] [--no-system]
 #
-# Binaries: ircd and ircu3-gateway into PREFIX/bin (default /usr/local), replaced atomically, so a running server can
+# Binaries: ircd, ircu3-gateway and ircu3-admin into PREFIX/bin (default /usr/local), replaced atomically, so a running server can
 # then hot reload onto them (`ircd upgrade`). With --no-system, or on a system other than Linux, that is all.
 #
 # Linux layout (as INSTALL.md describes it):
@@ -16,8 +16,12 @@
 #                                        systemd the logs go to the journal (journalctl -u ircd)
 #   /run/ircu3        0755 ircu3:ircu3   pidfiles; created now and at every boot (tmpfiles.d), systemd also creates it
 #   /etc/ircu3/examples                  the example configs, refreshed every time
-#   /etc/systemd/system/ircd.service, ircu3-gateway.service   installed if absent; if you changed yours, the new
-#                                        one is put next to it as .service.new. Not enabled or started.
+#   user and group  ircu3-admin (system account) for the optional admin web UI
+#   /etc/ircu3-admin  0750 root:ircu3-admin   admin.toml (0640 root:ircu3-admin), hub.token and admin.key (0600
+#                                        ircu3-admin); the UI's state lives in /var/lib/ircu3-admin (systemd creates it)
+#   /etc/systemd/system/ircd.service, ircu3-gateway.service, ircu3-admin.service   installed if absent; if you
+#                                        changed yours, the new one is put next to it as .service.new. Not enabled or
+#                                        started.
 #
 # Runs the privileged steps with sudo unless already root.
 set -euo pipefail
@@ -39,13 +43,13 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 sudo=""
 [ "$(id -u)" = 0 ] || sudo="sudo"
 
-for bin in ircd ircu3-gateway; do
+for bin in ircd ircu3-gateway ircu3-admin; do
     [ -x "$root/target/release/$bin" ] || die "target/release/$bin is missing: run 'just build' first"
 done
 
 # Binaries: copy next to the target, then rename over it (a plain copy onto a running binary fails: text file busy).
 $sudo install -d -m 0755 "$prefix/bin"
-for bin in ircd ircu3-gateway; do
+for bin in ircd ircu3-gateway ircu3-admin; do
     $sudo install -m 0755 "$root/target/release/$bin" "$prefix/bin/$bin.new"
     $sudo mv -f "$prefix/bin/$bin.new" "$prefix/bin/$bin"
     echo "installed $prefix/bin/$bin"
@@ -60,6 +64,12 @@ if ! getent passwd ircu3 >/dev/null; then
     nologin="$(command -v nologin || echo /usr/sbin/nologin)"
     $sudo useradd --system --no-create-home --home-dir /var/lib/ircu3 --shell "$nologin" ircu3
     echo "created the system user ircu3"
+fi
+
+if ! getent passwd ircu3-admin >/dev/null; then
+    nologin="$(command -v nologin || echo /usr/sbin/nologin)"
+    $sudo useradd --system --no-create-home --home-dir /var/lib/ircu3-admin --shell "$nologin" ircu3-admin
+    echo "created the system user ircu3-admin"
 fi
 
 $sudo install -d -m 0755 -o root -g root /etc/ircu3
@@ -82,6 +92,18 @@ for f in /etc/ircu3/node.toml /etc/ircu3/gateway.toml; do
         $sudo chmod 0600 "$f"
     fi
 done
+# ircu3-admin: its config readable by its group, its token and network admin key by it alone.
+$sudo install -d -m 0750 -o root -g ircu3-admin /etc/ircu3-admin
+if [ -e /etc/ircu3-admin/admin.toml ]; then
+    $sudo chown root:ircu3-admin /etc/ircu3-admin/admin.toml
+    $sudo chmod 0640 /etc/ircu3-admin/admin.toml
+fi
+for f in /etc/ircu3-admin/hub.token /etc/ircu3-admin/admin.key; do
+    if [ -e "$f" ]; then
+        $sudo chown ircu3-admin:ircu3-admin "$f"
+        $sudo chmod 0600 "$f"
+    fi
+done
 for f in /etc/ircu3/certs/*.key; do
     if [ -e "$f" ]; then
         $sudo chown ircu3:ircu3 "$f"
@@ -90,7 +112,7 @@ for f in /etc/ircu3/certs/*.key; do
 done
 
 if [ -d /etc/systemd/system ]; then
-    for unit in ircd.service ircu3-gateway.service; do
+    for unit in ircd.service ircu3-gateway.service ircu3-admin.service; do
         src="$root/contrib/systemd/$unit"
         dst="/etc/systemd/system/$unit"
         # The units name /usr/local/bin; another prefix is written into the installed copy.
@@ -112,5 +134,7 @@ cat <<'EOF'
 done. Next:
   - configs: /etc/ircu3/node.toml (or gateway.toml), owner ircu3, mode 0600 (examples in /etc/ircu3/examples)
   - first start:    sudo systemctl enable --now ircd       (or ircu3-gateway)
+  - admin web UI (optional, on a hub's host): /etc/ircu3-admin/admin.toml (examples/admin.toml), then
+                    sudo systemctl enable --now ircu3-admin
   - after a build:  just build && just install, then hot reload:  sudo -u ircu3 ircd upgrade --config /etc/ircu3/node.toml
 EOF

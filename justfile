@@ -1,6 +1,6 @@
 # Build the release binaries: target/release/ircd and target/release/ircu3-gateway.
 build:
-    cargo build --release --locked -p ircd -p ircu3-gateway
+    cargo build --release --locked -p ircd -p ircu3-gateway -p ircu3-admin
 
 # Install the release binaries into PREFIX/bin (default /usr/local) and, on Linux, the ircu3 user, /etc/ircu3,
 # /var/lib/ircu3, /var/log/ircu3, /run/ircu3 and the systemd units (INSTALL.md). Uses sudo; never overwrites your
