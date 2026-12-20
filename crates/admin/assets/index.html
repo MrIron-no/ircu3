@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>ircu3 admin</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+<script type="module" src="/assets/js/app.js"></script>
+</head>
+<body>
+<div id="boot" class="boot" aria-live="polite">
+  <div class="boot-mark"></div>
+  <p>Connecting…</p>
+</div>
+
+<main id="login" class="login" hidden>
+  <form id="login-form" class="login-card" autocomplete="on">
+    <div class="login-brand">
+      <img src="/assets/favicon.svg" alt="" width="40" height="40">
+      <div>
+        <h1>ircu3 admin</h1>
+        <p class="muted">Network administration</p>
+      </div>
+    </div>
+    <label class="field">
+      <span>Name</span>
+      <input id="login-name" name="username" autocomplete="username" required autofocus>
+    </label>
+    <label class="field">
+      <span>Password</span>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <p id="login-error" class="form-error" role="alert" hidden></p>
+    <button class="btn btn-primary btn-block" type="submit" id="login-submit">Sign in</button>
+    <p class="login-note muted">Sessions end after a period without activity. Every sign-in is recorded in the audit log.</p>
+  </form>
+</main>
+
+<div id="shell" class="shell" hidden>
+  <header class="topbar">
+    <a class="brand" href="#/mesh" aria-label="ircu3 admin home">
+      <img src="/assets/favicon.svg" alt="" width="26" height="26">
+      <span>ircu3 <b>admin</b></span>
+    </a>
+    <div id="network-chip" class="chip chip-network"></div>
+    <div id="config-chip" class="chip chip-mono" hidden></div>
+    <div class="spacer"></div>
+    <div id="live" class="live" role="status"></div>
+    <button id="theme-toggle" class="btn btn-icon btn-ghost" type="button" aria-label="Switch colour theme" title="Switch colour theme"></button>
+    <div id="user-chip" class="user-chip"></div>
+  </header>
+  <nav class="sidebar" aria-label="Sections">
+    <div id="nav" class="nav"></div>
+    <div id="sidebar-foot" class="sidebar-foot"></div>
+  </nav>
+  <main id="page" class="page" tabindex="-1"></main>
+</div>
+</body>
+</html>

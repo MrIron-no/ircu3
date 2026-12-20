@@ -12,7 +12,7 @@ use ircu3_irc::server::ClientInfo;
 use ircu3_node::io::{AuditPage, ExpectHead, InjectOp, NodeSnapshot};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{Clock, Command, LinkCounts};
+use super::{Clock, Command, DialBook, LinkCounts};
 #[cfg(feature = "test-control")]
 use crate::trace::{TraceSettings, TraceSwitch};
 
@@ -59,6 +59,8 @@ pub struct RuntimeHandle {
     pub(super) tx: mpsc::Sender<Command>,
     pub(super) clock: Clock,
     pub(super) counts: Arc<LinkCounts>,
+    /// The dial loops' failing dials.
+    pub(super) dials: DialBook,
     /// Mesh frame tracing, read by the actor on every frame.
     #[cfg(feature = "test-control")]
     pub(super) trace: Arc<TraceSwitch>,
@@ -67,6 +69,12 @@ pub struct RuntimeHandle {
 // Most of the handle is consumed by the admin API (`admin.rs`), and by tests.
 #[cfg_attr(not(test), allow(dead_code))]
 impl RuntimeHandle {
+    /// The configured link neighbours this server dials and has failed to reach since its last link to them
+    /// (`Summary::dials`), by ascending peer id.
+    pub fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
+        self.dials.failing()
+    }
+
     /// Injects `op` and waits for the node's final word on it.
     pub async fn inject(&self, op: InjectOp) -> Result<InjectOutcome, RuntimeStopped> {
         let (reply, rx) = oneshot::channel();

@@ -1,9 +1,9 @@
 //! `just hydra-demo mode="split"`: Hydra (docs/design/hydra.md) end to end in Docker.
 //!
 //! Starts 3 hubs and 3 leaves (`ircu3_harness::hydra::topology`) from image `IRCU3_IMAGE` (default `ircu3:test`,
-//! needs `just docker-build`) and a signed network config, serves the mesh dashboard
-//! (as `just irc-up`: `IRCU3_UI_BIND`/`IRCU3_UI_PORT`, default 127.0.0.1:8090, one-server mode on hub1 unless
-//! `IRCU3_DASHBOARD_MODE=all`), joins an observer to `#hydra` on leaf3 and runs the Python demo client
+//! needs `just docker-build`) and a signed network config, serves the admin UI
+//! (as `just irc-up`: `IRCU3_UI_BIND`/`IRCU3_UI_PORT`, default 127.0.0.1:8090, the mesh as hub1 hears it,
+//! `IRCU3_DASHBOARD_MODE=all` to also poll every node), joins an observer to `#hydra` on leaf3 and runs the Python demo client
 //! (`contrib/hydra-client/hydra_client.py`) with its primary on leaf1 and a standby on leaf2. After ~10 s the
 //! primary is lost (mode `split`: leaf1 partitioned from every other member; `kill`: leaf1 killed; `handoff`: the
 //! client sends `HYDRA HANDOFF`), then the fault heals (the partition is lifted, leaf1 restarted, or handed back)
@@ -25,10 +25,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use ircu3_harness::dashboard::{self, SharedView, UI_BIND_ENV, UI_PORT_ENV};
+use ircu3_harness::admin_ui::{self, UiSettings};
 use ircu3_harness::docker::{PORT_BASE_ENV, port_base_from};
 use ircu3_harness::hydra::{self, DemoOpts, Mode};
-use ircu3_harness::{DockerBackend, Network, meshview};
+use ircu3_harness::{DockerBackend, Network};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const KEEP_ENV: &str = "HYDRA_DEMO_KEEP";
@@ -57,13 +57,7 @@ async fn main() -> anyhow::Result<()> {
     if hydra::python3_version().is_none() {
         bail!("python3 not found: the demo runs contrib/hydra-client/hydra_client.py");
     }
-    let ui_port = dashboard::ui_port_from(std::env::var(UI_PORT_ENV).ok().as_deref())?;
-    let ui_bind = dashboard::ui_bind_from(std::env::var(UI_BIND_ENV).ok().as_deref())?;
-    let ui = tokio::net::TcpListener::bind((ui_bind, ui_port))
-        .await
-        .with_context(|| {
-            format!("binding the dashboard to {ui_bind}:{ui_port} ({UI_BIND_ENV}, {UI_PORT_ENV})")
-        })?;
+    let ui = admin_ui::bind_from_env().await?;
     let mut net = DockerBackend::new()?;
     let topology = hydra::topology();
     eprintln!(
@@ -95,10 +89,7 @@ async fn run(
     ui: tokio::net::TcpListener,
 ) -> anyhow::Result<bool> {
     let topology = hydra::topology();
-    let dash_mode = dashboard::mode_from(
-        std::env::var(dashboard::MODE_ENV).ok().as_deref(),
-        std::env::var(dashboard::NODE_ENV).ok().as_deref(),
-    )?;
+    let settings = UiSettings::from_env()?;
     hydra::start(net, &topology, READY_TIMEOUT).await?;
 
     let cluster = net.cluster().context("cluster not started")?;
@@ -108,7 +99,7 @@ async fn run(
         "{:<8} {:<22} {:<22}",
         "node", "TLS (6697)", "plaintext (6667)"
     );
-    // Admin URLs for the dashboard, taken once: hub1 (the default dashboard node) is never restarted.
+    // Admin URLs for the admin UI, taken once: hub1 (the UI's default node) is never restarted.
     let mut targets = Vec::new();
     for node in net.nodes() {
         let tls = cluster.client_addr(&node, true).await?;
@@ -116,18 +107,21 @@ async fn run(
         println!("{node:<8} {tls:<22} {plain:<22}");
         targets.push((node.clone(), cluster.admin_url(&node).await?));
     }
-    let ui_addr = ui.local_addr().context("dashboard address")?;
+    let ui_addr = ui.local_addr().context("admin UI address")?;
     println!();
-    println!("Mesh dashboard: http://{ui_addr}/");
+    println!(
+        "Admin UI: http://{ui_addr}/ (the mesh as {} hears it)",
+        settings.node
+    );
     println!();
-    let view: SharedView = dashboard::shared_view();
-    let app = dashboard::router(view.clone());
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(ui, app).await {
-            eprintln!("dashboard stopped: {e}");
-        }
-    });
-    tokio::spawn(poll_dashboard(targets, dash_mode, view));
+    let hub_url = targets
+        .iter()
+        .find(|(n, _)| *n == settings.node)
+        .map(|(_, u)| u.clone())
+        .with_context(|| format!("{} ({}) is not a node", settings.node, admin_ui::NODE_ENV))?;
+    let app = admin_ui::app(&hub_url, settings.read_only)?;
+    tokio::spawn(admin_ui::serve(ui, app.router()));
+    tokio::spawn(admin_ui::follow_targets(targets, settings, app));
 
     let mut opts = DemoOpts::new(mode);
     opts.advice = advice;
@@ -145,35 +139,4 @@ async fn run(
         std::future::pending::<()>().await;
     }
     Ok(passed)
-}
-
-/// The dashboard poll of `just irc-up` over fixed admin URLs (the backend stays borrowed by the demo).
-async fn poll_dashboard(
-    targets: Vec<(String, String)>,
-    mode: dashboard::DashboardMode,
-    view: SharedView,
-) {
-    let Ok(http) = dashboard::probe_client() else {
-        return;
-    };
-    loop {
-        let next = match &mode {
-            dashboard::DashboardMode::One(name) => {
-                let url = targets
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, u)| u.clone())
-                    .with_context(|| format!("{name} is not a node"));
-                meshview::build_one(&dashboard::probe(&http, name, url).await)
-            }
-            dashboard::DashboardMode::All => {
-                let probes = targets
-                    .iter()
-                    .map(|(n, u)| dashboard::probe(&http, n, Ok(u.clone())));
-                meshview::build(&futures::future::join_all(probes).await)
-            }
-        };
-        *view.lock().unwrap_or_else(|p| p.into_inner()) = next;
-        tokio::time::sleep(dashboard::POLL_INTERVAL).await;
-    }
 }

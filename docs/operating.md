@@ -14,12 +14,14 @@ How to configure, run, upgrade and try out an ircu3 server. To install one for t
 - [P10 gateway (`ircu3-gateway`)](#p10-gateway-ircu3-gateway): see [gateway.md](gateway.md)
 - [Network config and membership changes (`network.toml`)](#network-config-and-membership-changes-networktoml)
   - [Editing the running config: export, diff and lost updates](#editing-the-running-config-export-diff-and-lost-updates) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
+- [Network admin UI (`ircu3-admin`)](#network-admin-ui-ircu3-admin)
+  - [Install](#install) · [`admin.toml`](#admintoml) · [Users](#users) · [Security model](#security-model) · [The mesh map](#the-mesh-map)
 - [Hot reload](#hot-reload)
   - [Rules versions](#rules-versions)
 - [Upgrading](#upgrading)
   - [Rolling upgrades and the mesh protocol](#rolling-upgrades-and-the-mesh-protocol) · [Order of an upgrade](#order-of-an-upgrade) · [Restarting the whole network](#restarting-the-whole-network)
 - [Try it with an IRC client](#try-it-with-an-irc-client)
-  - [Mesh dashboard](#mesh-dashboard) · [Watching server-to-server traffic](#watching-server-to-server-traffic)
+  - [Admin UI of the test network](#admin-ui-of-the-test-network) · [Watching server-to-server traffic](#watching-server-to-server-traffic)
 - [IRC commands](#irc-commands)
   - [STATS](#stats) · [Differences from IRCu](#differences-from-ircu)
 - [Netsplits](#netsplits)
@@ -194,7 +196,7 @@ b = "leaf1"
 
 The `[[link]]` list is the allowed-link policy: a server accepts a mesh connection only from a member
 whose certificate matches its pin *and* that is its link neighbour, and MAP, LINKS, `STATS c` and the
-dashboard draw the configured links from it. Which end dials, and where, is each server's own
+admin UI draw the configured links from it. Which end dials, and where, is each server's own
 business: a server dials exactly its `[[peer]]` entries in `node.toml` that are link neighbours in
 the current network config. A `[[peer]]` that is not (yet) a member or not linked is logged and
 skipped until a signed config lists it, so a hub can name a new leaf before the config that adds it
@@ -594,7 +596,12 @@ servers, `visible_to_network` with `unseen_by` (reachable servers known not to s
 server with whether it is reachable or excluded, user and channel counts, users (nick, home server, account) and channels (name, members
 with `@`/`+` prefixes, mode letters, limit and topic; not the key). It leaves out the state
 internals, the network config chain, sequence vectors, frontiers and the archive, but still names
-every user and channel, so it gets the same protection. A `ready` server whose `visible_to_network`
+every user and channel, so it gets the same protection. Per link end, as far as this server knows it, it also has
+`link_holds` (its hold-downs: an operator `SQUIT` or flap damping, each with `peer`, `cause` `operator` or `flapping`,
+and `remaining_ms`) and `dials` (the configured link neighbours it dials and has not reached since its last link to
+them: `peer`, `failures` in a row, the latest `error`, `failing_since_ms` and `last_failure_ms`); other servers' holds
+and dial errors are not in the beacons. The [network admin UI](#network-admin-ui-ircu3-admin) draws the mesh from
+`/summary`. A `ready` server whose `visible_to_network`
 stays false is an outage that looks healthy otherwise: other servers' clients do not see its users.
 `ircd` logs a warning (`ready but not visible to the network for 30 s: ...`) once such a gap has
 lasted 30 s, and again when it ends (split-semantics.md, "Visible to the network"). Keep `admin_listen` on loopback (`127.0.0.1:8080`, as above) or a private
@@ -661,8 +668,8 @@ With `[metrics] on_admin = true` the admin API also serves `GET /metrics`, behin
 [Metrics (Prometheus)](#metrics-prometheus)); without it `/metrics` is `404` here.
 
 The test harness gives every node it starts a token (`IRCU3_HARNESS_ADMIN_TOKEN`, else one
-generated once and kept in `~/.config/ircu3/harness-admin-token`) and sends it from `irc-up`, the
-dashboard and `s2s-tap`.
+generated once and kept in `~/.config/ircu3/harness-admin-token`) and sends it from `irc-up`, its
+admin UI and `s2s-tap`.
 
 ### Metrics (Prometheus)
 
@@ -1321,6 +1328,113 @@ The previous method still works: copy the current `network.toml` (listing the ne
 set `network_config`, start it, and give the hubs a `[[peer]]` for it (or give the new server `[[peer]]` entries for
 its hubs).
 
+## Network admin UI (`ircu3-admin`)
+
+`ircu3-admin` is an optional web UI for the people who run the network. It runs next to one hub and talks to that
+hub's admin API only (`GET /summary` every second, `GET /network-config` when the config changes): everything it knows
+about the other members comes over the mesh, through the beacon digests the hub hears. It never contacts another
+member. This version shows the mesh and keeps an audit log of sign-ins; editing and applying the signed network config
+from the UI comes later (the navigation has its place). It is a separate binary: a network that does not install it
+does not run it.
+
+### Install
+
+```sh
+cargo build --release -p ircu3-admin
+sudo install -m 0755 target/release/ircu3-admin /usr/local/bin/
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin ircu3-admin
+sudo install -d -m 0750 -o root -g ircu3-admin /etc/ircu3-admin
+# The hub's admin_token (node.toml), readable by ircu3-admin only.
+sudo install -m 0600 -o ircu3-admin -g ircu3-admin /dev/null /etc/ircu3-admin/hub.token
+sudoedit /etc/ircu3-admin/hub.token
+sudo install -m 0640 -o root -g ircu3-admin examples/admin.toml /etc/ircu3-admin/admin.toml
+sudo install -m 0644 contrib/systemd/ircu3-admin.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now ircu3-admin
+```
+
+Run it on the hub's host, as its own user (not `ircu3`): it holds the hub's admin token, and with config editing it
+will hold the network admin key. Then open `http://127.0.0.1:8091/` through an SSH tunnel
+(`ssh -L 8091:127.0.0.1:8091 hub1.example.net`).
+
+### `admin.toml`
+
+| Key | Default | |
+| --- | --- | --- |
+| `listen` | `127.0.0.1:8091` | Address and port of the UI. Anything but a loopback address needs `tls_cert` and `tls_key`. |
+| `tls_cert`, `tls_key` | none | PEM certificate chain and private key (mode 0600) to serve HTTPS. Cookies then get `Secure`. |
+| `public_name` | none | Host names the UI may be reached by besides IP addresses and `localhost` (a list); every other `Host` is refused. |
+| `hub_url` | required | The hub's admin API, e.g. `http://127.0.0.1:8080`. Must be a loopback address unless `allow_remote_hub = true`, and an IP address in any case (the admin API refuses host names). |
+| `hub_token_file` | none | A file holding the hub's `admin_token` (mode 0600), sent as `Authorization: Bearer`. |
+| `network_admin_key` | none | The network admin key file (mode 0600), for config editing in a later version. Never sent to the browser or the hub. |
+| `audit_log` | none | The audit log, JSON lines, appended (mode 0600). Without it nothing is recorded. |
+| `layout_file` | none | Where each user's map positions are kept (JSON). Without it they last until a restart. |
+| `read_only` | `false` | Nothing may be changed through the UI. |
+| `session_idle_minutes` | `30` | A session ends after this long without a request, and after 12 hours in any case. |
+| `[[user]]` | none | `name`, `password` (an argon2id hash) and `role` (`admin` or `viewer`), one table per person. |
+
+Without any `[[user]]` there is no sign-in and every browser that reaches the listener gets in: `ircu3-admin` accepts
+that only with a loopback `listen` and `read_only = true`. [examples/admin.toml](../examples/admin.toml) has every key.
+
+### Users
+
+```sh
+ircu3-admin hash-password          # type the password, then Ctrl-D; prints $argon2id$...
+```
+
+The hash goes into a `[[user]]` table; restart `ircu3-admin` to load it. A **viewer** sees everything the UI shows
+(which includes every nick and channel on the network). An **admin** also sees the audit log and the user list, and
+will be the role that may change the network config. Every sign-in, failed sign-in and sign-out is recorded in
+`audit_log` with the user name and the client's address.
+
+### Security model
+
+- The UI listens on loopback by default. Reaching it from elsewhere takes TLS (`tls_cert`, `tls_key`); an SSH tunnel
+  to a loopback listener is the recommended way. A signed-in admin will be able to have the network config signed, so
+  treat the UI like the network admin key.
+- Sign-in checks argon2id hashes; after 5 failed attempts from one address in a minute that address gets `429` for
+  the rest of the minute. An unknown name takes as long to refuse as a wrong password.
+- The session is a random 256-bit cookie (`ircu3_admin`, `HttpOnly`, `SameSite=Strict`, `Secure` under TLS), kept in
+  memory only: a restart signs everyone out.
+- Every request that changes something (`POST`) needs `Content-Type: application/json`, the session's CSRF token in
+  `X-CSRF-Token`, and, when the browser sends one, an `Origin` equal to the page's own; `Sec-Fetch-Site: cross-site`
+  is refused. Every request's `Host` must be an IP address, `localhost` or a `public_name` (against DNS rebinding).
+- The pages are plain HTML, CSS and JavaScript modules compiled into the binary, served with a strict content security
+  policy (`default-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`), `X-Content-Type-Options:
+  nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on the API. They load nothing from elsewhere.
+- The hub's admin token stays on the server side; the browser only ever talks to `ircu3-admin`.
+
+### The mesh map
+
+The main page draws every member and every link as the hub hears them, refreshed every second. Members can be
+dragged; the positions are saved per user. A link is
+
+- **up** (green) when both ends report it established;
+- **broken** (red, moving dashes) when both ends are up, reachable from the hub, but neither reports the link: for
+  example hub2 cannot reach hub3 while both are reachable through hub1. This is the state that needs an operator;
+- **one end only** (amber dots) when one end reports it established and the other does not (yet);
+- **to a down member** (grey dashes) when an end is not reachable from the hub.
+
+A link that is not up carries a label with its state and for how long. Each end has its reasons where the data has
+them: an end the hub does not hear ("no beacon for 3 min", "never heard"), a TLS link waiting for its Hello, and for the
+hub's own links the hold-downs (`held down by SQUIT, 4 min left`, flap damping) and failing dials with the error
+(`dial failing: connect: Connection refused (37 attempts)`). Other members' hold-downs and dial errors are not in their
+beacons; for them the reason is "not in its link report". "For how long" comes from that evidence where there is some
+(the last beacon, the first failed dial) and otherwise from when `ircu3-admin` saw the state change ("at least", when
+the state was already there at its start).
+
+A member the hub does not reach over a link of its own but hears through others is shown as reachable "through
+others", with the members it is linked to. The tiles count the members (reachable, direct, through others, down), the
+configured links (up, broken, one end only, to down members, and links up that the config does not list), the majority
+(reachable votes against the votes needed), whether every reachable member holds the same state, and the P10 border
+(the gateway and whether it is reachable). The side panel shows the open problems, or the selected member (id, role,
+votes, address, users, last beacon, state, its links with their states and reasons) or link (both ends). Below are a
+members table and a links table. The Diagnostics page shows the disagreements between
+servers, every server's beacon report, channels and users.
+
+The browser's JSON API: `GET /api/map` (the map and the poll status), `GET /api/mesh` (the diagnostics view),
+`GET`/`POST /api/layout`, `GET /api/session`, `POST /api/login`, `POST /api/logout`, and for admins `GET /api/audit`
+and `GET /api/users`.
+
 ## Hot reload
 
 `ircd upgrade` replaces the running `ircd` with a new binary without dropping a client or a mesh link: clients and
@@ -1522,45 +1636,35 @@ In irssi, define a network with the account and a server in it:
 ```
 
 
-### Mesh dashboard
+### Admin UI of the test network
 
-While it runs, `irc-up` also serves a read-only debugging dashboard at
-`http://127.0.0.1:8090/` (set `IRCU3_UI_PORT` for another port and `IRCU3_UI_BIND` for another listen address, e.g. a
-LAN address — the dashboard has no authentication; the URL is in the startup banner).
-By default it polls one node's `GET /summary` once a second (`hub1`; `IRCU3_DASHBOARD_NODE=<node>` for
-another) and draws the whole mesh from that node's beacon digests: every server reports its direct links, whom it
-hears, its branch, rules version and a state digest with its beacons, so one node knows all of it ("one-server
-mode"). `IRCU3_DASHBOARD_MODE=all` polls every node instead and compares their own views, e.g. during a split.
-It shows, refreshed every second:
+While it runs, `irc-up` also serves the [network admin UI](#network-admin-ui-ircu3-admin) at
+`http://127.0.0.1:8090/` (the URL is in the startup banner): `ircu3-admin` run in-process, without sign-in, next to the
+fault control on the same port. Set `IRCU3_UI_PORT` for another port and `IRCU3_UI_BIND` for another listen address,
+e.g. a LAN address (it has no sign-in: trusted networks only). It is read-only; `IRCU3_ADMIN=rw` lets it change things,
+for trying config edits against the test network.
+
+As in production it talks to one node's admin API (`hub1`; `IRCU3_DASHBOARD_NODE=<node>` for another, which may be an
+`IRCU3_EXTRA_NODES` entry) and draws the whole mesh from that node's beacon digests: every server reports its direct
+links, whom it hears, its branch, rules version and a state digest with its beacons, so one node knows all of it.
+`IRCU3_DASHBOARD_MODE=all` adds what only the harness does: it also polls every node (and every extra node) directly
+and shows their own views side by side on the Diagnostics page ("Every node's own view": a row per node with
+incarnation, ready, phase, majority, rules and config versions, `log_len` and `state_hash`, a node whose admin API does
+not answer within 800 ms shown offline, and the disagreements between them), e.g. to see both sides of a split.
+`IRCU3_EXTRA_NODES=name=http://host:port[,…]` adds servers outside Docker (their admin API base URL, e.g. through an
+SSH tunnel).
 
 Ports are ephemeral and change on every start; `IRCU3_PORT_BASE=6667 just irc-up` pins them instead
 (hub1 plaintext 6667, TLS 6697, admin 8167; each further member +1, in topology order).
 
-- the link graph: links green when both ends report them established, amber when only one end
-  does (or it is still in the handshake), dashed red when configured but down or last reported by a
-  server that is now offline (its links stay on the graph); offline nodes grey;
-- one row per node: incarnation, ready/halted/stalled, phase, majority, rules and network config
-  versions, `log_len` and `state_hash` (a hash differing from the most common one is red). In
-  one-server mode only the polled node has all of these; the others show what its beacons say, and a
-  server it no longer hears is "offline". In all-servers mode a node whose admin endpoint does not
-  answer within 800 ms (container stopped or paused) is "offline";
-- disagreements: in one-server mode, differing state digests, branches and rules versions among the
-  servers heard, and servers some of them hear while others do not; in all-servers mode, differing
-  `state_hash`, rules or network config (version and members), and servers one node counts as
-  reachable, excluded or at some incarnation while another does not;
-- "Mesh via beacons": per server its direct links, whom it hears, branch, rules version, state digest
-  (hash prefix and applied event count), beacon interval and when it was last heard;
-- channels and users (one-server mode: the polled node's; all-servers mode: merged over the online
-  nodes, each one not seen identically by all of them shown per variant with the nodes holding it).
-
-`GET /api/mesh` on the same port returns the JSON the page is drawn from.
+`GET /api/map` and `GET /api/mesh` on the same port return the JSON the pages are drawn from.
 
 ### Watching server-to-server traffic
 
 `IRCU3_TAP=<hub>` configures one more member, `tap`: a
 leaf without votes, linked only to that hub, that logs every mesh frame it sends and receives and
 every step of its connections. `irc-up` creates its container but leaves it idle (nothing waits
-for it; the dashboard shows it offline). `just s2s-tap`, in another terminal, is the server
+for it; the admin UI shows it down). `just s2s-tap`, in another terminal, is the server
 joining: it starts the tap and shows its trace from the first line on (the hub's connection, the
 TLS handshake, the `Hello` exchange, the initial sync), then the live traffic. Ctrl-C stops the
 tap again, so the next run shows a fresh join with a new incarnation. If the tap is already
@@ -1799,7 +1903,7 @@ just hydra-demo split explicit   # the client is given leaf1 and leaf2 instead o
 ```
 
 The demo starts 3 hubs and 3 leaves with a signed network config, prints the client addresses and
-the mesh dashboard URL (as `irc-up`), joins an observer (`bob`) to `#hydra` on leaf3 and runs the Python client
+the admin UI URL (as `irc-up`), joins an observer (`bob`) to `#hydra` on leaf3 and runs the Python client
 [contrib/hydra-client/hydra_client.py](../contrib/hydra-client/hydra_client.py) as `alice`: primary on leaf1 and, by
 default (`servers="advice"`), nothing else: the client attaches its standby where the network's `HYDRA SERVERS`
 advice says (the harness renders every member's published TLS port as its `client_address`, so this needs fixed ports;
@@ -1821,7 +1925,7 @@ loses its lease briefly (shorter than the isolation grace, twice the reachabilit
 carries on.
 
 Ports are fixed from `IRCU3_PORT_BASE` (default 26667 in the recipe, so a restarted leaf keeps its address);
-`IRCU3_UI_PORT` moves the dashboard and `HYDRA_DEMO_KEEP=1` keeps the network up after the summary. The client
+`IRCU3_UI_PORT` moves the admin UI and `HYDRA_DEMO_KEEP=1` keeps the network up after the summary. The client
 also runs on its own against any Hydra network. Given one server it follows the advice (shown on its own yellow
 line, `*** HYDRA SERVERS advice: …`): `--standbys N` (1 to 3, default 1) standbys on the advised servers in the
 advised order, a server that refuses or is unreachable skipped and retried with exponential backoff (1 s doubling to

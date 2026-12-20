@@ -1,0 +1,65 @@
+// The browser side of /api: JSON in and out, the session's CSRF token on every POST.
+
+let csrf = "";
+
+export class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function call(method, path, body) {
+  const headers = {"Accept": "application/json"};
+  const init = {method, headers, credentials: "same-origin", cache: "no-store"};
+  if (method !== "GET") {
+    headers["Content-Type"] = "application/json";
+    headers["X-CSRF-Token"] = csrf;
+    init.body = JSON.stringify(body ?? {});
+  }
+  let resp;
+  try {
+    resp = await fetch(path, init);
+  } catch (e) {
+    throw new ApiError(0, "ircu3-admin is not reachable");
+  }
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch (e) {
+    data = null;
+  }
+  if (!resp.ok) throw new ApiError(resp.status, (data && data.error) || `${resp.status} ${resp.statusText}`);
+  return data;
+}
+
+/** The current session, or null when a login is needed. */
+export async function session() {
+  try {
+    const s = await call("GET", "/api/session");
+    csrf = s.csrf;
+    return s;
+  } catch (e) {
+    if (e.status === 401) return null;
+    throw e;
+  }
+}
+
+export async function login(name, password) {
+  const s = await call("POST", "/api/login", {name, password});
+  csrf = s.csrf;
+  return s;
+}
+
+export async function logout() {
+  await call("POST", "/api/logout", {});
+  csrf = "";
+}
+
+export const map = () => call("GET", "/api/map");
+export const mesh = () => call("GET", "/api/mesh");
+export const compare = () => call("GET", "/api/compare");
+export const layout = () => call("GET", "/api/layout");
+export const saveLayout = positions => call("POST", "/api/layout", {positions});
+export const audit = () => call("GET", "/api/audit");
+export const users = () => call("GET", "/api/users");

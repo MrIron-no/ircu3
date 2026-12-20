@@ -108,12 +108,13 @@ Test-only; never reuse them.
 | `IRCU3_GNUWORLD_SRC` | gnuworld source tree whose `doc/*.sql` initialise that suite's database (default `~/Code/gnuworld`) |
 | `IRCU3_HOST_IP` | Address published ports are reached on (default `127.0.0.1`). The harness sets no `admin_token`, so the admin API is unauthenticated and is bound to loopback unless this is set, in which case it binds all interfaces |
 | `IRCU3_ARTIFACTS_DIR` | Where failure artifacts go (default `tests-output/`) |
-| `IRCU3_UI_PORT` | Port of the `just irc-up` mesh dashboard (default 8090) |
-| `IRCU3_UI_BIND` | Listen address of the `just irc-up` mesh dashboard (default 127.0.0.1; no authentication, trusted networks only) |
+| `IRCU3_UI_PORT` | Port of the `just irc-up` admin UI (`ircu3-admin` in-process) and fault control (default 8090) |
+| `IRCU3_UI_BIND` | Listen address of the `just irc-up` admin UI (default 127.0.0.1; no sign-in, trusted networks only) |
+| `IRCU3_ADMIN` | `ro` (default): the `just irc-up` admin UI is read-only; `rw`: it may change things (manual testing) |
 | `IRCU3_ADMIN_KEY` | Path of a network admin secret key file (`ircd network keygen --out`, mode 0600) used instead of a fresh random key per run, so configs for a running network can be signed by hand (e.g. to add a server outside Docker) |
-| `IRCU3_DASHBOARD_MODE` | `one` (default): the `just irc-up` dashboard polls one node and draws the whole mesh from its beacon digests; `all`: it polls every node (and every extra node) and compares their views |
-| `IRCU3_DASHBOARD_NODE` | The node polled in one-server mode (default `hub1`; may name an `IRCU3_EXTRA_NODES` entry) |
-| `IRCU3_EXTRA_NODES` | Servers outside Docker for the `just irc-up` dashboard to poll too: `name=http://host:port[,…]` (admin API base URL, e.g. via an SSH tunnel) |
+| `IRCU3_DASHBOARD_MODE` | `one` (default): the `just irc-up` admin UI talks to one node and draws the whole mesh from its beacon digests; `all`: the harness also polls every node (and every extra node) directly and shows their own views on the Diagnostics page |
+| `IRCU3_DASHBOARD_NODE` | The node the admin UI talks to (default `hub1`; may name an `IRCU3_EXTRA_NODES` entry) |
+| `IRCU3_EXTRA_NODES` | Servers outside Docker for the `just irc-up` admin UI: `name=http://host:port[,…]` (admin API base URL, e.g. via an SSH tunnel) |
 | `IRCU3_CERT_DIR` | Directory of stable per-member mesh certificates (`<name>.crt`/`<name>.key`, generated there on first use, 10-year validity) so fingerprints survive `irc-up` restarts — needed when a server outside Docker pins them |
 | `IRCU3_PORT_BASE` | Fixed host ports instead of ephemeral ones: member *i* (topology order) gets plaintext base+*i*, TLS base+30+*i*, admin base+1500+*i*; `6667` gives hub1 6667/6697/8167 (at most 30 members). With `IRCU3_SERVICE`, hub *i*'s mesh port is published at base+60+*i* (without a port base at 30700+*i*); a gateway member's `p10_listen` port at base+150+*i* (ephemeral without a port base) |
 | `IRCU3_WS_PORTS` | `1` adds two WebSocket client listeners (`[[port]]` with `websocket = true`) on every leaf: WebSocket over TLS on container port 6443 and plain WebSocket on 6080. With `IRCU3_PORT_BASE` they are published at base+90+*i* (WSS) and base+120+*i* (WS) for member *i* |
@@ -303,7 +304,7 @@ leaves with higher ids, a leaf (and the tap) lists nobody and learns no hub addr
 before the config that adds it exists (it is dialled once that config applies). `Topology::set_signed_addresses(true)`
 renders the other mode: every address in `network.toml` (and in signed configs built from `Topology::member_network`)
 and `[[peer]]` blocks with the name only. The sim backend connects the same pairs (`Topology::dial_pairs`). Servers
-outside Docker that the dashboard polls (`IRCU3_EXTRA_NODES`) bring their own `node.toml`; nothing is rendered for
+outside Docker that the admin UI polls (`IRCU3_EXTRA_NODES`) bring their own `node.toml`; nothing is rendered for
 them.
 
 The harness renders each member's `network.toml` with an empty `[jupe]` table (`nick = []`): the test network starts
@@ -717,7 +718,7 @@ run's network (`ircu3-<run_id>`) could dial `hub<i>:7000` directly, with `[[peer
 
 ### Faults in the `just irc-up` network
 
-`irc-up` serves a fault control next to its dashboard (`IRCU3_UI_BIND`:`IRCU3_UI_PORT`, default
+`irc-up` serves a fault control next to its admin UI (`IRCU3_UI_BIND`:`IRCU3_UI_PORT`, default
 `127.0.0.1:8090`), applying the harness's iptables and netem faults to the running containers:
 
 ```sh

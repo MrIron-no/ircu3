@@ -995,6 +995,30 @@ pub struct NodeSnapshot {
     /// otherwise the first condition that fails (`no_gateway` on a server that is not the configured gateway).
     #[serde(default)]
     pub p10_link: P10LinkGate,
+    /// Configured link neighbours whose links this server holds down now (an operator `SQUIT`, `Input::LinkDrop`, or
+    /// flap damping), by ascending peer id. Empty from older nodes.
+    #[serde(default)]
+    pub link_holds: Vec<LinkHold>,
+}
+
+/// A hold-down of this server's links to one peer: every link from it is closed until the hold passes or an
+/// operator `CONNECT` (`Input::LinkDial`) ends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkHold {
+    pub peer: ServerId,
+    pub cause: HoldCause,
+    /// How long the hold still lasts.
+    pub remaining_ms: u64,
+}
+
+/// Why a peer's links are held down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldCause {
+    /// An operator dropped the link with a hold (`SQUIT`, `Input::LinkDrop`).
+    Operator,
+    /// Flap damping: links to the peer failed again and again.
+    Flapping,
 }
 
 /// One server of the mesh as a node hears it through beacon digests (Addendum B mesh reports).
@@ -1463,6 +1487,11 @@ mod tests {
             soft_split: Vec::new(),
             mesh: Vec::new(),
             p10_link: P10LinkGate::Open,
+            link_holds: vec![LinkHold {
+                peer: ServerId(3),
+                cause: HoldCause::Operator,
+                remaining_ms: 5_000,
+            }],
         }
     }
 
@@ -1501,10 +1530,15 @@ mod tests {
             "soft_split",
             "mesh",
             "p10_link",
+            "link_holds",
         ];
         want.sort_unstable();
         assert_eq!(keys, want);
         assert_eq!(v["p10_link"], "open");
+        assert_eq!(
+            v["link_holds"],
+            json!([{"peer":3,"cause":"operator","remaining_ms":5_000}])
+        );
 
         assert_eq!(v["server_id"], 1);
         assert_eq!(v["incarnation"], 1_767_225_600_000u64);
@@ -1534,7 +1568,9 @@ mod tests {
         obj.remove("visible");
         obj.remove("unseen_by");
         obj.remove("soft_split");
+        obj.remove("link_holds");
         let snap: NodeSnapshot = serde_json::from_value(v).expect("parse");
+        assert!(snap.link_holds.is_empty());
         assert!(!snap.majority);
         assert!(snap.visible.is_empty());
         assert!(snap.unseen_by.is_empty());

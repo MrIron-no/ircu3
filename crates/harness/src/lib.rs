@@ -3,10 +3,10 @@
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
 pub mod admin_auth;
+pub mod admin_ui;
 pub mod backend_common;
 pub mod certs;
 pub mod csapi;
-pub mod dashboard;
 pub mod diff;
 pub mod docker;
 pub mod docker_backend;
@@ -17,7 +17,6 @@ pub mod history;
 pub mod hydra;
 pub mod irc_client;
 pub mod ircu2;
-pub mod meshview;
 pub mod netconfig;
 pub mod network;
 pub mod oracle;

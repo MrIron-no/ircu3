@@ -59,6 +59,7 @@ impl Node {
             soft_split: self.soft_split(),
             mesh,
             p10_link: self.p10_link_gate(self.now),
+            link_holds: self.link_holds(),
         }
     }
 

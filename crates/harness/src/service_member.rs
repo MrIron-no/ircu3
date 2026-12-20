@@ -53,7 +53,7 @@ pub struct ServiceSetup<'a> {
     pub max_rules: Option<(u16, bool)>,
     /// Each node's addresses as the host reaches them, by node name.
     pub nodes: BTreeMap<String, NodeAddrs>,
-    /// The dashboard and fault control base URL (`http://127.0.0.1:8090`).
+    /// The admin UI and fault control base URL (`http://127.0.0.1:8090`).
     pub ui_url: String,
 }
 
@@ -100,7 +100,7 @@ pub struct ServiceInfo {
     pub service_toml: PathBuf,
     /// Each node's client addresses and admin API as the host reaches them.
     pub nodes: BTreeMap<String, NodeAddrs>,
-    /// The mesh dashboard and the fault control (`POST <faults>/partition`, `/heal`, `/delay`).
+    /// The admin UI (mesh map); the fault control is `faults` (`POST <faults>/partition`, `/heal`, `/delay`).
     pub dashboard: String,
     pub faults: String,
 }

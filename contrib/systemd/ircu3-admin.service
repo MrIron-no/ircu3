@@ -1,0 +1,42 @@
+# systemd unit for ircu3-admin, the optional network admin web UI, on the host of the hub it talks to. Install it as
+# /etc/systemd/system/ircu3-admin.service; docs/operating.md ("Network admin UI") explains it.
+#
+# It runs as its own user, not as `ircu3`: it holds the hub's admin token (and, with config editing, the network admin
+# key), which the IRC server does not need to read, and the server's files are none of its business.
+
+[Unit]
+Description=ircu3 network admin UI
+After=network-online.target ircd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ircu3-admin
+Group=ircu3-admin
+
+# /var/lib/ircu3-admin, writable under ProtectSystem=strict: the audit log and the users' map layouts.
+StateDirectory=ircu3-admin
+StateDirectoryMode=0700
+
+ExecStart=/usr/local/bin/ircu3-admin --config /etc/ircu3-admin/admin.toml
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

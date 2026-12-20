@@ -792,6 +792,15 @@ fn a_link_that_keeps_failing_is_held_down_longer_each_time() {
         link += 2;
     }
     assert_eq!(n.snapshot().counters.flap_holds, 3);
+    // The third failing close holds hub2 down for 120 s; the snapshot reports it.
+    let holds = n.snapshot().link_holds;
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(holds[0].peer, ServerId(2));
+    assert_eq!(holds[0].cause, crate::io::HoldCause::Flapping);
+    assert!(
+        holds[0].remaining_ms > 110_000 && holds[0].remaining_ms <= 120_000,
+        "{holds:?}"
+    );
 }
 
 /// Flap damping is per incarnation: a peer that restarted since its links failed is taken at once, and its new

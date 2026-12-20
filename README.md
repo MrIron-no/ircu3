@@ -97,8 +97,8 @@ runs until Ctrl-C. The test servers use self-signed certificates, so turn verifi
 /connect -tls -notls_verify 127.0.0.1 <TLS port>      # irssi
 ```
 
-Connect two clients to different nodes, join the same channel and talk across servers. A mesh dashboard is served
-at `http://127.0.0.1:8090/`. The Hydra demo (`just hydra-demo`) migrates a live session off a failing leaf. More in
+Connect two clients to different nodes, join the same channel and talk across servers. The network admin UI
+(`ircu3-admin`, read-only, with the mesh map) is served at `http://127.0.0.1:8090/`. The Hydra demo (`just hydra-demo`) migrates a live session off a failing leaf. More in
 [Try it with an IRC client](docs/operating.md#try-it-with-an-irc-client) and the
 [Hydra demo](docs/operating.md#hydra-demo).
 
@@ -140,7 +140,8 @@ For a real deployment, see [INSTALL.md](INSTALL.md); [docs/operating.md](docs/op
 | `crates/p10` | Sans-IO P10 protocol: parsing and rendering, the peer mirror, translation between P10 and mesh state |
 | `crates/service` | The library a Rust service links to run as a service member |
 | `crates/sim` | Deterministic simulator with virtual time, faults and simulated clients |
-| `crates/harness` | `Network` trait with simulator and Docker backends, IRC test client, oracle, dashboard |
+| `crates/harness` | `Network` trait with simulator and Docker backends, IRC test client, oracle |
+| `crates/admin` | `ircu3-admin`: the optional network admin web UI (mesh map, sign-in, audit log) |
 | `crates/scenarios` | Acceptance scenarios, each run on both backends |
 | `crates/platform` | OS-specific and unsafe code: kTLS install and rekey, descriptor passing, pidfd, `sd_notify` |
 | `examples/` | Commented example configs (`node.toml` of a hub and a leaf, `gateway.toml`, `service.toml`, `network.toml`) |

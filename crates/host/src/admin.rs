@@ -21,7 +21,9 @@
 //! - `GET /state` → `NodeSnapshot` as JSON.
 //! - `GET /summary` → `summary::Summary`: a compact view of the snapshot (identity, health,
 //!   links, reachable/excluded servers, network config version and members, users and channels;
-//!   no state internals, chain, seq vectors, frontier or archive), cheap to poll every second.
+//!   no state internals, chain, seq vectors, frontier or archive), cheap to poll every second. Per link end, as far as
+//!   this server knows it: its own hold-downs (`link_holds`: an operator `SQUIT` or flap damping, with the time left)
+//!   and the peers it dials and fails to reach (`dials`: failures in a row, the latest error, since when).
 //! - `GET /network-config` → `{"head": "<64 hex>", "version": <n>, "config": <NetConfig>}`: the running network
 //!   config (`State::network`) and the id of the chain entry it is the config of, the head of `GET /network-chain`;
 //!   the head is also the strong `ETag` (`"<64 hex>"`). `404 {"error":"no signed network config"}` before any config
@@ -116,6 +118,10 @@ pub const INJECT_GRACE: Duration = Duration::from_millis(500);
 /// What the admin API needs from a node; implemented by [`RuntimeHandle`] and by test stubs.
 pub trait NodeApi: Clone + Send + Sync + 'static {
     fn snapshot(&self) -> impl Future<Output = Result<NodeSnapshot, RuntimeStopped>> + Send;
+    /// The peers this server dials and has failed to reach (`Summary::dials`); none by default.
+    fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
+        Vec::new()
+    }
 
     /// The node's signed network config chain (`State::network_chain`).
     fn network_chain(&self)
@@ -173,6 +179,10 @@ pub trait NodeApi: Clone + Send + Sync + 'static {
 impl NodeApi for RuntimeHandle {
     fn snapshot(&self) -> impl Future<Output = Result<NodeSnapshot, RuntimeStopped>> + Send {
         RuntimeHandle::snapshot(self)
+    }
+
+    fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
+        RuntimeHandle::dial_failures(self)
     }
 
     fn network_chain(
@@ -515,7 +525,11 @@ async fn state<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
 
 async fn summary<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
     match app.node.snapshot().await {
-        Ok(snapshot) => axum::Json(ircu3_node::summary::summarize(&snapshot)).into_response(),
+        Ok(snapshot) => {
+            let mut summary = ircu3_node::summary::summarize(&snapshot);
+            summary.dials = app.node.dial_failures();
+            axum::Json(summary).into_response()
+        }
         Err(e) => stopped(e),
     }
 }
@@ -725,6 +739,10 @@ impl NodeApi for LiveNode {
     fn snapshot(&self) -> impl Future<Output = Result<NodeSnapshot, RuntimeStopped>> + Send {
         let h = self.get();
         async move { h.snapshot().await }
+    }
+
+    fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
+        self.get().dial_failures()
     }
 
     fn network_chain(
@@ -1029,6 +1047,7 @@ mod tests {
         #[cfg_attr(not(feature = "test-control"), allow(dead_code))]
         inject: Option<crate::runtime::InjectOutcome>,
         propose: Option<crate::runtime::InjectOutcome>,
+        dials: Vec<ircu3_node::summary::SummaryDial>,
         seen: Arc<std::sync::Mutex<Vec<String>>>,
         #[cfg(feature = "test-control")]
         trace: Arc<std::sync::Mutex<TraceSettings>>,
@@ -1041,6 +1060,7 @@ mod tests {
                 chain: Some(signed_chain()),
                 inject: None,
                 propose: None,
+                dials: Vec::new(),
                 seen: Arc::default(),
                 #[cfg(feature = "test-control")]
                 trace: Arc::default(),
@@ -1051,6 +1071,10 @@ mod tests {
     impl NodeApi for Stub {
         async fn snapshot(&self) -> Result<NodeSnapshot, RuntimeStopped> {
             self.snapshot.clone().ok_or(RuntimeStopped)
+        }
+
+        fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
+            self.dials.clone()
         }
 
         async fn network_chain(&self) -> Result<Vec<ChainEntry>, RuntimeStopped> {
@@ -1473,6 +1497,25 @@ mod tests {
         }
         let back: ircu3_node::summary::Summary = serde_json::from_value(body).expect("summary");
         assert_eq!(back, ircu3_node::summary::summarize(&snapshot()));
+    }
+
+    #[tokio::test]
+    async fn summary_carries_the_hosts_failing_dials() {
+        let dial = ircu3_node::summary::SummaryDial {
+            peer: ServerId(2),
+            failures: 3,
+            error: "connect: Connection refused (os error 61)".into(),
+            failing_since_ms: 1_000,
+            last_failure_ms: 4_000,
+        };
+        let mut stub = Stub::new();
+        stub.dials = vec![dial.clone()];
+        let (status, body) = call(router(stub, 2_000), "GET", "/summary", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["dials"][0]["peer"], 2);
+        assert_eq!(body["dials"][0]["failures"], 3);
+        let back: ircu3_node::summary::Summary = serde_json::from_value(body).expect("summary");
+        assert_eq!(back.dials, [dial]);
     }
 
     #[tokio::test]

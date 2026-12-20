@@ -126,7 +126,7 @@ csapi-test *args:
 irc-up topology="quick":
     cargo run -p ircu3-harness --bin irc_up -- {{topology}}
 
-# Faults in the running `just irc-up` network, through its fault control (dashboard port IRCU3_UI_PORT, default
+# Faults in the running `just irc-up` network, through its fault control (admin UI port IRCU3_UI_PORT, default
 # 8090). `partition` takes two or more groups of comma-separated names (name the service member in a group to keep
 # it on that side): just irc-fault partition hub1,x.testnet hub2,hub3,leaf1,leaf2. `heal` removes every partition;
 # `delay <node> <ms>` delays a node's egress (0 removes it).
@@ -167,7 +167,7 @@ irc-fault action *args:
 # (handoff), or the client drops every connection and resumes on its standby's server (resume,
 # docs/design/resume.md), then healed; prints a summary and fails if the observer saw a QUIT/JOIN of the Hydra user
 # or the client stopped chatting. Fixed ports from IRCU3_PORT_BASE (default here 26667: a restarted leaf keeps its
-# address, and the signed config's client addresses are the published ports); dashboard on IRCU3_UI_PORT (8090).
+# address, and the signed config's client addresses are the published ports); admin UI on IRCU3_UI_PORT (8090).
 hydra-demo mode="split" servers="advice":
     IRCU3_PORT_BASE="${IRCU3_PORT_BASE:-26667}" cargo run -p ircu3-harness --bin hydra_demo -- {{mode}} {{servers}}
 

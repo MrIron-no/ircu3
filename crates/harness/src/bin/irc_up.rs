@@ -39,16 +39,17 @@
 //! `IRCU3_NETSPLIT_DELAY_MS` renders `[test] netsplit_delay_ms` into every node: clients see a netsplit that long
 //! after the split (0: at once) instead of after the stage 2 timer (twice `ping_freq`, 180 s by default).
 //!
-//! Next to the dashboard it serves the fault control (`ircu3_harness::fault_control`): `POST /_fault/partition`,
+//! Next to the admin UI it serves the fault control (`ircu3_harness::fault_control`): `POST /_fault/partition`,
 //! `/_fault/heal`, `/_fault/delay` (`just irc-fault`).
 //!
 //! The network runs IRCu's head-in-sand defaults (no `[his]` table: MAP and LINKS hidden from non-operators, server
 //! names hidden in WHOIS and WHO, remote queries operator-only), as an IRCu network does; the automated suites keep
 //! HIS off. `IRCU3_HIS=off` turns it off here too, for debugging.
 //!
-//! While up, it serves a read-only mesh dashboard on `<IRCU3_UI_BIND>:<IRCU3_UI_PORT>` (default 127.0.0.1:8090),
-//! polled each second (`ircu3_harness::dashboard`): by default built from one node's `/summary` (`IRCU3_DASHBOARD_NODE`,
-//! default hub1), whose beacon digests describe the whole mesh; `IRCU3_DASHBOARD_MODE=all` polls every node.
+//! While up, it serves the network admin UI (`ircu3-admin`, in-process, no login; `ircu3_harness::admin_ui`) on
+//! `<IRCU3_UI_BIND>:<IRCU3_UI_PORT>` (default 127.0.0.1:8090), read-only unless `IRCU3_ADMIN=rw`. It talks to one
+//! node's admin API (`IRCU3_DASHBOARD_NODE`, default hub1), whose beacon digests describe the whole mesh;
+//! `IRCU3_DASHBOARD_MODE=all` also polls every node directly, for the comparison on its Diagnostics page.
 
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
@@ -56,7 +57,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use ircu3_harness::dashboard::{self, SharedView, UI_BIND_ENV, UI_PORT_ENV};
+use ircu3_harness::admin_ui::{self, UiSettings};
 use ircu3_harness::docker::{PORT_BASE_ENV, hub_mesh_addresses, port_base_from};
 use ircu3_harness::docker_backend::{ARTIFACTS_ENV, artifacts_dir_from};
 use ircu3_harness::fault_control;
@@ -150,14 +151,9 @@ async fn main() -> anyhow::Result<()> {
     let files = service_member::files_dir(&artifacts_dir_from(
         std::env::var(ARTIFACTS_ENV).ok().as_deref(),
     ));
-    let ui_port = dashboard::ui_port_from(std::env::var(UI_PORT_ENV).ok().as_deref())?;
-    let ui_bind = dashboard::ui_bind_from(std::env::var(UI_BIND_ENV).ok().as_deref())?;
+    let settings = UiSettings::from_env()?;
     // Bound before any container starts, so a busy port fails fast.
-    let ui = tokio::net::TcpListener::bind((ui_bind, ui_port))
-        .await
-        .with_context(|| {
-            format!("binding the dashboard to {ui_bind}:{ui_port} ({UI_BIND_ENV}, {UI_PORT_ENV})")
-        })?;
+    let ui = admin_ui::bind_from_env().await?;
     let mut net = DockerBackend::new()?;
     eprintln!(
         "starting {} nodes from image {} (run {})...",
@@ -167,7 +163,7 @@ async fn main() -> anyhow::Result<()> {
     );
     // Ctrl-C at any point (also while starting) stops the run and still tears down.
     let result = tokio::select! {
-        r = run(&mut net, &topology, ui, target, &files) => r,
+        r = run(&mut net, &topology, ui, &settings, target, &files) => r,
         r = tokio::signal::ctrl_c() => r.context("waiting for Ctrl-C"),
     };
     eprintln!("tearing down...");
@@ -188,15 +184,10 @@ async fn run(
     net: &mut DockerBackend,
     topology: &Topology,
     ui: tokio::net::TcpListener,
+    settings: &UiSettings,
     target: u16,
     files: &std::path::Path,
 ) -> anyhow::Result<()> {
-    let extra_nodes =
-        dashboard::extra_nodes_from(std::env::var(dashboard::EXTRA_NODES_ENV).ok().as_deref())?;
-    let mode = dashboard::mode_from(
-        std::env::var(dashboard::MODE_ENV).ok().as_deref(),
-        std::env::var(dashboard::NODE_ENV).ok().as_deref(),
-    )?;
     net.start(topology, BTreeMap::new())
         .await
         .context("start")?;
@@ -225,7 +216,7 @@ async fn run(
             .await
             .context("stopping the tap after rules activation")?;
     }
-    let ui_addr = ui.local_addr().context("dashboard address")?;
+    let ui_addr = ui.local_addr().context("admin UI address")?;
     let ui_url = format!("http://{ui_addr}");
     // Config 1 carries the service member's grant and the gateways' `[p10]` table.
     let signed = if topology.service().is_some() || topology.gateway_setup().is_some() {
@@ -309,17 +300,28 @@ async fn run(
     println!("  irssi:   /connect -tls -notls_verify <host> <port>");
     println!("  weechat: /server add ircu3 <host>/<port> -tls -tls_verify=off");
     println!();
-    println!("Mesh dashboard: {ui_url}/");
-    match &mode {
-        dashboard::DashboardMode::One(node) => println!(
-            "  one-server mode: the mesh as {node} hears it ({}=<node>; {}=all polls every node)",
-            dashboard::NODE_ENV,
-            dashboard::MODE_ENV
-        ),
-        dashboard::DashboardMode::All => println!("  all-servers mode: every node polled"),
+    println!(
+        "Admin UI (ircu3-admin, {}): {ui_url}/",
+        if settings.read_only {
+            "read-only"
+        } else {
+            "read-write"
+        }
+    );
+    println!(
+        "  the mesh as {} hears it ({}=<node>; {}=rw allows changes)",
+        settings.node,
+        admin_ui::NODE_ENV,
+        admin_ui::ADMIN_ENV
+    );
+    if settings.compare {
+        println!(
+            "  {}=all: every node is also polled directly (Diagnostics page)",
+            admin_ui::MODE_ENV
+        );
     }
-    for (name, url) in &extra_nodes {
-        println!("  also polling {name} at {url}");
+    for (name, url) in &settings.extra {
+        println!("  extra node {name} at {url}");
     }
     println!();
     match topology.tap() {
@@ -387,18 +389,26 @@ async fn run(
     );
     println!();
     println!("Press Ctrl-C to stop and remove the containers.");
-    let view: SharedView = dashboard::shared_view();
-    let (fault_tx, fault_rx) = tokio::sync::mpsc::channel(8);
-    let app = dashboard::router(view.clone()).merge(fault_control::router(fault_tx));
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(ui, app).await {
-            eprintln!("dashboard stopped: {e}");
+    // A node that is not running (yet) has no admin URL: the UI shows the hub as not answering until it has one.
+    let hub_url = match admin_ui::admin_url(cluster, &settings.extra, &settings.node).await {
+        Ok(url) => url,
+        Err(e) => {
+            eprintln!(
+                "admin UI: {} ({}) has no admin API yet: {e:#}",
+                settings.node,
+                admin_ui::NODE_ENV
+            );
+            admin_ui::NO_ADMIN_URL.to_string()
         }
-    });
+    };
+    let app = admin_ui::app(&hub_url, settings.read_only)?;
+    let (fault_tx, fault_rx) = tokio::sync::mpsc::channel(8);
+    let router = app.router().merge(fault_control::router(fault_tx));
+    tokio::spawn(admin_ui::serve(ui, router));
     let external = topology.service().map(|g| g.member.clone());
     // Polls and applies faults until `main`'s Ctrl-C branch wins the select.
     tokio::select! {
-        r = dashboard::poll_forever(cluster, &extra_nodes, &mode, view) => r,
+        r = admin_ui::follow_cluster(cluster, settings, &app) => r,
         r = fault_control::serve(cluster, &booted, external.as_deref(), fault_rx) => r,
     }
 }

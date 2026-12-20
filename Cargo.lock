@@ -1205,6 +1205,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ircu3-admin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
+ "getrandom 0.4.4",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "ircu3-core",
+ "ircu3-host",
+ "ircu3-node",
+ "rcgen",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ircu3-bootstrap"
 version = "0.1.0"
 dependencies = [
@@ -1266,6 +1293,7 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "ircu3-admin",
  "ircu3-core",
  "ircu3-irc",
  "ircu3-node",

@@ -10,13 +10,13 @@
 //! ([`Node::probe_silent_links`], [`Node::supersede_silent_links`]) and the goodbye at shutdown
 //! ([`Node::on_shutdown`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::ids::{Incarnation, ServerId};
 
 use super::Node;
 use crate::frame::{Bye, Frame};
-use crate::io::{LinkId, MAX_LINK_HOLD_MS, Output, RequestId};
+use crate::io::{HoldCause, LinkHold, LinkId, MAX_LINK_HOLD_MS, Output, RequestId};
 
 /// The reason a server shutting down gives in its `Frame::Bye`.
 pub const BYE_SHUTDOWN: &str = "shutdown";
@@ -233,6 +233,41 @@ impl Node {
     /// Whether `Input::Shutdown` came.
     pub(super) fn is_stopping(&self) -> bool {
         self.stopping
+    }
+
+    /// The hold-downs in force now ([`NodeSnapshot::link_holds`](crate::io::NodeSnapshot::link_holds)), by ascending
+    /// peer id; a peer held both ways is reported with the longer hold.
+    pub(super) fn link_holds(&self) -> Vec<LinkHold> {
+        let now = self.now.mono_ns;
+        let mut holds: BTreeMap<ServerId, LinkHold> = BTreeMap::new();
+        let operator = self
+            .held_down
+            .iter()
+            .map(|(&peer, &until)| (peer, HoldCause::Operator, until));
+        let flapping = self
+            .flap_holds
+            .iter()
+            .map(|(&peer, &(_, until))| (peer, HoldCause::Flapping, until));
+        for (peer, cause, until) in operator.chain(flapping) {
+            if until <= now {
+                continue;
+            }
+            let remaining_ms = (until - now) / 1_000_000;
+            let hold = LinkHold {
+                peer,
+                cause,
+                remaining_ms,
+            };
+            holds
+                .entry(peer)
+                .and_modify(|h| {
+                    if remaining_ms > h.remaining_ms {
+                        *h = hold;
+                    }
+                })
+                .or_insert(hold);
+        }
+        holds.into_values().collect()
     }
 
     /// Tick: hold-downs that passed are forgotten.

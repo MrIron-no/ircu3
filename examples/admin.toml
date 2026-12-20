@@ -1,0 +1,54 @@
+# admin.toml: the network admin UI (`ircu3-admin --config /etc/ircu3-admin/admin.toml`).
+#
+# ircu3-admin runs next to one hub and talks to that hub's admin API only; everything about the other members comes
+# over the mesh. See docs/operating.md, "Network admin UI (ircu3-admin)". Relative paths are relative to this file.
+
+# Address and port of the web UI. A loopback address (the default) needs no TLS; reach it through an SSH tunnel:
+#   ssh -L 8091:127.0.0.1:8091 hub1.example.net    then open http://127.0.0.1:8091/
+# Any other address needs tls_cert and tls_key.
+listen = "127.0.0.1:8091"
+
+# HTTPS: PEM certificate chain and private key (the key file mode 0600). Session cookies then carry `Secure`.
+# tls_cert = "/etc/ircu3-admin/tls.crt"
+# tls_key = "/etc/ircu3-admin/tls.key"
+
+# Host names the UI may be reached by, besides IP addresses and `localhost`. Requests naming any other host are
+# refused (against DNS rebinding). Default: none.
+# public_name = ["admin.example.net"]
+
+# The hub's admin API (`admin_listen` in its node.toml). Must be a loopback address unless allow_remote_hub = true,
+# and an IP address in any case: the admin API refuses host names.
+hub_url = "http://127.0.0.1:8080"
+# allow_remote_hub = false
+
+# A file holding the hub's `admin_token`, readable by the ircu3-admin user only (mode 0600).
+hub_token_file = "/etc/ircu3-admin/hub.token"
+
+# The network admin key (`ircd network keygen`), mode 0600. Not used by this version: config editing comes later.
+# It is never sent to the browser or to the hub.
+# network_admin_key = "/etc/ircu3-admin/admin.key"
+
+# The audit log: one JSON object per line, appended (sign-ins, failed sign-ins, sign-outs). Default: none.
+audit_log = "/var/lib/ircu3-admin/audit.jsonl"
+
+# Where each user's map positions are kept. Default: none (in memory until a restart).
+layout_file = "/var/lib/ircu3-admin/layout.json"
+
+# Nothing may be changed through the UI. Default: false.
+# read_only = false
+
+# A session ends after this many minutes without a request (1 to 720), and after 12 hours in any case.
+# session_idle_minutes = 30
+
+# Who may sign in, one table each. `password` is an argon2id hash: `ircu3-admin hash-password`, type the password,
+# then Ctrl-D. `role`: "admin" (everything) or "viewer" (looks only; no audit log, no user list).
+# Without any [[user]] there is no sign-in at all: allowed only on a loopback `listen` with read_only = true.
+[[user]]
+name = "alice"
+password = "<argon2id hash from ircu3-admin hash-password>"
+role = "admin"
+
+[[user]]
+name = "bob"
+password = "<argon2id hash from ircu3-admin hash-password>"
+role = "viewer"

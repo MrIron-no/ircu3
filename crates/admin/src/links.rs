@@ -1,0 +1,1179 @@
+//! The mesh map's model: every member, every link with its state as both ends report it, and the status tiles, all
+//! from the one hub's `/summary` (and its running config, for addresses and the P10 border).
+//!
+//! The hub hears every server's latest topology report through the beacon digests (`Summary::mesh`): its direct
+//! links (established, or TLS up and the Hello awaited) and the servers it hears. A configured link is
+//!
+//! - **up** when both ends report it established;
+//! - **asymmetric** when only one end does;
+//! - **broken** when both ends are up (the hub hears both, possibly through others) but neither reports the link:
+//!   for example hub2 cannot reach hub3 while both are reachable through hub1;
+//! - **member down** when an end is not reachable from the hub.
+//!
+//! Each end carries the reasons the data has: an end the hub does not hear (no beacon for how long), a handshake in
+//! progress, and for the hub's own end its hold-downs (operator `SQUIT`, flap damping) and failing dials with the
+//! error (`Summary::link_holds`, `Summary::dials`). Other servers' hold-downs and dial errors are not in their
+//! beacons: for them the reason is "not in its link report". How long a link has been in its state comes from that
+//! evidence where there is some (last beacon, first failed dial), else from when this process saw it change
+//! ([`History`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ircu3_core::ids::ServerId;
+use ircu3_core::netconfig::NetConfig;
+use ircu3_node::io::HoldCause;
+use ircu3_node::summary::{LinkState, Summary, SummaryMeshServer};
+use serde::Serialize;
+
+/// Everything the map page draws.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MapView {
+    /// The hub this view comes from.
+    pub hub: HubInfo,
+    /// The network's name, from the running config.
+    pub network: Option<String>,
+    /// The running config's version and chain head.
+    pub config: Option<ConfigRef>,
+    pub tiles: Tiles,
+    /// By ascending id.
+    pub members: Vec<MapMember>,
+    /// By names (`a < b`).
+    pub links: Vec<MapLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HubInfo {
+    pub name: String,
+    pub id: u32,
+    pub ready: bool,
+    pub phase: String,
+    pub halted: Option<String>,
+    pub stalled: bool,
+    pub rules_version: u16,
+    pub user_count: usize,
+    pub channel_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigRef {
+    pub version: u64,
+    pub head: String,
+}
+
+/// How the hub reaches a member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// The hub itself.
+    Hub,
+    /// Over a direct link of the hub.
+    Direct,
+    /// Heard, but over other members only.
+    ThroughOthers,
+    /// Not heard any more.
+    Down,
+    /// Never heard by the hub.
+    NeverHeard,
+}
+
+impl Reach {
+    pub fn reachable(self) -> bool {
+        matches!(self, Reach::Hub | Reach::Direct | Reach::ThroughOthers)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MapMember {
+    pub id: u32,
+    pub name: String,
+    /// `hub`, `leaf`, `gateway`, `service`; `None` for a server outside the config.
+    pub role: Option<String>,
+    pub votes: u16,
+    /// Listed in the running config.
+    pub member: bool,
+    /// Its mesh address in the config.
+    pub address: Option<String>,
+    pub reach: Reach,
+    /// [`Reach::ThroughOthers`]: the reachable members it is linked to.
+    pub via: Vec<String>,
+    /// Not reachable from the hub, but reachable members still hear it.
+    pub heard_by: Vec<String>,
+    /// Ms since the hub last heard it; `None` for the hub and servers never heard.
+    pub heard_ms_ago: Option<u64>,
+    pub incarnation: Option<u64>,
+    pub rules_version: Option<u16>,
+    /// `<state digest>@<events applied>`.
+    pub state: Option<String>,
+    /// Reachable, and its state differs from what most reachable members hold.
+    pub state_differs: bool,
+    pub branch: Option<String>,
+    /// Users on it, as the hub's state has them.
+    pub users: usize,
+    pub links_up: usize,
+    pub links_total: usize,
+}
+
+/// The state of a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkStatus {
+    Up,
+    /// One end reports it established, the other does not.
+    Asymmetric,
+    /// Both ends are up, neither reports the link established.
+    Broken,
+    /// An end is down.
+    MemberDown,
+}
+
+/// What one end of a link reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReport {
+    Established,
+    /// TLS up, its Hello not received yet.
+    Handshake,
+    /// Its latest link report does not have the link.
+    Absent,
+    /// No report: the end is down, or never reported its links.
+    Unknown,
+}
+
+/// Why an end is not linked, as far as the data says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reason {
+    /// `no_beacon`, `never_heard`, `handshake`, `held_down`, `flapping`, `dial_failing`, `not_linked`.
+    pub kind: &'static str,
+    /// For people.
+    pub text: String,
+    /// Wall time (ms) it started, where known.
+    pub since_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LinkEnd {
+    pub name: String,
+    /// Reachable from the hub (or the hub itself).
+    pub up: bool,
+    pub report: EndReport,
+    pub reasons: Vec<Reason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MapLink {
+    pub a: LinkEnd,
+    pub b: LinkEnd,
+    pub status: LinkStatus,
+    /// Listed in the running config.
+    pub configured: bool,
+    /// Wall time (ms) it has been in this state since.
+    pub since_ms: u64,
+    /// `since_ms` is known (evidence, or a change this process saw); otherwise it is only a lower bound: when this
+    /// process first saw the link.
+    pub since_exact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Tiles {
+    /// Members of the running config (servers heard outside it are not counted).
+    pub members: usize,
+    pub reachable: usize,
+    pub direct: usize,
+    pub through_others: usize,
+    pub down: usize,
+    /// Configured links, by state.
+    pub links: usize,
+    pub links_up: usize,
+    pub links_broken: usize,
+    pub links_asymmetric: usize,
+    pub links_member_down: usize,
+    /// Links reported established that the config does not list.
+    pub links_unconfigured: usize,
+    pub majority: bool,
+    pub votes_reachable: u32,
+    pub votes_total: u32,
+    /// Reachable members whose state differs from the most common one.
+    pub state_differs: usize,
+    pub p10: P10Tile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct P10Tile {
+    /// The config has a `[p10]` table.
+    pub configured: bool,
+    /// The mesh's P10 server name.
+    pub name: Option<String>,
+    pub gateway: Option<String>,
+    pub gateway_reachable: Option<bool>,
+    /// The hub's own P10 gate (`no_gateway` unless the hub is the gateway).
+    pub hub_gate: String,
+    pub uplinks: Vec<String>,
+}
+
+/// When each link entered its state, as this process saw it.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    /// Wall time (ms) of the first view.
+    started_ms: Option<u64>,
+    links: BTreeMap<(String, String), (LinkStatus, u64, bool)>,
+}
+
+impl History {
+    /// The state of `key` now, and when it entered it (`exact`: seen changing).
+    fn track(&mut self, key: &(String, String), status: LinkStatus, now_ms: u64) -> (u64, bool) {
+        let first = self.started_ms.is_none_or(|s| s == now_ms);
+        let e = self
+            .links
+            .entry(key.clone())
+            .or_insert((status, now_ms, !first));
+        if e.0 != status {
+            *e = (status, now_ms, true);
+        }
+        (e.1, e.2)
+    }
+}
+
+/// Short, rounded durations: `850 ms`, `12 s`, `4 min`, `3 h 5 min`, `2 d`.
+pub fn duration_text(ms: u64) -> String {
+    let s = ms / 1_000;
+    match s {
+        0 => format!("{ms} ms"),
+        1..=119 => format!("{s} s"),
+        120..=3_599 => format!("{} min", s / 60),
+        3_600..=172_799 => {
+            let m = (s % 3_600) / 60;
+            if m == 0 {
+                format!("{} h", s / 3_600)
+            } else {
+                format!("{} h {m} min", s / 3_600)
+            }
+        }
+        _ => format!("{} d", s / 86_400),
+    }
+}
+
+/// Builds the map from the hub's `summary` and its running `config` at wall time `now_ms`, updating `history`.
+pub fn build(
+    summary: &Summary,
+    config: Option<(&NetConfig, &str)>,
+    history: &mut History,
+    now_ms: u64,
+) -> MapView {
+    history.started_ms.get_or_insert(now_ms);
+    let cfg = config.map(|(c, _)| c);
+    let hub = summary.server_id;
+
+    // Names: the config, the summary's members and mesh section, the hub's own.
+    let mut names: BTreeMap<ServerId, String> = BTreeMap::new();
+    for m in cfg.map(|c| c.members.as_slice()).unwrap_or_default() {
+        names.insert(m.id, m.name.clone());
+    }
+    for m in &summary.net_members {
+        names.entry(m.id).or_insert_with(|| m.name.clone());
+    }
+    for m in &summary.mesh {
+        if let Some(n) = &m.name {
+            names.entry(m.id).or_insert_with(|| n.clone());
+        }
+    }
+    names.insert(hub, summary.server_name.clone());
+    let name_of = |id: ServerId| {
+        names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("#{}", id.0))
+    };
+
+    let mesh: BTreeMap<ServerId, &SummaryMeshServer> =
+        summary.mesh.iter().map(|m| (m.id, m)).collect();
+    let mut ids: BTreeSet<ServerId> = names.keys().copied().collect();
+    ids.extend(mesh.keys().copied());
+
+    // What each server reports about its links: the hub from its own summary, the others from their beacons.
+    let mut reports: BTreeMap<ServerId, BTreeMap<ServerId, LinkState>> = BTreeMap::new();
+    for m in &summary.mesh {
+        if m.id == hub {
+            continue;
+        }
+        if let Some(links) = &m.links {
+            let r = reports.entry(m.id).or_default();
+            for l in links {
+                better(r, l.peer, l.state);
+            }
+        }
+    }
+    let own = reports.entry(hub).or_default();
+    for l in &summary.links {
+        better(own, l.peer, l.state);
+    }
+
+    let direct: BTreeSet<ServerId> = summary
+        .links
+        .iter()
+        .filter(|l| l.state == LinkState::Established)
+        .map(|l| l.peer)
+        .collect();
+    let reachable_set: BTreeSet<ServerId> = summary.reachable.iter().copied().collect();
+    let is_reachable = |id: ServerId| {
+        id == hub || reachable_set.contains(&id) || mesh.get(&id).is_some_and(|m| m.reachable)
+    };
+    let established = |x: ServerId, y: ServerId| {
+        reports
+            .get(&x)
+            .and_then(|r| r.get(&y))
+            .is_some_and(|s| *s == LinkState::Established)
+    };
+
+    // State digests of the reachable servers: the most common one is "in sync".
+    let digest = |m: &SummaryMeshServer| {
+        m.state_digest.as_ref().map(|d| {
+            format!(
+                "{d}@{}",
+                m.applied.map_or("?".to_string(), |a| a.to_string())
+            )
+        })
+    };
+    let mut digest_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for m in summary.mesh.iter().filter(|m| is_reachable(m.id)) {
+        if let Some(d) = digest(m) {
+            *digest_counts.entry(d).or_default() += 1;
+        }
+    }
+    let common_digest = {
+        let max = digest_counts.values().copied().max().unwrap_or(0);
+        let top: Vec<&String> = digest_counts
+            .iter()
+            .filter(|(_, n)| **n == max)
+            .map(|(d, _)| d)
+            .collect();
+        (top.len() == 1).then(|| top[0].clone())
+    };
+
+    let mut members: Vec<MapMember> = ids
+        .iter()
+        .map(|&id| {
+            let m = mesh.get(&id).copied();
+            let cm = cfg.and_then(|c| c.member(id));
+            let sm = summary.net_members.iter().find(|s| s.id == id);
+            let role = cm
+                .map(|c| c.role)
+                .or(sm.map(|s| s.role))
+                .map(|r| format!("{r:?}").to_ascii_lowercase());
+            let reach = if id == hub {
+                Reach::Hub
+            } else if is_reachable(id) {
+                if direct.contains(&id) {
+                    Reach::Direct
+                } else {
+                    Reach::ThroughOthers
+                }
+            } else if m.is_some_and(|m| m.incarnation.is_some() || m.heard_ms_ago.is_some()) {
+                Reach::Down
+            } else {
+                Reach::NeverHeard
+            };
+            let via = if reach == Reach::ThroughOthers {
+                ids.iter()
+                    .copied()
+                    .filter(|&o| o != id && is_reachable(o))
+                    .filter(|&o| established(o, id) || established(id, o))
+                    .map(name_of)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let heard_by = if reach.reachable() {
+                Vec::new()
+            } else {
+                summary
+                    .mesh
+                    .iter()
+                    .filter(|o| o.id != id && is_reachable(o.id))
+                    .filter(|o| o.hears.iter().flatten().any(|h| *h == id))
+                    .map(|o| name_of(o.id))
+                    .collect()
+            };
+            let state = m.and_then(digest);
+            MapMember {
+                id: id.0,
+                name: name_of(id),
+                role,
+                votes: cm.map(|c| c.votes).or(sm.map(|s| s.votes)).unwrap_or(0),
+                member: cm.is_some() || sm.is_some(),
+                address: cm.and_then(|c| c.address.clone()),
+                reach,
+                via,
+                heard_by,
+                heard_ms_ago: m.and_then(|m| m.heard_ms_ago),
+                incarnation: m.and_then(|m| m.incarnation).map(|i| i.0),
+                rules_version: m.and_then(|m| m.rules_version),
+                state_differs: reach.reachable()
+                    && state.is_some()
+                    && common_digest.is_some()
+                    && state != common_digest,
+                state,
+                branch: m.and_then(|m| m.branch.clone()),
+                users: summary.users.iter().filter(|u| u.server == id).count(),
+                links_up: 0,
+                links_total: 0,
+            }
+        })
+        .collect();
+
+    // Link pairs: the configured ones, and any a server reports.
+    let id_of: BTreeMap<String, ServerId> = names.iter().map(|(i, n)| (n.clone(), *i)).collect();
+    let pair = |x: ServerId, y: ServerId| {
+        let (nx, ny) = (name_of(x), name_of(y));
+        if nx <= ny { (x, y) } else { (y, x) }
+    };
+    let mut configured: BTreeSet<(ServerId, ServerId)> = BTreeSet::new();
+    let config_links: Vec<(String, String)> = match cfg {
+        Some(c) => c.links.iter().map(|l| (l.a.clone(), l.b.clone())).collect(),
+        None => summary.net_links.clone(),
+    };
+    for (a, b) in &config_links {
+        if let (Some(&x), Some(&y)) = (id_of.get(a), id_of.get(b)) {
+            configured.insert(pair(x, y));
+        }
+    }
+    let mut pairs = configured.clone();
+    for (&x, r) in &reports {
+        for &y in r.keys() {
+            pairs.insert(pair(x, y));
+        }
+    }
+
+    let member_of = |id: ServerId| members.iter().find(|m| m.id == id.0);
+    let reach_of = |id: ServerId| member_of(id).map_or(Reach::NeverHeard, |m| m.reach);
+    let end = |me: ServerId, peer: ServerId| -> LinkEnd {
+        let up = reach_of(me).reachable();
+        let report = if !up {
+            EndReport::Unknown
+        } else {
+            match reports.get(&me) {
+                None => EndReport::Unknown,
+                Some(r) => match r.get(&peer) {
+                    Some(LinkState::Established) => EndReport::Established,
+                    Some(LinkState::Handshake) => EndReport::Handshake,
+                    None => EndReport::Absent,
+                },
+            }
+        };
+        let mut reasons = Vec::new();
+        if !up {
+            match mesh.get(&me).and_then(|m| m.heard_ms_ago) {
+                Some(ago) => reasons.push(Reason {
+                    kind: "no_beacon",
+                    text: format!("no beacon for {}", duration_text(ago)),
+                    since_ms: Some(now_ms.saturating_sub(ago)),
+                }),
+                None => reasons.push(Reason {
+                    kind: "never_heard",
+                    text: "never heard".into(),
+                    since_ms: None,
+                }),
+            }
+        } else if report == EndReport::Handshake {
+            reasons.push(Reason {
+                kind: "handshake",
+                text: "TLS up, waiting for its Hello".into(),
+                since_ms: None,
+            });
+        } else if report != EndReport::Established {
+            if me == hub {
+                for h in summary.link_holds.iter().filter(|h| h.peer == peer) {
+                    let (kind, what) = match h.cause {
+                        HoldCause::Operator => ("held_down", "held down by SQUIT"),
+                        HoldCause::Flapping => ("flapping", "held down by flap damping"),
+                    };
+                    reasons.push(Reason {
+                        kind,
+                        text: format!("{what}, {} left", duration_text(h.remaining_ms)),
+                        since_ms: None,
+                    });
+                }
+                for d in summary.dials.iter().filter(|d| d.peer == peer) {
+                    let tries = if d.failures == 1 {
+                        "1 attempt".to_string()
+                    } else {
+                        format!("{} attempts", d.failures)
+                    };
+                    reasons.push(Reason {
+                        kind: "dial_failing",
+                        text: format!("dial failing: {} ({tries})", d.error),
+                        since_ms: Some(d.failing_since_ms),
+                    });
+                }
+            }
+            if reasons.is_empty() {
+                reasons.push(Reason {
+                    kind: "not_linked",
+                    text: if me == hub {
+                        "no link".into()
+                    } else {
+                        "not in its link report".into()
+                    },
+                    since_ms: None,
+                });
+            }
+        }
+        LinkEnd {
+            name: name_of(me),
+            up,
+            report,
+            reasons,
+        }
+    };
+
+    let mut links: Vec<MapLink> = Vec::new();
+    for &(x, y) in &pairs {
+        let (mut a, mut b) = (end(x, y), end(y, x));
+        let est = |e: &LinkEnd| e.report == EndReport::Established;
+        let status = if !a.up || !b.up {
+            LinkStatus::MemberDown
+        } else if est(&a) && est(&b) {
+            LinkStatus::Up
+        } else if est(&a) || est(&b) {
+            LinkStatus::Asymmetric
+        } else {
+            LinkStatus::Broken
+        };
+        if status == LinkStatus::MemberDown {
+            // The down end explains it; "not in its link report" at the end that is up adds nothing.
+            for e in [&mut a, &mut b] {
+                e.reasons.retain(|r| r.kind != "not_linked");
+            }
+        }
+        let is_configured = configured.contains(&(x, y));
+        // A link nobody configured and nobody reachable reports established is an old report: leave it out.
+        if !is_configured && status != LinkStatus::Up && status != LinkStatus::Asymmetric {
+            let reported_by_down_end = (!a.up
+                && reports.get(&x).is_some_and(|r| r.contains_key(&y)))
+                || (!b.up && reports.get(&y).is_some_and(|r| r.contains_key(&x)));
+            if !reported_by_down_end {
+                continue;
+            }
+        }
+        // Evidence for how long: the earliest start among the reasons; else what this process saw.
+        let evidence = if status == LinkStatus::Up {
+            None
+        } else {
+            a.reasons
+                .iter()
+                .chain(&b.reasons)
+                .filter_map(|r| r.since_ms)
+                .min()
+        };
+        let key = (a.name.clone(), b.name.clone());
+        let (seen, exact) = history.track(&key, status, now_ms);
+        let (since_ms, since_exact) = match evidence {
+            Some(t) => (t, true),
+            None => (seen, exact),
+        };
+        links.push(MapLink {
+            a,
+            b,
+            status,
+            configured: is_configured,
+            since_ms,
+            since_exact,
+        });
+    }
+    let live: BTreeSet<(String, String)> = links
+        .iter()
+        .map(|l| (l.a.name.clone(), l.b.name.clone()))
+        .collect();
+    history.links.retain(|k, _| live.contains(k));
+
+    for m in &mut members {
+        let mine = links
+            .iter()
+            .filter(|l| l.configured && (l.a.name == m.name || l.b.name == m.name));
+        let (up, total) = mine.fold((0, 0), |(u, t), l| {
+            (u + usize::from(l.status == LinkStatus::Up), t + 1)
+        });
+        m.links_up = up;
+        m.links_total = total;
+    }
+
+    let in_config: Vec<&MapMember> = members.iter().filter(|m| m.member).collect();
+    let count = |f: &dyn Fn(&MapMember) -> bool| in_config.iter().filter(|m| f(m)).count();
+    let configured_links: Vec<&MapLink> = links.iter().filter(|l| l.configured).collect();
+    let link_count = |s: LinkStatus| configured_links.iter().filter(|l| l.status == s).count();
+    let p10 = cfg.and_then(|c| c.p10.as_deref());
+    let gateway_id = p10.and_then(|p| id_of.get(&p.gateway).copied());
+    let tiles = Tiles {
+        members: in_config.len(),
+        reachable: count(&|m| m.reach.reachable()),
+        direct: count(&|m| m.reach == Reach::Direct),
+        through_others: count(&|m| m.reach == Reach::ThroughOthers),
+        down: count(&|m| !m.reach.reachable()),
+        links: configured_links.len(),
+        links_up: link_count(LinkStatus::Up),
+        links_broken: link_count(LinkStatus::Broken),
+        links_asymmetric: link_count(LinkStatus::Asymmetric),
+        links_member_down: link_count(LinkStatus::MemberDown),
+        links_unconfigured: links
+            .iter()
+            .filter(|l| !l.configured && l.status != LinkStatus::MemberDown)
+            .count(),
+        majority: summary.majority,
+        votes_reachable: in_config
+            .iter()
+            .filter(|m| m.reach.reachable())
+            .map(|m| u32::from(m.votes))
+            .sum(),
+        votes_total: in_config.iter().map(|m| u32::from(m.votes)).sum(),
+        state_differs: members.iter().filter(|m| m.state_differs).count(),
+        p10: P10Tile {
+            configured: p10.is_some(),
+            name: p10.map(|p| p.name.clone()),
+            gateway: p10.map(|p| p.gateway.clone()),
+            gateway_reachable: gateway_id.map(is_reachable),
+            hub_gate: serde_json::to_value(summary.p10_link)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            uplinks: p10.map(|p| p.uplinks.clone()).unwrap_or_default(),
+        },
+    };
+
+    MapView {
+        hub: HubInfo {
+            name: summary.server_name.clone(),
+            id: hub.0,
+            ready: summary.ready,
+            phase: serde_json::to_value(summary.phase)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            halted: summary.halted.clone(),
+            stalled: summary.stalled,
+            rules_version: summary.rules_version,
+            user_count: summary.user_count,
+            channel_count: summary.channel_count,
+        },
+        network: cfg.map(|c| c.name.clone()),
+        config: config.map(|(c, head)| ConfigRef {
+            version: c.version,
+            head: head.to_string(),
+        }),
+        tiles,
+        members,
+        links,
+    }
+}
+
+/// Records `state` for `peer` in `r` unless an established link is already there (two links to one peer: the better
+/// one counts).
+fn better(r: &mut BTreeMap<ServerId, LinkState>, peer: ServerId, state: LinkState) {
+    let e = r.entry(peer).or_insert(state);
+    if state == LinkState::Established {
+        *e = state;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ircu3_core::ids::Incarnation;
+    use ircu3_core::netconfig::{NetLink, NetMember, NetRole};
+    use ircu3_node::io::{HoldCause, LinkHold, Phase};
+    use ircu3_node::summary::{SummaryDial, SummaryLink, SummaryMember, SummaryPeer, SummaryUser};
+
+    use super::*;
+
+    /// `(id, name, role)` of the test network: hub1, hub2, hub3 in a triangle, leaf1 on hub1 and hub2.
+    const MEMBERS: [(u32, &str, NetRole); 4] = [
+        (1, "hub1", NetRole::Hub),
+        (2, "hub2", NetRole::Hub),
+        (3, "hub3", NetRole::Hub),
+        (101, "leaf1", NetRole::Leaf),
+    ];
+    const LINKS: [(&str, &str); 5] = [
+        ("hub1", "hub2"),
+        ("hub1", "hub3"),
+        ("hub2", "hub3"),
+        ("hub1", "leaf1"),
+        ("hub2", "leaf1"),
+    ];
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn id(name: &str) -> u32 {
+        MEMBERS
+            .iter()
+            .find(|(_, n, _)| *n == name)
+            .map(|(i, _, _)| *i)
+            .unwrap_or_else(|| panic!("{name}"))
+    }
+
+    fn config() -> NetConfig {
+        NetConfig {
+            version: 7,
+            name: "testnet".into(),
+            admin_key: [0; 32],
+            members: MEMBERS
+                .iter()
+                .map(|&(id, name, role)| NetMember {
+                    id: ServerId(id),
+                    name: name.into(),
+                    role,
+                    votes: u16::from(role == NetRole::Hub),
+                    address: Some(format!("{name}:7000")),
+                    cert_sha256: vec!["ab".repeat(32)],
+                    key_sha256: Vec::new(),
+                    client_address: None,
+                })
+                .collect(),
+            links: LINKS
+                .iter()
+                .map(|(a, b)| NetLink {
+                    a: (*a).into(),
+                    b: (*b).into(),
+                })
+                .collect(),
+            features: Default::default(),
+            limits: Default::default(),
+            quorum: Default::default(),
+            settings: Default::default(),
+            nick_jupes: Vec::new(),
+            oper_classes: ircu3_core::oper::default_oper_classes(),
+            p10: None,
+            registration_checks: Vec::new(),
+            sline: None,
+            services: Vec::new(),
+        }
+    }
+
+    /// The healthy network as hub1 sees it: every configured link established at both ends, everyone heard.
+    fn summary() -> Summary {
+        let peers_of = |me: &str| -> Vec<u32> {
+            LINKS
+                .iter()
+                .filter_map(|(a, b)| {
+                    if *a == me {
+                        Some(id(b))
+                    } else if *b == me {
+                        Some(id(a))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let all: Vec<ServerId> = MEMBERS.iter().map(|m| ServerId(m.0)).collect();
+        Summary {
+            server_name: "hub1".into(),
+            server_id: ServerId(1),
+            incarnation: Incarnation(10),
+            ready: true,
+            halted: None,
+            stalled: false,
+            phase: Phase::Ready,
+            rules_version: 1,
+            majority: true,
+            net_version: Some(7),
+            net_members: MEMBERS
+                .iter()
+                .map(|&(id, name, role)| SummaryMember {
+                    id: ServerId(id),
+                    name: name.into(),
+                    role,
+                    votes: u16::from(role == NetRole::Hub),
+                })
+                .collect(),
+            net_links: LINKS
+                .iter()
+                .map(|(a, b)| ((*a).into(), (*b).into()))
+                .collect(),
+            state_hash: "ab".into(),
+            log_len: 1,
+            links: peers_of("hub1")
+                .into_iter()
+                .map(|p| SummaryLink {
+                    peer: ServerId(p),
+                    peer_incarnation: Some(Incarnation(1)),
+                    state: LinkState::Established,
+                    protocol: Some(3),
+                })
+                .collect(),
+            reachable: all.clone(),
+            visible: all.clone(),
+            visible_to_network: true,
+            unseen_by: Vec::new(),
+            hidden_reachable: Vec::new(),
+            soft_split: Vec::new(),
+            user_count: 2,
+            channel_count: 0,
+            servers: Vec::new(),
+            users: vec![
+                SummaryUser {
+                    nick: "alice".into(),
+                    server: ServerId(101),
+                    account: None,
+                    standbys: Vec::new(),
+                    generation: 0,
+                },
+                SummaryUser {
+                    nick: "bob".into(),
+                    server: ServerId(101),
+                    account: None,
+                    standbys: Vec::new(),
+                    generation: 0,
+                },
+            ],
+            channels: Vec::new(),
+            mesh: MEMBERS
+                .iter()
+                .map(|&(mid, name, _)| SummaryMeshServer {
+                    id: ServerId(mid),
+                    name: Some(name.into()),
+                    incarnation: Some(Incarnation(u64::from(mid))),
+                    reachable: true,
+                    heard_ms_ago: (mid != 1).then_some(200),
+                    interval_ms: Some(500),
+                    branch: None,
+                    max_rules_version: Some(1),
+                    rules_version: Some(1),
+                    state_digest: Some("d1".into()),
+                    applied: Some(42),
+                    links: Some(
+                        peers_of(name)
+                            .into_iter()
+                            .map(|p| SummaryPeer {
+                                peer: ServerId(p),
+                                state: LinkState::Established,
+                            })
+                            .collect(),
+                    ),
+                    hears: Some(all.iter().copied().filter(|s| s.0 != mid).collect()),
+                })
+                .collect(),
+            p10_link: Default::default(),
+            link_holds: Vec::new(),
+            dials: Vec::new(),
+        }
+    }
+
+    fn mesh_mut<'a>(s: &'a mut Summary, name: &str) -> &'a mut SummaryMeshServer {
+        let i = id(name);
+        s.mesh.iter_mut().find(|m| m.id.0 == i).expect("mesh entry")
+    }
+
+    /// `name` no longer reports a link to `peer`.
+    fn drop_report(s: &mut Summary, name: &str, peer: &str) {
+        let p = ServerId(id(peer));
+        if name == "hub1" {
+            s.links.retain(|l| l.peer != p);
+        }
+        mesh_mut(s, name)
+            .links
+            .as_mut()
+            .expect("links")
+            .retain(|l| l.peer != p);
+    }
+
+    /// `name` is not heard any more (last beacon `ago_ms` ago); its last report stays.
+    fn down(s: &mut Summary, name: &str, ago_ms: u64) {
+        let i = ServerId(id(name));
+        s.reachable.retain(|r| *r != i);
+        let m = mesh_mut(s, name);
+        m.reachable = false;
+        m.heard_ms_ago = Some(ago_ms);
+        for m in &mut s.mesh {
+            if let Some(h) = m.hears.as_mut() {
+                h.retain(|x| *x != i);
+            }
+        }
+    }
+
+    fn view(s: &Summary) -> MapView {
+        let c = config();
+        build(s, Some((&c, "head")), &mut History::default(), NOW)
+    }
+
+    fn link<'a>(v: &'a MapView, a: &str, b: &str) -> &'a MapLink {
+        v.links
+            .iter()
+            .find(|l| l.a.name == a && l.b.name == b)
+            .unwrap_or_else(|| panic!("no link {a}-{b}: {:?}", v.links))
+    }
+
+    fn member<'a>(v: &'a MapView, name: &str) -> &'a MapMember {
+        v.members.iter().find(|m| m.name == name).expect("member")
+    }
+
+    #[test]
+    fn healthy_network_is_all_up() {
+        let v = view(&summary());
+        assert_eq!(v.links.len(), 5);
+        assert!(
+            v.links
+                .iter()
+                .all(|l| l.status == LinkStatus::Up && l.configured)
+        );
+        let t = &v.tiles;
+        assert_eq!(
+            (t.members, t.reachable, t.direct, t.through_others, t.down),
+            (4, 4, 3, 0, 0)
+        );
+        assert_eq!(
+            (
+                t.links,
+                t.links_up,
+                t.links_broken,
+                t.links_asymmetric,
+                t.links_member_down
+            ),
+            (5, 5, 0, 0, 0)
+        );
+        assert_eq!((t.votes_reachable, t.votes_total), (3, 3));
+        assert!(t.majority && t.state_differs == 0);
+        assert_eq!(member(&v, "hub1").reach, Reach::Hub);
+        assert_eq!(member(&v, "leaf1").users, 2);
+        assert_eq!(member(&v, "leaf1").address.as_deref(), Some("leaf1:7000"));
+        assert_eq!(member(&v, "hub2").links_up, 3);
+        assert_eq!(
+            v.config,
+            Some(ConfigRef {
+                version: 7,
+                head: "head".into()
+            })
+        );
+        assert_eq!(v.network.as_deref(), Some("testnet"));
+    }
+
+    /// The case the map exists for: hub2 cannot reach hub3 though both are up and reachable through hub1.
+    #[test]
+    fn a_link_down_between_two_reachable_members_is_broken() {
+        let mut s = summary();
+        drop_report(&mut s, "hub2", "hub3");
+        drop_report(&mut s, "hub3", "hub2");
+        let v = view(&s);
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!(l.status, LinkStatus::Broken);
+        assert!(l.a.up && l.b.up);
+        assert_eq!(
+            (l.a.report, l.b.report),
+            (EndReport::Absent, EndReport::Absent)
+        );
+        assert_eq!(l.a.reasons[0].text, "not in its link report");
+        assert_eq!(v.tiles.links_broken, 1);
+        assert_eq!(v.tiles.links_up, 4);
+        // Both are still reached directly by hub1.
+        assert_eq!(member(&v, "hub3").reach, Reach::Direct);
+    }
+
+    #[test]
+    fn one_end_only_is_asymmetric() {
+        let mut s = summary();
+        drop_report(&mut s, "hub3", "hub2");
+        let v = view(&s);
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!(l.status, LinkStatus::Asymmetric);
+        assert_eq!(
+            (l.a.report, l.b.report),
+            (EndReport::Established, EndReport::Absent)
+        );
+        assert_eq!(v.tiles.links_asymmetric, 1);
+        // A handshake at the other end is still one end only, with that reason.
+        mesh_mut(&mut s, "hub3")
+            .links
+            .as_mut()
+            .expect("links")
+            .push(SummaryPeer {
+                peer: ServerId(2),
+                state: LinkState::Handshake,
+            });
+        let v = view(&s);
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!(l.status, LinkStatus::Asymmetric);
+        assert_eq!(l.b.report, EndReport::Handshake);
+        assert_eq!(l.b.reasons[0].kind, "handshake");
+    }
+
+    #[test]
+    fn links_to_a_down_member_and_its_last_beacon() {
+        let mut s = summary();
+        down(&mut s, "hub3", 95_000);
+        drop_report(&mut s, "hub1", "hub3");
+        drop_report(&mut s, "hub2", "hub3");
+        let v = view(&s);
+        for (a, b) in [("hub1", "hub3"), ("hub2", "hub3")] {
+            let l = link(&v, a, b);
+            assert_eq!(l.status, LinkStatus::MemberDown, "{a}-{b}");
+            assert!(!l.b.up);
+            assert_eq!(l.b.report, EndReport::Unknown);
+            assert_eq!(l.b.reasons[0].kind, "no_beacon");
+            assert_eq!(l.b.reasons[0].text, "no beacon for 95 s");
+            // Since its last beacon.
+            assert_eq!(l.since_ms, NOW - 95_000);
+            assert!(l.since_exact);
+            // The end that is up adds no "not in its link report".
+            assert!(l.a.reasons.is_empty(), "{:?}", l.a.reasons);
+        }
+        assert_eq!(member(&v, "hub3").reach, Reach::Down);
+        let t = &v.tiles;
+        assert_eq!(
+            (t.links_member_down, t.links_broken, t.reachable, t.down),
+            (2, 0, 3, 1)
+        );
+        assert_eq!((t.votes_reachable, t.votes_total), (2, 3));
+    }
+
+    #[test]
+    fn a_member_reached_through_others() {
+        let mut s = summary();
+        // hub1 lost its link to leaf1; leaf1 still talks to hub2.
+        drop_report(&mut s, "hub1", "leaf1");
+        drop_report(&mut s, "leaf1", "hub1");
+        let v = view(&s);
+        let leaf = member(&v, "leaf1");
+        assert_eq!(leaf.reach, Reach::ThroughOthers);
+        assert_eq!(leaf.via, ["hub2"]);
+        assert_eq!(v.tiles.through_others, 1);
+        assert_eq!(link(&v, "hub1", "leaf1").status, LinkStatus::Broken);
+        assert_eq!(link(&v, "hub2", "leaf1").status, LinkStatus::Up);
+    }
+
+    #[test]
+    fn the_hubs_own_end_names_holds_and_failing_dials() {
+        let mut s = summary();
+        drop_report(&mut s, "hub1", "hub3");
+        drop_report(&mut s, "hub3", "hub1");
+        s.link_holds = vec![LinkHold {
+            peer: ServerId(3),
+            cause: HoldCause::Operator,
+            remaining_ms: 250_000,
+        }];
+        let v = view(&s);
+        let l = link(&v, "hub1", "hub3");
+        assert_eq!(l.status, LinkStatus::Broken);
+        assert_eq!(l.a.reasons.len(), 1);
+        assert_eq!(l.a.reasons[0].kind, "held_down");
+        assert_eq!(l.a.reasons[0].text, "held down by SQUIT, 4 min left");
+        assert_eq!(l.b.reasons[0].text, "not in its link report");
+
+        s.link_holds.clear();
+        s.dials = vec![SummaryDial {
+            peer: ServerId(3),
+            failures: 4,
+            error: "connect: Connection refused (os error 111)".into(),
+            failing_since_ms: NOW - 30_000,
+            last_failure_ms: NOW - 1_000,
+        }];
+        let v = view(&s);
+        let l = link(&v, "hub1", "hub3");
+        assert_eq!(l.a.reasons[0].kind, "dial_failing");
+        assert_eq!(
+            l.a.reasons[0].text,
+            "dial failing: connect: Connection refused (os error 111) (4 attempts)"
+        );
+        assert_eq!((l.since_ms, l.since_exact), (NOW - 30_000, true));
+    }
+
+    #[test]
+    fn since_is_tracked_across_polls() {
+        let c = config();
+        let mut h = History::default();
+        let mut s = summary();
+        let v = build(&s, Some((&c, "h")), &mut h, NOW);
+        // First sight: only a lower bound.
+        assert_eq!(
+            (
+                link(&v, "hub2", "hub3").since_ms,
+                link(&v, "hub2", "hub3").since_exact
+            ),
+            (NOW, false)
+        );
+        drop_report(&mut s, "hub2", "hub3");
+        drop_report(&mut s, "hub3", "hub2");
+        let v = build(&s, Some((&c, "h")), &mut h, NOW + 5_000);
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!(
+            (l.status, l.since_ms, l.since_exact),
+            (LinkStatus::Broken, NOW + 5_000, true)
+        );
+        let v = build(&s, Some((&c, "h")), &mut h, NOW + 9_000);
+        assert_eq!(
+            link(&v, "hub2", "hub3").since_ms,
+            NOW + 5_000,
+            "unchanged state keeps its start"
+        );
+        // Unchanged links seen at the first poll keep the lower bound.
+        assert_eq!(
+            (
+                link(&v, "hub1", "hub2").since_ms,
+                link(&v, "hub1", "hub2").since_exact
+            ),
+            (NOW, false)
+        );
+    }
+
+    #[test]
+    fn unconfigured_links_and_state_differences() {
+        let mut s = summary();
+        // hub3 and leaf1 linked without the config listing it.
+        for (me, peer) in [("hub3", 101), ("leaf1", 3)] {
+            mesh_mut(&mut s, me)
+                .links
+                .as_mut()
+                .expect("links")
+                .push(SummaryPeer {
+                    peer: ServerId(peer),
+                    state: LinkState::Established,
+                });
+        }
+        mesh_mut(&mut s, "hub2").state_digest = Some("d2".into());
+        let v = view(&s);
+        let l = link(&v, "hub3", "leaf1");
+        assert_eq!(l.status, LinkStatus::Up);
+        assert!(!l.configured);
+        assert_eq!(v.tiles.links_unconfigured, 1);
+        assert_eq!(v.tiles.links, 5);
+        assert!(member(&v, "hub2").state_differs);
+        assert!(!member(&v, "hub1").state_differs);
+        assert_eq!(v.tiles.state_differs, 1);
+    }
+
+    #[test]
+    fn without_a_config_the_summary_names_the_members_and_links() {
+        let s = summary();
+        let v = build(&s, None, &mut History::default(), NOW);
+        assert_eq!(v.links.len(), 5);
+        assert!(v.links.iter().all(|l| l.configured));
+        assert_eq!(v.tiles.members, 4);
+        assert!(v.config.is_none() && v.network.is_none());
+        assert_eq!(member(&v, "hub2").address, None);
+    }
+
+    #[test]
+    fn durations_read_well() {
+        assert_eq!(duration_text(850), "850 ms");
+        assert_eq!(duration_text(12_400), "12 s");
+        assert_eq!(duration_text(250_000), "4 min");
+        assert_eq!(duration_text(3 * 3_600_000), "3 h");
+        assert_eq!(duration_text(3 * 3_600_000 + 5 * 60_000), "3 h 5 min");
+        assert_eq!(duration_text(3 * 86_400_000), "3 d");
+    }
+
+    #[test]
+    fn json_shape() {
+        let mut s = summary();
+        drop_report(&mut s, "hub2", "hub3");
+        drop_report(&mut s, "hub3", "hub2");
+        let v = serde_json::to_value(view(&s)).expect("json");
+        assert_eq!(v["links"][0]["status"], "up");
+        let broken = v["links"]
+            .as_array()
+            .expect("links")
+            .iter()
+            .find(|l| l["status"] == "broken")
+            .expect("broken");
+        assert_eq!(broken["a"]["name"], "hub2");
+        assert_eq!(broken["a"]["report"], "absent");
+        assert_eq!(v["members"][0]["reach"], "hub");
+        assert_eq!(v["tiles"]["links_broken"], 1);
+        assert_eq!(v["tiles"]["p10"]["hub_gate"], "no_gateway");
+        assert_eq!(v["hub"]["phase"], "ready");
+    }
+}

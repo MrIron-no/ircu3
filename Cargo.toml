@@ -19,6 +19,7 @@ ircu3-p10 = { path = "crates/p10" }
 ircu3-platform = { path = "crates/platform" }
 ircu3-host = { path = "crates/host" }
 ircu3-bootstrap = { path = "crates/bootstrap" }
+ircu3-admin = { path = "crates/admin" }
 
 # External crates.
 serde = { version = "1.0.230", features = ["derive"] }

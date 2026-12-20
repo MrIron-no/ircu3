@@ -11,6 +11,7 @@ units, range and IRCu counterpart. Values in angle brackets (`"<...>"`) are plac
 | [`node-leaf.toml`](node-leaf.toml) | `ircd` | A leaf's `node.toml`, showing only what differs from a hub, and the seed bootstrap of a joining server. |
 | [`gateway.toml`](gateway.toml) | `ircu3-gateway` | The gateway member's config: `node.toml`'s format without the client-facing keys, plus the P10 links. |
 | [`service.toml`](service.toml) | a service built on `ircu3-service` | A service member's identity, certificate and hubs. |
+| [`admin.toml`](admin.toml) | `ircu3-admin` | The optional network admin web UI: its listener, the hub it talks to, its users. |
 
 ## How they fit together
 

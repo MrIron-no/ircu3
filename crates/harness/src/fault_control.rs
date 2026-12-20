@@ -1,4 +1,4 @@
-//! The fault control of `just irc-up`, next to its dashboard: [`crate::faults`] for interactive use and for tests
+//! The fault control of `just irc-up`, next to its admin UI: [`crate::faults`] for interactive use and for tests
 //! of a service run against the network.
 //!
 //! - `POST /_fault/partition` with `{"groups": [["hub1", "x.testnet"], ["hub2", "hub3", "leaf1", "leaf2"]]}`: drops

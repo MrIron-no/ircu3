@@ -17,7 +17,7 @@ use ircu3_core::rules::casefold_rfc1459;
 use ircu3_core::state::{Channel, ChannelModes};
 use serde::{Deserialize, Serialize};
 
-use crate::io::{MeshServer, NodeSnapshot, Phase, SoftSplit};
+use crate::io::{LinkHold, MeshServer, NodeSnapshot, Phase, SoftSplit};
 use crate::node::P10LinkGate;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +74,28 @@ pub struct Summary {
     /// This server's P10 link gate (`NodeSnapshot::p10_link`): `open` while it may hold a P10 link.
     #[serde(default)]
     pub p10_link: P10LinkGate,
+    /// This server's link hold-downs (`NodeSnapshot::link_holds`): operator `SQUIT`s and flap damping.
+    #[serde(default)]
+    pub link_holds: Vec<LinkHold>,
+    /// Configured link neighbours this server dials and has failed to reach since its last link to them, by
+    /// ascending peer id. The node does not know about dials: [`summarize`] leaves it empty and the host fills it in
+    /// (`ircu3_host::admin`). Empty from older servers.
+    #[serde(default)]
+    pub dials: Vec<SummaryDial>,
+}
+
+/// A peer this server dials and has not reached since its last link to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryDial {
+    pub peer: ServerId,
+    /// Dial attempts that failed in a row.
+    pub failures: u32,
+    /// Why the latest attempt failed (`connect: Connection refused`, `handshake: ...`, `connect: timed out`).
+    pub error: String,
+    /// Wall time (ms since the epoch) of the first failure of the run.
+    pub failing_since_ms: u64,
+    /// Wall time (ms since the epoch) of the latest failure.
+    pub last_failure_ms: u64,
 }
 
 /// One server in the mesh section (`io::MeshServer` for JSON readers).
@@ -322,6 +344,8 @@ pub fn summarize(snap: &NodeSnapshot) -> Summary {
         channels: state.channels.values().map(|c| channel(snap, c)).collect(),
         mesh: snap.mesh.iter().map(|m| mesh_server(snap, m)).collect(),
         p10_link: snap.p10_link,
+        link_holds: snap.link_holds.clone(),
+        dials: Vec::new(),
     }
 }
 
@@ -664,6 +688,27 @@ mod tests {
         assert_eq!(s.visible, [ServerId(1)]);
         assert_eq!(s.hidden_reachable, [ServerId(2)]);
         assert!(s.visible_to_network && s.unseen_by.is_empty());
+    }
+
+    #[test]
+    fn link_holds_are_copied_and_dials_left_to_the_host() {
+        let mut snap = rich();
+        let hold = crate::io::LinkHold {
+            peer: ServerId(2),
+            cause: crate::io::HoldCause::Operator,
+            remaining_ms: 1_500,
+        };
+        snap.link_holds = vec![hold];
+        let s = summarize(&snap);
+        assert_eq!(s.link_holds, [hold]);
+        assert!(s.dials.is_empty());
+        // A summary from a server that predates both fields parses with both empty.
+        let mut v = serde_json::to_value(&s).expect("json");
+        let obj = v.as_object_mut().expect("object");
+        obj.remove("link_holds");
+        obj.remove("dials");
+        let back: Summary = serde_json::from_value(v).expect("parse");
+        assert!(back.link_holds.is_empty() && back.dials.is_empty());
     }
 
     #[test]

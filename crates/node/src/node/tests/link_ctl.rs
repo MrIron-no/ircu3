@@ -98,6 +98,16 @@ fn drop_closes_the_link_and_holds_it_down() {
         if reason == "link dropped by operator")));
     assert!(linked(&m, 0).is_empty());
     assert_eq!(linked(&m, 1), vec![3]);
+    // The snapshot reports the hold and how long it still lasts.
+    assert_eq!(
+        m.nodes[0].snapshot().link_holds,
+        vec![crate::io::LinkHold {
+            peer: ServerId(2),
+            cause: crate::io::HoldCause::Operator,
+            remaining_ms: 5_000,
+        }]
+    );
+    assert!(m.nodes[1].snapshot().link_holds.is_empty());
     // Every redial is closed at once while held down.
     for (k, ms) in [(1, 3_000), (2, 7_999)] {
         m.now_ms = ms;
@@ -131,6 +141,7 @@ fn dial_ends_the_hold_down() {
     let out = input_at(&mut m, 0, dial(2, 2));
     assert_eq!(refused(&out), None);
     assert!(out.contains(&Output::Dial { peer: ServerId(2) }));
+    assert!(m.nodes[0].snapshot().link_holds.is_empty());
     m.connect(0, 1);
     m.run();
     assert_eq!(linked(&m, 0), vec![2]);

@@ -3,7 +3,7 @@
 //! starts gets [`admin_token`], and every harness HTTP client sends it ([`admin_client`]).
 //!
 //! The token is [`ADMIN_TOKEN_ENV`] when set; otherwise one generated once and kept (mode 0600) in
-//! `~/.config/ircu3/harness-admin-token`, so `irc-up`, `s2s-tap` and the dashboard, run separately, agree on it.
+//! `~/.config/ircu3/harness-admin-token`, so `irc-up`, `s2s-tap` and the admin UI, run separately, agree on it.
 //! Without a home directory it is generated per process.
 
 use std::path::PathBuf;

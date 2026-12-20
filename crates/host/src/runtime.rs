@@ -150,7 +150,7 @@ pub(crate) use client::test_client;
 pub use client::{ClientLimits, ClientListener, DEFAULT_TCP_USER_TIMEOUT};
 use client::{ClientShared, client_accept_loop};
 pub use clock::{Clock, Timers, hydra_seed, unix_ms};
-use dialer::dial_supervisor;
+use dialer::{DialBook, dial_supervisor};
 #[cfg(feature = "test-control")]
 pub use handle::{DroppedLink, REASON_DROPPED};
 pub use handle::{InjectOutcome, NetworkHead, RuntimeHandle, RuntimeStopped};
@@ -1059,6 +1059,7 @@ impl Runtime {
             adopted_p10,
             p10_backoff,
         ));
+        let dials = DialBook::default();
         tasks.spawn(dial_supervisor(
             transport,
             me,
@@ -1070,12 +1071,14 @@ impl Runtime {
             shutdown_rx,
             adopted_links,
             probes,
+            dials.clone(),
         ));
         Ok(Runtime {
             handle: RuntimeHandle {
                 tx,
                 clock,
                 counts,
+                dials,
                 #[cfg(feature = "test-control")]
                 trace,
             },

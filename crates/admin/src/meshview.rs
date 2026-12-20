@@ -1,12 +1,13 @@
-//! The mesh debugging dashboard's model: one [`MeshView`] — node rows, the link graph, disagreements between
-//! nodes and the users and channels. Pure: no HTTP, no Docker (see `dashboard` for the glue). Two modes:
+//! The diagnostics model of the admin UI: one [`MeshView`] — node rows, the link graph, disagreements between
+//! nodes and the users and channels. Pure: no HTTP (see [`crate::poller`] for the polling). Two modes:
 //!
 //! - **One server** ([`build_one`], the default): one node's `/summary` is enough. Its mesh section,
 //!   learnt from the beacon digests, holds every server's direct links, whom it hears, its branch, rules version,
 //!   state digest and when it was last heard; the rows, the graph and the disagreements come from there, users and
 //!   channels from that node's own state.
 //! - **All servers** ([`build`]): merges every node's `/summary` (or why it could not be fetched), to compare the
-//!   nodes' own views (e.g. during a split, when they differ).
+//!   nodes' own views (e.g. during a split, when they differ). Only the test harness polls every node
+//!   ([`crate::App::set_compare`]); `ircu3-admin` itself talks to one hub.
 //!
 //! In both, a server that is offline (unreachable) keeps the links it last reported, drawn as down.
 
@@ -848,6 +849,8 @@ mod tests {
             channels: vec![chan("#a", &["@alice"])],
             mesh: (1..=3).map(mesh_entry).collect(),
             p10_link: ircu3_node::node::P10LinkGate::NoGateway,
+            link_holds: Vec::new(),
+            dials: Vec::new(),
         }
     }
 

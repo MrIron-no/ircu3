@@ -11,9 +11,11 @@ ircu3-core.workspace = true
 ircu3-node.workspace = true
 ircu3-sim.workspace = true
 ircu3-irc.workspace = true
+# The admin UI of irc-up and hydra-demo, run in-process (src/admin_ui.rs).
+ircu3-admin.workspace = true
 bollard.workspace = true
 reqwest.workspace = true
-# The irc-up mesh dashboard.
+# The fault control next to the admin UI.
 axum.workspace = true
 rcgen.workspace = true
 sha2.workspace = true
