@@ -711,9 +711,10 @@ impl Server {
             out.push((false, 'k', Some(key.clone())));
         }
         if modes.contains('b') {
+            // From the head of the list (`m_clearmode.c` 184-194).
             out.extend(
-                chan.bans
-                    .values()
+                ircu3_core::chanlist::listed(&chan.bans)
+                    .into_iter()
                     .map(|b| (false, 'b', Some(b.mask.clone()))),
             );
         }

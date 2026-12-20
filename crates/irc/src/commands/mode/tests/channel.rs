@@ -137,6 +137,85 @@ fn mode_list_queries() {
     );
 }
 
+/// `mode_process_bans` links each new ban in at the head of the list, so `367` lists the newest first, to a member
+/// (from its shown view) and to anyone else (from the state) alike.
+#[test]
+fn ban_list_is_newest_first() {
+    let (mut h, a, _, b, _) = H::pair();
+    for mask in ["first!*@*", "second!*@*", "a!*@*"] {
+        h.cmd(a, &format!("MODE #c +b {mask}"));
+    }
+    h.take(b);
+    let (c, _) = h.client(3, "carol");
+    for (who, nick) in [(b, "bob"), (c, "carol")] {
+        let masks: Vec<String> = h
+            .cmd(who, "MODE #c b")
+            .iter()
+            .filter(|l| l.contains(" 367 "))
+            .map(|l| l.split(' ').nth(4).unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(masks, ["a!*@*", "second!*@*", "first!*@*"], "{nick}");
+    }
+}
+
+/// `+b-b x x` on a ban that is set: `apply_ban` drops the `+b` (the equal ban covers it) and the `-b` marks the
+/// ban removed, so `mode_process_bans` queues `-b x` alone and the ban goes. `-b+b x x` removes the ban and sets it
+/// again, with the new mask, setter and time. The same for an operator's `OPMODE`.
+#[test]
+fn parse_add_and_remove_of_a_set_ban() {
+    let chan = with_bans(["X!*@*".to_string()]);
+    for force in [None, Some(rules::LIST_CEILING)] {
+        assert_eq!(
+            parse_v6(&chan, force, "+b-b x!*@* x!*@*").changes,
+            vec![ban("X!*@*", false)],
+            "{force:?}"
+        );
+        assert_eq!(
+            parse_v6(&chan, force, "-b+b x!*@* x!*@*").changes,
+            vec![ban("X!*@*", false), ban("x!*@*", true)],
+            "{force:?}"
+        );
+    }
+    let (mut h, a, _, b, _) = H::pair();
+    h.cmd(a, "MODE #c +b bad!*@*");
+    h.take(b);
+    h.cmd(a, "MODE #c +b-b bad!*@* bad!*@*");
+    assert_eq!(h.take(b), vec![format!("{A} MODE #c -b bad!*@*")]);
+    assert!(h.chan("#c").expect("#c").bans.is_empty());
+}
+
+/// `mode_process_bans` walks the list from its head: the bans a wider one replaces go in list order, newest first.
+#[test]
+fn parse_replaced_bans_go_newest_first() {
+    let mut chan = fixture();
+    for (i, mask) in ["a!*@x.example", "b!*@x.example", "c!*@x.example"]
+        .into_iter()
+        .enumerate()
+    {
+        let at = [2_000, 3_000, 1_000][i];
+        chan.bans.insert(
+            mask.into(),
+            ListEntry {
+                mask: mask.into(),
+                set_by: "alice".into(),
+                set_at: Stamp {
+                    wall_ms: at,
+                    ..Stamp::ZERO
+                },
+            },
+        );
+    }
+    assert_eq!(
+        parse_as(&chan, true, "+b *!*@x.example").changes,
+        vec![
+            ban("b!*@x.example", false),
+            ban("a!*@x.example", false),
+            ban("c!*@x.example", false),
+            ban("*!*@x.example", true),
+        ]
+    );
+}
+
 /// Members are answered from their shown view (what the client was told), non-members from the merged state.
 #[test]
 fn mode_queries_answer_members_from_the_shown_view() {

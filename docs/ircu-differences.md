@@ -57,6 +57,10 @@ This page lists what differs on purpose. There are three kinds:
 - **A mesh ceiling on ban lists.** A local user's `MODE +b` is limited as in IRCu (100 entries or 4000 bytes of masks,
   `478`), but where IRCu lets servers, `OPMODE` and `BURST` grow a list without bound, replicated state caps every
   channel ban and exception list at 1024 entries.
+- **Ban list order within one change.** As in IRCu, the ban list (`367`) shows the bans set by `MODE` newest first,
+  then those learned from a P10 net burst, the earliest burst first. The replicated list keeps when each ban was set
+  but not the order of the masks within one change: the bans of one `MODE` line, which IRCu lists last mask first,
+  and those of one burst, which IRCu lists in the burst's order, are listed in the order of their casefolded masks.
 - **`+z`** is IRCu's derived marker on a `+Z` channel that has a member not connected over TLS; it is never set or
   stored. ircu2 derives it from secure groups, which ircu3 does not have. `+Z` refuses a non-TLS join with `469`.
 
@@ -135,9 +139,6 @@ input lag including operators, target-change and nick-change throttling, IPcheck
 - **`WHO` order.** The network state does not keep the order in which users joined. Replies list users and channels
   in the mesh's own order, and a user listed by nick or by mask who is in several public channels shows the first by
   name. ircu2 lists newest members first and shows the channel the user joined last.
-- **`WHO` and `+D`.** A member hidden by `+D` stays hidden when listed by nick or by mask: its `+D` channel is not
-  shown, and a mask does not list it to the other members. ircu2 shows both, flagged `<`. Listing the channel itself
-  is the same as in ircu2: the hidden members only with the `d` selector.
 - Not supported: `ANNOUNCE_INVITES`, `PROVIDER`, `MOTD_BANNER`, `NODEFAULTMOTD`, `TRUST_USERNAME`, `STRICT_USERNAME`,
   `HACK(4)` notices for `OPMODE`/`CLEARMODE`, and the `OPLEVELS` feature (off).
 

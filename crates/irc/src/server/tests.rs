@@ -2821,6 +2821,30 @@ fn clearmode_and_opmode_hack4_notices() {
     );
 }
 
+/// ircu2 `do_clearmode` removes the bans from the head of the list: the `HACK(4)` notice names them newest first.
+#[test]
+fn clearmode_notice_names_bans_newest_first() {
+    let mut h = H::ready();
+    let (o, _) = h.client(1, "op");
+    listen(&mut h, o, crate::snomask::SNO_HACK4);
+    let (b, _) = h.client(2, "bob");
+    h.send(b, "JOIN #c\r\n");
+    for mask in ["first!*@*", "second!*@*", "a!*@*"] {
+        h.send(b, &format!("MODE #c +b {mask}\r\n"));
+    }
+    h.take(b);
+    let ts = h.server.state().channels["#c"].created.wall_ms / 1000;
+    h.server.notice_clearmode("op", "#c", "b");
+    let out = h.server.take_out();
+    h.absorb(out);
+    assert_eq!(
+        notices(&h.take(o)),
+        [format!(
+            "HACK(4): op MODE #c -bbb a!*@* second!*@* first!*@* [{ts}]"
+        )]
+    );
+}
+
 /// IRCu `register_user`: `{<class>}` is the connection class the client was admitted to.
 #[test]
 fn client_connecting_names_the_connection_class() {

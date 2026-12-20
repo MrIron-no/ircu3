@@ -898,7 +898,7 @@ impl Cx<'_> {
                     b.clone(),
                     ListEntry {
                         mask: masks.get(b).map_or_else(|| b.clone(), |m| (*m).clone()),
-                        set_by: "*".to_owned(),
+                        set_by: crate::chanlist::BURST_SETTER.to_owned(),
                         set_at: self.event.stamp,
                     },
                 );

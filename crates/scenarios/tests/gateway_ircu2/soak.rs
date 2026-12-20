@@ -1369,8 +1369,9 @@ fn first_line(e: &anyhow::Error) -> String {
 /// The ban lists `want` and `got` with setter and time left out of every ban that either side holds from a net
 /// burst (setter `*`): a P10 burst carries ban masks only, and ircu2 records a ban from a burst as set by `*` at the
 /// time it arrived (`ms_burst`, `ircd/m_burst.c`), so the two sides of a relink keep different setters and times for
-/// it, as two ircu2 servers do. Their order is left out too when any ban came from a burst: a server appends the
-/// bans of a burst to its own (`ms_burst`), so each side of a relink lists its own first.
+/// it, as two ircu2 servers do. Their order is left out too: a server appends the bans of a burst to its own
+/// (`ms_burst`), so each side of a relink lists its own first. They are compared after the other bans, which are
+/// compared in order (newest first, as `mode_process_bans` links a ban in at the head of the list).
 fn burst_bans(want: &[String], got: &[String]) -> (Vec<String>, Vec<String>) {
     // `367 $me | #chan | mask | setter | time`
     let fields = |l: &str| -> Option<(String, String)> {
@@ -1385,7 +1386,7 @@ fn burst_bans(want: &[String], got: &[String]) -> (Vec<String>, Vec<String>) {
         .map(|(mask, _)| mask)
         .collect();
     let relax = |lines: &[String]| -> Vec<String> {
-        let mut out: Vec<String> = lines
+        let out: Vec<String> = lines
             .iter()
             .map(|l| match fields(l) {
                 Some((mask, _)) if from_burst.contains(&mask) => {
@@ -1395,10 +1396,17 @@ fn burst_bans(want: &[String], got: &[String]) -> (Vec<String>, Vec<String>) {
                 _ => l.clone(),
             })
             .collect();
-        if !from_burst.is_empty() {
-            out.sort();
-        }
-        out
+        // The bans from a burst last, in any order; the others keep their order (newest first).
+        let (mut tail, mut head): (Vec<String>, Vec<String>) = out
+            .into_iter()
+            .partition(|l| l.ends_with(" | <from a burst>"));
+        tail.sort();
+        let end = head
+            .iter()
+            .position(|l| !l.starts_with("367 $me | "))
+            .unwrap_or(head.len());
+        head.splice(end..end, tail);
+        head
     };
     (relax(want), relax(got))
 }
@@ -1421,4 +1429,46 @@ fn diff(want: &[String], got: &[String]) -> String {
         out.push(format!("order: {}", got.join(" ; ")));
     }
     out.join(" ; ")
+}
+
+/// Bans set by a `MODE` are compared in order; those either side holds from a burst after them, without setter,
+/// time or order.
+#[test]
+fn burst_bans_are_compared_after_the_others() {
+    let l = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+    let end = "368 $me | #c | End of Channel Ban List";
+    let mesh = l(&[
+        "367 $me | #c | new!*@* | alice | 30",
+        "367 $me | #c | old!*@* | bob | 10",
+        "367 $me | #c | b2!*@* | * | 20",
+        "367 $me | #c | b1!*@* | * | 20",
+        end,
+    ]);
+    let ircu2 = l(&[
+        "367 $me | #c | new!*@* | alice | 30",
+        "367 $me | #c | b1!*@* | carol | 5",
+        "367 $me | #c | old!*@* | bob | 10",
+        "367 $me | #c | b2!*@* | carol | 4",
+        end,
+    ]);
+    let (want, got) = burst_bans(&mesh, &ircu2);
+    assert_eq!(want, got);
+    assert_eq!(
+        want,
+        l(&[
+            "367 $me | #c | new!*@* | alice | 30",
+            "367 $me | #c | old!*@* | bob | 10",
+            "367 $me | #c | b1!*@* | <from a burst>",
+            "367 $me | #c | b2!*@* | <from a burst>",
+            end,
+        ])
+    );
+    // The bans set by a `MODE` in another order differ.
+    let swapped = l(&[
+        "367 $me | #c | old!*@* | bob | 10",
+        "367 $me | #c | new!*@* | alice | 30",
+        end,
+    ]);
+    let (want, got) = burst_bans(&mesh, &swapped);
+    assert_ne!(want, got);
 }

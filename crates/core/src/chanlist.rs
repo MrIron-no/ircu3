@@ -10,7 +10,30 @@
 //! and an addition past [`Limits`] is refused, else a `+` change. The ban and except lists are separate in ircu3 (the
 //! except list is an opt-in extra), each processed on its own.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use crate::silence::{Work, apply_ban};
+use crate::state::ListEntry;
+
+/// The setter recorded for a ban learned from a P10 net burst, as ircu2's `ms_burst` records it (`m_burst.c` 421).
+pub const BURST_SETTER: &str = "*";
+
+/// The entries of a ban (or exception) list in the order IRCu lists them (`367`), keeps them and bursts them.
+///
+/// `mode_process_bans` links each ban a `MODE` sets in at the head of the list (`channel.c` 3105-3106), so those come
+/// newest first, by their set time ([`ListEntry::set_at`]). `ms_burst` appends the bans of a net burst at the end
+/// (`m_burst.c` 409-428), so those ([`BURST_SETTER`]) follow, the earliest burst first. The list does not keep the
+/// order of the masks within one event: the bans of one `MODE` line, which IRCu lists last mask first, and those of
+/// one burst, which IRCu lists in the burst's order, come in the order of their casefolded masks.
+pub fn listed(list: &BTreeMap<String, ListEntry>) -> Vec<&ListEntry> {
+    let (mut set, mut burst): (Vec<_>, Vec<_>) =
+        list.iter().partition(|(_, e)| e.set_by != BURST_SETTER);
+    // The sorts are stable: equal set times keep the map's (casefolded mask) order.
+    set.sort_by_key(|(_, e)| Reverse(e.set_at));
+    burst.sort_by_key(|(_, e)| e.set_at);
+    set.into_iter().chain(burst).map(|(_, e)| e).collect()
+}
 
 /// When an addition is refused: ircu2 refuses once the list would hold more than `entries` entries or `length`
 /// bytes of masks (`count > MAXBANS || len > AVBANLEN * MAXBANS`, `channel.c` 3076-3079).
@@ -46,7 +69,8 @@ pub struct Outcome {
     pub full: Vec<String>,
 }
 
-/// The outcome of `ops` (`(mask, on)`, masks already canonified with `pretty_mask`) on the list `list` (its masks).
+/// The outcome of `ops` (`(mask, on)`, masks already canonified with `pretty_mask`) on the list `list` (its masks,
+/// in IRCu's list order, [`listed`], which orders the removals).
 pub fn update<'a>(
     list: impl IntoIterator<Item = &'a str>,
     ops: &[(String, bool)],
@@ -90,6 +114,8 @@ pub fn update<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hlc::Stamp;
+    use std::collections::BTreeMap;
 
     fn op(mask: &str, on: bool) -> (String, bool) {
         (mask.to_owned(), on)
@@ -223,6 +249,60 @@ mod tests {
         );
         assert_eq!(o.changes, ch(&[("a!*@*", true)]));
         assert_eq!(o.full, ["b!*@*"]);
+    }
+
+    fn entry(mask: &str, by: &str, wall_ms: u64, counter: u32) -> (String, ListEntry) {
+        (
+            crate::rules::casefold_rfc1459(mask),
+            ListEntry {
+                mask: mask.to_owned(),
+                set_by: by.to_owned(),
+                set_at: Stamp {
+                    wall_ms,
+                    counter,
+                    ..Stamp::ZERO
+                },
+            },
+        )
+    }
+
+    fn masks(list: &BTreeMap<String, ListEntry>) -> Vec<&str> {
+        listed(list).into_iter().map(|e| e.mask.as_str()).collect()
+    }
+
+    /// `mode_process_bans` links each new ban in at the head of the list: newest first, by the stamp (its counter
+    /// orders events of the same millisecond). Entries of one event (one `MODE` line) are in mask order.
+    #[test]
+    fn listed_newest_first() {
+        let list = BTreeMap::from([
+            entry("a!*@*", "op", 1_000, 0),
+            entry("B!*@*", "op", 3_000, 0),
+            entry("c!*@*", "op", 2_000, 0),
+            entry("d!*@*", "op", 3_000, 1),
+            entry("f!*@*", "op", 500, 0),
+            entry("e!*@*", "op", 500, 0),
+        ]);
+        assert_eq!(
+            masks(&list),
+            ["d!*@*", "B!*@*", "c!*@*", "a!*@*", "e!*@*", "f!*@*"]
+        );
+    }
+
+    /// `ms_burst` appends the bans of a burst (setter `*`) to the end of the list: after every ban set by a `MODE`,
+    /// earlier bursts first, each burst's bans in mask order.
+    #[test]
+    fn listed_burst_bans_last() {
+        let list = BTreeMap::from([
+            entry("old!*@*", "op", 1_000, 0),
+            entry("b2!*@*", "*", 2_000, 0),
+            entry("b1!*@*", "*", 2_000, 0),
+            entry("new!*@*", "op", 5_000, 0),
+            entry("later!*@*", "*", 4_000, 0),
+        ]);
+        assert_eq!(
+            masks(&list),
+            ["new!*@*", "old!*@*", "b1!*@*", "b2!*@*", "later!*@*"]
+        );
     }
 
     /// `bmatch` on IP masks, as SILENCE: a CIDR covers an address only when its text does too.

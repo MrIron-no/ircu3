@@ -61,13 +61,19 @@ until both net bursts have ended (`EB` and `EA` both ways) before either side ch
 
 ## What a P10 net burst does not carry
 
-**What happens.** After the P10 link is linked again, two things can differ between the sides, as they do between
+**What happens.** After the P10 link is linked again, a few things can differ between the sides, as they do between
 two ircu2 servers relinking:
 
 - **Ban setter and time.** A `BURST` carries ban masks only. ircu2 records a ban it learns from a burst as set by `*`
   at the time the burst arrived (`ms_burst`, `ircd/m_burst.c`), so its ban list shows `*` and the relink time where
-  the mesh shows who set the ban and when. Each server appends the bans of a burst to its own, so the two sides can
-  also list a channel's bans in another order.
+  the mesh shows who set the ban and when. Each server lists the bans set by `MODE` newest first and appends the bans
+  of a burst after them, so the two sides list the bans either learned from the other in another order.
+- **A limit and key the older burst wipes.** When ircu2 takes the older timestamp of a burst, it clears its channel
+  modes but not its limit and key: it announces `-l` and `-k` to its clients when the burst carries a mode string
+  without them (`MODE_PARSE_WIPEOUT`, `ircd/channel.c` `mode_parse`), yet keeps both in force and in its `MODE`
+  replies (`ms_burst`, `ircd/m_burst.c`, clears only the mode flags). The mesh, taking the older side the same way,
+  drops its limit and key, so after the relink the ircu2 server can keep a `+l` or `+k` the mesh does not have. Two
+  ircu2 servers relinking end the same way.
 - **A cleared topic.** A server bursts a channel's topic only when there is one (`send_channel_modes`,
   `ircd/channel.c`). If one side cleared a channel's topic while the link was down and the other side set one
   earlier, the side that cleared it refuses the older topic and sends nothing back: one side keeps the topic, the
@@ -77,13 +83,14 @@ two ircu2 servers relinking:
   or not the sending side shows it (a member revealed by speaking or setting the topic stays shown there), and it
   shows every one when it does not hold the channel as `+D` (a member still hidden on the sending side included).
 
-**What a network sees.** The ban list's setter column, a topic present on one side only, or a member of a `+D` (or
-`+d`) channel listed in `NAMES` and `WHO` on one side and hidden on the other, until the ban is set again, the topic
-is set or cleared again, or the member speaks, is voiced or opped, or leaves.
+**What a network sees.** The ban list's setter column, a topic present on one side only, a limit or key on the ircu2
+side only, or a member of a `+D` (or `+d`) channel listed in `NAMES` and `WHO` on one side and hidden on the other,
+until the ban is set again, the topic is set or cleared again, the limit or key is set or removed again, or the
+member speaks, is voiced or opped, or leaves.
 
-**How it is tested.** The soak compares ban lists without setter and time for a ban either side holds from a burst
-(and then without their order), does not clear topics while the link is down, and drops the link only in seeds that
-do not set `+D` (even seeds; odd seeds set `+D` and keep the link up).
+**How it is tested.** The soak compares ban lists without setter and time for a ban either side holds from a burst,
+and without their order after the other bans, which it compares in order; it does not clear topics while the link is
+down, and drops the link only in seeds that do not set `+D` (even seeds; odd seeds set `+D` and keep the link up).
 
 ## Heavy packet loss on two of three hubs
 

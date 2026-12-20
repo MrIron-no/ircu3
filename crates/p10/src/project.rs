@@ -442,7 +442,11 @@ fn project_channel(
         members,
         zombies: Default::default(),
         zombie_ops: Default::default(),
-        bans: c.bans.values().map(|b| b.mask.clone()).collect(),
+        // IRCu bursts a channel's bans from the head of its list (`send_channel_modes`).
+        bans: ircu3_core::chanlist::listed(&c.bans)
+            .into_iter()
+            .map(|b| b.mask.clone())
+            .collect(),
         topic: c.topic.as_ref().map(|t| MTopic {
             text: t.text.clone(),
             // P10 records the setter's nick (`ircd/m_topic.c:212`); the mesh keeps `nick!ident@host`.

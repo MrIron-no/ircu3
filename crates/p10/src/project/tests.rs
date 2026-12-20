@@ -257,6 +257,14 @@ fn channels_carry_both_sides_members_modes_bans_and_topic() {
             set_at: stamp(1),
         },
     );
+    c.bans.insert(
+        "*!*@zzz".into(),
+        ListEntry {
+            mask: "*!*@zzz".into(),
+            set_by: "a".into(),
+            set_at: stamp(2),
+        },
+    );
     c.topic = Some(Topic {
         text: "hello".into(),
         set_by: "a!~ident@host".into(),
@@ -279,7 +287,9 @@ fn channels_carry_both_sides_members_modes_bans_and_topic() {
         (pc.modes.limit, pc.modes.key.as_deref()),
         (Some(7), Some("k"))
     );
-    assert_eq!(pc.bans, vec!["*!*@Bad".to_string()]);
+    // In IRCu's list order, newest first: a server bursts its bans from the head of the list
+    // (`send_channel_modes`), and the receiver appends them in that order.
+    assert_eq!(pc.bans, vec!["*!*@zzz".to_string(), "*!*@Bad".to_string()]);
     assert_eq!(
         pc.topic,
         Some(MTopic {

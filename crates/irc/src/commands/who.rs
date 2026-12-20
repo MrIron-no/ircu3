@@ -1,9 +1,9 @@
 //! `WHO` — IRCu `m_who.c` `m_who` (line 139) and `whocmds.c` `do_who`. Answered from the merged state with the query visibility rules ([`super::query`]).
 //!
 //! WHO takes IRCu's match selectors (`n`, `u`, `h`, `i`, `s`, `r`, `a`; default `nuhs`), `o` (only users the asker
-//! sees as operators), `d` (a channel's delayed `+D` members too; they are otherwise listed to themselves only, and
-//! flagged `<`), `x` (for an operator holding `WHOX`: `+i` users with `SHOW_INVIS`/`SHOW_ALL_INVIS`, `+s` channels'
-//! members with `SEE_CHAN`), `e` (ircu2 PR #98: for an operator holding `WHOX`, the real user name and host in the
+//! sees as operators), `d` (a channel's delayed `+D` members too; a channel lists them otherwise to themselves only,
+//! while a nick or a mask lists them as any member; flagged `<`), `x` (for an operator holding `WHOX`: `+i` users
+//! with `SHOW_INVIS`/`SHOW_ALL_INVIS`, `+s` channels' members with `SEE_CHAN`), `e` (ircu2 PR #98: for an operator holding `WHOX`, the real user name and host in the
 //! user and host fields; an `x` or `e` that counts is logged as ircu2's `LS_WHO`: `<nick>!<user>@<host> WHO <mask> <options>`, [`crate::server::ServerOutput::Log`]) and WHOX fields `%tcuihsnfdlaor[,<querytype>]` answered with `354` in IRCu's field order
 //! ([`whox`]). Output is capped by IRCu's budget of `2048 / (n + 4)` replies, `n` the number of field letters (7 for
 //! the default reply: at most 187 shown, then `416 ERR_QUERYTOOLONG` before `315`), unless the asker holds
@@ -269,11 +269,8 @@ impl<'a> Query<'a> {
         if let Some(me) = self.me.and_then(|me| self.user(me)) {
             for chan in me.channels.iter().filter_map(|key| self.channel(key)) {
                 for (id, user, m) in self.members(chan) {
-                    if shown.contains(&id)
-                        || !self.oper_selected(id, args)
-                        || !self.membership_shown(id, m, args)
-                        || !matches(id, user)
-                    {
+                    // A delayed member too (`m_who.c` 392-433 goes through every member).
+                    if shown.contains(&id) || !self.oper_selected(id, args) || !matches(id, user) {
                         continue;
                     }
                     shown.insert(id);
@@ -306,10 +303,10 @@ impl<'a> Query<'a> {
         }
     }
 
-    /// The first channel of `user` that is neither `+s` nor `+p` (IRCu's `do_who` without a channel), skipping a
-    /// delayed membership the asker may not see ([`Query::membership_shown`]). As `do_who` (`whocmds.c` 91-97), none
-    /// is looked for unless the reply shows it (the default reply, or the `c` or `f` field), nor for a channel
-    /// service (`+k`): the oplevel field then has no channel either.
+    /// The first channel of `user` that is neither `+s` nor `+p` (IRCu's `do_who` without a channel), a delayed
+    /// membership included (`whocmds.c` 91-97 skips only zombies). As `do_who`, none is looked for unless the reply
+    /// shows it (the default reply, or the `c` or `f` field), nor for a channel service (`+k`): the oplevel field then
+    /// has no channel either.
     fn public_channel_of(
         &self,
         id: SessionId,
@@ -324,7 +321,7 @@ impl<'a> Query<'a> {
         user.channels.iter().find_map(|key| {
             let chan = server.state().channels.get(key)?;
             let m = *chan.members.get(&id)?;
-            (public(chan) && self.membership_shown(id, m, args)).then_some((chan, m))
+            public(chan).then_some((chan, m))
         })
     }
 

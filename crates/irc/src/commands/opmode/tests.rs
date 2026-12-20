@@ -120,6 +120,22 @@ fn opmode_bans_beyond_maxbans() {
     assert!(answers.iter().all(|l| l.contains("HACK(4)")), "{answers:?}");
 }
 
+/// `OPMODE #c +b-b x x` on a ban that is set removes it, as in IRCu: `apply_ban` drops the `+b` (the equal ban
+/// covers it) and the `-b` marks the ban removed, so `mode_process_bans` sends `-b x` alone.
+#[test]
+fn opmode_add_and_remove_of_a_set_ban_removes_it() {
+    let mut h = H::ready_opmode(cfg());
+    let o = h.oper(1, "op");
+    let u = h.client(2, "user");
+    h.ask(u, "JOIN #c");
+    h.ask(u, "MODE #c +b bad!*@*");
+    assert!(h.server.state().channels["#c"].bans.contains_key("bad!*@*"));
+    h.take(u);
+    h.ask(o, "OPMODE #c +b-b bad!*@* bad!*@*");
+    assert!(h.server.state().channels["#c"].bans.is_empty());
+    assert_eq!(h.take(u), vec![":*.testnet MODE #c -b bad!*@*".to_string()]);
+}
+
 /// The number of `HACK(4)` server notices among `lines`.
 fn hack_notices(lines: &[String]) -> usize {
     lines.iter().filter(|l| l.contains("HACK(4):")).count()

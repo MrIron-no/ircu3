@@ -20,11 +20,11 @@
 
 use ircu3_core::event::{ChanFlag, ModeChange};
 use ircu3_core::ids::SessionId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::chanlist;
 use ircu3_core::rules::{self, MAX_NICKLEN, casefold_rfc1459};
-use ircu3_core::state::{Channel, ChannelModes, Membership};
+use ircu3_core::state::{Channel, ChannelModes, ListEntry, Membership};
 use ircu3_node::io::InjectOp;
 
 use crate::commands::common::{Ctx, find_channel, is_op, names};
@@ -516,12 +516,16 @@ pub(crate) fn parse_modes_as(
     if let Some(at) = lists_at {
         let limits = force.map_or(chanlist::Limits::LOCAL, chanlist::Limits::unlimited);
         let bans = chanlist::update(
-            chan.bans.values().map(|e| e.mask.as_str()),
+            chanlist::listed(&chan.bans)
+                .into_iter()
+                .map(|e| e.mask.as_str()),
             &ban_ops,
             limits,
         );
         let excepts = chanlist::update(
-            chan.excepts.values().map(|e| e.mask.as_str()),
+            chanlist::listed(&chan.excepts)
+                .into_iter()
+                .map(|e| e.mask.as_str()),
             &except_ops,
             limits,
         );
@@ -695,29 +699,19 @@ fn mode(server: &mut Server, conn: ConnId, line: &IrcLine) {
                 ));
             }
             ModeNote::ListBans => {
-                match &shown {
-                    Some(sc) => lines.extend(sc.bans.iter().map(|mask| {
-                        match chan.bans.values().find(|e| &e.mask == mask) {
-                            Some(e) => numeric::rpl_banlist_entry(s, n, &display, e),
-                            None => numeric::rpl_banlist(s, n, &display, mask, None),
-                        }
-                    })),
-                    None => lines.extend(
-                        chan.bans
-                            .values()
-                            .map(|e| numeric::rpl_banlist_entry(s, n, &display, e)),
-                    ),
-                }
+                let entries = list_shown(&chan.bans, shown.as_ref().map(|sc| &sc.bans));
+                lines.extend(entries.into_iter().map(|(mask, e)| match e {
+                    Some(e) => numeric::rpl_banlist_entry(s, n, &display, e),
+                    None => numeric::rpl_banlist(s, n, &display, mask, None),
+                }));
                 lines.push(numeric::rpl_endofbanlist(s, n, &display));
             }
             ModeNote::ListExcepts => {
-                let masks: Vec<&String> = match &shown {
-                    Some(sc) => sc.excepts.iter().collect(),
-                    None => chan.excepts.values().map(|e| &e.mask).collect(),
-                };
+                let entries = list_shown(&chan.excepts, shown.as_ref().map(|sc| &sc.excepts));
                 lines.extend(
-                    masks
+                    entries
                         .into_iter()
+                        .map(|(m, _)| m)
                         .filter(|m| is_token(m))
                         .map(|m| numeric::rpl_exceptlist(s, n, &display, m)),
                 );
@@ -737,6 +731,31 @@ fn mode(server: &mut Server, conn: ConnId, line: &IrcLine) {
         };
         server.inject(conn, &display, op);
     }
+}
+
+/// The masks a `MODE #c b` (or `e`) query shows of `list`, in IRCu's list order ([`chanlist::listed`]), each with
+/// its entry while the state still has it. A member is shown its view (`shown`, the masks it was shown): the masks the
+/// state still has, in that order, then those whose removal it has not been shown yet.
+fn list_shown<'a>(
+    list: &'a BTreeMap<String, ListEntry>,
+    shown: Option<&'a BTreeSet<String>>,
+) -> Vec<(&'a String, Option<&'a ListEntry>)> {
+    let listed = chanlist::listed(list);
+    let Some(shown) = shown else {
+        return listed.into_iter().map(|e| (&e.mask, Some(e))).collect();
+    };
+    let known: BTreeSet<&String> = listed.iter().map(|e| &e.mask).collect();
+    listed
+        .into_iter()
+        .filter(|e| shown.contains(&e.mask))
+        .map(|e| (&e.mask, Some(e)))
+        .chain(
+            shown
+                .iter()
+                .filter(|m| !known.contains(m))
+                .map(|m| (m, None)),
+        )
+        .collect()
 }
 
 // ---- user MODE ----

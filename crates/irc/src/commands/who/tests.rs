@@ -589,8 +589,8 @@ mod selectors {
         assert_eq!(nicks(&h.ask(a, "WHO *")), vec!["alice", "bob", "op"]);
     }
 
-    /// `m_who.c` 330-340 and `whocmds.c` 190-199: a delayed (`+D`) member is listed only with the `d` selector (or to
-    /// itself), flagged `<`.
+    /// `m_who.c` 330-340 and `whocmds.c` 190-199: listing the channel, a delayed (`+D`) member is listed only with the
+    /// `d` selector (or to itself), flagged `<`.
     #[test]
     fn who_hides_delayed_members_without_d() {
         let mut h = H::ready(server_cfg());
@@ -611,11 +611,15 @@ mod selectors {
         assert_eq!(nicks(&lines), vec!["alice", "bob"]);
         assert!(has(&lines, " 352 bob #d bob 192.0.2.2 "), "{lines:?}");
         assert!(has(&lines, " bob H< :0 "), "{lines:?}");
-        // Elsewhere the delayed membership is not shown: no channel column, no common-channel listing.
+        // Listed by nick, its first public channel is the delayed one (`whocmds.c` 91-97 skips only zombies); a mask
+        // lists it to the other members (`m_who.c` 392-433 goes through every member of the asker's channels).
         let lines = h.ask(c, "WHO bob");
-        assert!(has(&lines, " 352 carol * bob "), "{lines:?}");
+        assert!(has(&lines, " 352 carol #d bob "), "{lines:?}");
+        assert!(has(&lines, " bob H< :3 "), "{lines:?}");
+        assert!(has(&h.ask(c, "WHO bob %cnf"), " 354 carol #d bob H<"));
         let lines = h.ask(a, "WHO b*");
-        assert!(has(&lines, " 352 alice * bob "), "{lines:?}");
+        assert!(has(&lines, " 352 alice #d bob "), "{lines:?}");
+        assert!(has(&lines, " bob H< :3 "), "{lines:?}");
         // Revealed by a message, the member is listed as any other.
         h.ask(b, "PRIVMSG #d :hi");
         let lines = h.ask(a, "WHO #d");
