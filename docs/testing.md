@@ -498,9 +498,22 @@ Replies that differ between ircu2 and the mesh without saying anything different
 equal: for a secret or private channel the viewer is not on, ircu2 answers `NAMES` with nothing at all where the
 mesh sends `366`, and for a secret one `TOPIC` with `442` where the mesh sends `403`. A member that joined a `+D`
 channel and has not been revealed sees itself in `NAMES` and `WHO` and nobody else does, so each viewer's own
-hidden entry is left out. A ban either side holds from a net burst is compared without setter and time (and the
-list then without its order), and the driver clears no topic while the link is down (known-issues.md, "What a P10
-net burst does not carry").
+hidden entry is left out. The driver clears no topic while the link is down (known-issues.md, "What a P10 net burst
+does not carry"). Beyond that the comparison tolerates these documented differences, and no others:
+
+- A ban either side holds from a net burst (setter `*`) is compared without setter and time, and those bans without
+  their order, after the others (known-issues.md, "What a P10 net burst does not carry").
+- Adjacent bans that share setter and set time, the bans of one `MODE` line, are compared without their order: ircu2
+  lists them last mask first, the mesh in mask order (ircu-differences.md, "Ban list order within one change"). Other
+  bans set by `MODE` are compared in order, newest first.
+- A ban's set time may differ by one second for the same mask and setter: a P10 `MODE` carries no time and each end
+  stamps the ban when it processes the change, as two ircu2 servers do.
+- After a relink, ircu2 may hold a channel's limit or key that the mesh lacks (known-issues.md, "A limit and key the
+  older burst wipes"). Every relink marks every channel's limit and key; a change that leaves both ends agreeing
+  unmarks one (from the mesh a `+l` or `+k`, which ircu2 takes as forced; on ircu2 a `-l`, or an `OPMODE` or
+  `CLEARMODE` `-k`). Only a marked limit or key is left out of ircu2's `MODE` reply when the mesh's has none; a
+  limit or key on both sides with different values, or one on ircu2 only with no relink since its last such change,
+  still fails. The marks and unmarks are in the seed's log.
 
 A difference still there after five comparisons over about 25 s is a failed check named `soak seed=<seed> …` in the
 table, its `got` column the line diff (`-` only in the reference view, `+` only in this one). Every seed's operations

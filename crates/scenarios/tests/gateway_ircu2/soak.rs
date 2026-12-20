@@ -26,6 +26,10 @@
 //! A difference that persists through [`SETTLE_TRIES`] comparisons is a failed check, reported with the seed and a
 //! line diff; the operations of each seed are written to `tests-output/gateway-ircu2/soak-<features>-<seed>.log`.
 //!
+//! The comparison tolerates the documented differences of ban lists ([`ban_lists`]: bans from a burst, the order of
+//! one line's bans, set times a second apart) and the limit and key ircu2 may keep after a relink
+//! ([`KeptLimitKey`]), and nothing else.
+//!
 //! Changes of one channel that cross on the P10 link (one made on each side before either saw the other's) can end
 //! differently on the two ends between two ircu2 servers too (docs/known-issues.md, "Changes that cross on the P10
 //! link"). As in the P10 border fuzz (`crates/sim/tests/p10_fuzz.rs`, `Run::uncross`), the driver spaces a channel
@@ -202,6 +206,8 @@ struct Soak<'a, 'r> {
     failed: usize,
     /// Whether this seed sets `+D` (odd seeds) instead of dropping the link (even seeds), see [`delayed_joins`].
     delayed_joins: bool,
+    /// The limits and keys ircu2 may hold without the mesh since the last relink.
+    kept: KeptLimitKey,
 }
 
 /// Runs the soak for every seed of `config` on the linked network.
@@ -249,6 +255,7 @@ pub(super) async fn soak(
                 log: Vec::new(),
                 failed: 0,
                 delayed_joins: delayed_joins(seed),
+                kept: KeptLimitKey::default(),
             };
             k.s.r.phase(&format!("soak seed={seed}"));
             let outcome = k.run(config.ops).await;
@@ -828,6 +835,24 @@ impl Soak<'_, '_> {
         }
         self.link_down = false;
         self.touch_all();
+        let chans = self.chans.clone();
+        self.kept.relinked(&chans);
+        self.log("relinked: ircu2 may keep every channel's limit and key".to_string());
+    }
+
+    /// Records a limit or key change of `chan` from `side` in [`KeptLimitKey`], and in the log when it unmarks one.
+    fn limit_key_changed(&mut self, chan: &str, side: Side, forced: bool, change: &str) {
+        let letters = mode_letters(change);
+        let before: Vec<bool> = ['l', 'k']
+            .iter()
+            .map(|&c| self.kept.kept(chan, c))
+            .collect();
+        self.kept.changed(chan, side, forced, &letters);
+        for (i, c) in ['l', 'k'].into_iter().enumerate() {
+            if before[i] && !self.kept.kept(chan, c) {
+                self.log(format!("{chan}: ircu2 and the mesh agree on +{c} again"));
+            }
+        }
     }
 
     fn next_serial(&mut self) -> u64 {
@@ -894,6 +919,9 @@ impl Soak<'_, '_> {
                 let change = self.mode_change(&chan);
                 self.guard(side, std::slice::from_ref(&chan)).await;
                 self.send(m, &format!("MODE {chan} {change}"));
+                if self.members[m].chans.get(&chan) == Some(&true) {
+                    self.limit_key_changed(&chan, side, false, &change);
+                }
             }
             62..=71 => {
                 let Some(m) = self.rng.pick(&members) else {
@@ -936,6 +964,7 @@ impl Soak<'_, '_> {
                 };
                 self.guard(side, std::slice::from_ref(&chan)).await;
                 self.oper_send(side, &format!("OPMODE {chan} {change}"));
+                self.limit_key_changed(&chan, side, true, &change);
             }
             _ => {
                 let all = "ovbklimntspr";
@@ -947,6 +976,7 @@ impl Soak<'_, '_> {
                 };
                 self.guard(side, std::slice::from_ref(&chan)).await;
                 self.oper_send(side, &format!("CLEARMODE {chan} {modes}"));
+                self.limit_key_changed(&chan, side, true, &format!("-{modes}"));
             }
         }
     }
@@ -1237,7 +1267,20 @@ impl Soak<'_, '_> {
                         }
                         let got = self.soak_view(*v, &query, end).await;
                         let (want, got) = if query.ends_with(" +b") {
-                            burst_bans(&want, &got)
+                            ban_lists(&want, &got)
+                        } else if query.starts_with("MODE ")
+                            && self.s.c[rv].side == Side::Ircu2
+                            && self.s.c[*v].side == Side::Mesh
+                        {
+                            let (limit, key) =
+                                (self.kept.kept(&chan, 'l'), self.kept.kept(&chan, 'k'));
+                            let relaxed = kept_limit_key(&want, &got, limit, key);
+                            if relaxed != want {
+                                self.log(format!(
+                                    "{what}: ircu2 keeps a limit or key from before the relink, left out"
+                                ));
+                            }
+                            (relaxed, got)
                         } else {
                             (want.clone(), got)
                         };
@@ -1411,6 +1454,185 @@ fn burst_bans(want: &[String], got: &[String]) -> (Vec<String>, Vec<String>) {
     (relax(want), relax(got))
 }
 
+/// The ban lists `want` and `got` as compared: [`burst_bans`], then [`ban_times`] and [`one_line_bans`] on the bans set
+/// by a `MODE`.
+fn ban_lists(want: &[String], got: &[String]) -> (Vec<String>, Vec<String>) {
+    let (want, got) = burst_bans(want, got);
+    let got = ban_times(&want, &got);
+    (one_line_bans(&want), one_line_bans(&got))
+}
+
+/// A `367` line of a ban set by a `MODE` (`367 $me | #chan | mask | setter | time`) as its mask, setter and time.
+fn ban_fields(l: &str) -> Option<(&str, &str, i64)> {
+    let f: Vec<&str> = l.split(" | ").collect();
+    match f.as_slice() {
+        ["367 $me", _, mask, setter, time] => Some((mask, setter, time.parse().ok()?)),
+        _ => None,
+    }
+}
+
+/// `got` with the set time of each ban that `want` holds with the same mask and setter and a set time one second
+/// apart replaced by `want`'s. A P10 `MODE` carries no time: ircu2 stamps a ban with the second it processes the change
+/// (`mode_process_bans`, `ircd/channel.c` 3024), so the two ends of the link can record a second apart, as two ircu2
+/// servers do (docs/ircu-differences.md, "Ban list order within one change"; the G-line check's `same_gline` allows
+/// the same for G-line times).
+fn ban_times(want: &[String], got: &[String]) -> Vec<String> {
+    got.iter()
+        .map(|g| {
+            let Some((mask, setter, time)) = ban_fields(g) else {
+                return g.clone();
+            };
+            let close = want
+                .iter()
+                .filter_map(|w| ban_fields(w))
+                .find(|&(m, s, t)| m == mask && s == setter && t != time && (t - time).abs() <= 1);
+            match close {
+                Some((_, _, t)) => match g.rsplit_once(" | ") {
+                    Some((head, _)) => format!("{head} | {t}"),
+                    None => g.clone(),
+                },
+                None => g.clone(),
+            }
+        })
+        .collect()
+}
+
+/// `lines` with each run of adjacent bans that share setter and set time sorted. The bans of one `MODE` line share
+/// both; ircu2 lists them last mask first (`mode_process_bans` links each in at the head of the list), the mesh in the
+/// order of their casefolded masks (docs/ircu-differences.md, "Ban list order within one change"). Runs of
+/// different setters or times keep their order: newest first.
+fn one_line_bans(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut start = 0;
+    for (i, l) in lines.iter().enumerate() {
+        let key = |l: &str| ban_fields(l).map(|(_, s, t)| (s.to_string(), t));
+        if i > start && (key(l).is_none() || key(l) != key(&lines[start])) {
+            let mut run = lines[start..i].to_vec();
+            run.sort();
+            out.extend(run);
+            start = i;
+        }
+    }
+    let mut run = lines[start..].to_vec();
+    run.sort();
+    out.extend(run);
+    out
+}
+
+/// The channel modes of `change` (a `MODE` line's modes, then its parameters) as `(adding, letter)`.
+fn mode_letters(change: &str) -> Vec<(bool, char)> {
+    let mut plus = true;
+    let mut out = Vec::new();
+    for ch in change.split(' ').next().unwrap_or("").chars() {
+        match ch {
+            '+' => plus = true,
+            '-' => plus = false,
+            _ => out.push((plus, ch)),
+        }
+    }
+    out
+}
+
+/// The limits (`l`) and keys (`k`) the ircu2 server may hold without the mesh after a relink (docs/known-issues.md,
+/// "What a P10 net burst does not carry", "A limit and key the older burst wipes"): when ircu2 takes a burst's older
+/// timestamp it clears its mode flags but keeps its limit and key (`ms_burst`, `ircd/m_burst.c`), where the mesh drops
+/// both. Every relink marks every channel's limit and key; a change of one that leaves ircu2 and the mesh agreeing
+/// unmarks it.
+#[derive(Default)]
+struct KeptLimitKey(BTreeSet<(String, char)>);
+
+impl KeptLimitKey {
+    /// A relink: ircu2 may have kept the limit and key of each of `chans`.
+    fn relinked(&mut self, chans: &[String]) {
+        for c in chans {
+            self.0.insert((c.clone(), 'l'));
+            self.0.insert((c.clone(), 'k'));
+        }
+    }
+
+    /// The channel modes `letters` of `chan` changed from `side`, by a channel operator's `MODE` or, if `forced`, an
+    /// operator's `OPMODE` or `CLEARMODE`. Only a change that leaves both ends with the same limit or key unmarks it:
+    ///
+    /// - from the mesh, a `+l` or `+k`: the mesh sets it, and ircu2 takes it as forced (`ms_mode`, `ircd/m_mode.c`).
+    ///   A removal does not: the mesh sends nothing for a limit or key it does not hold.
+    /// - on ircu2, a `-l`, and a forced `-k`: ircu2 clears what it holds. Not a `-k` by a channel operator, which ircu2
+    ///   refuses with another key, nor a `+l` or `+k`: ircu2 takes the limit or key it holds as no change and refuses
+    ///   a channel operator's `+k` while it holds one (`mode_parse_limit`, `mode_parse_key`, `ircd/channel.c`), and
+    ///   then the mesh still lacks it.
+    ///
+    /// A change made while the link is down is followed by a relink, which marks again.
+    fn changed(&mut self, chan: &str, side: Side, forced: bool, letters: &[(bool, char)]) {
+        for &(plus, letter) in letters {
+            if !matches!(letter, 'l' | 'k') {
+                continue;
+            }
+            let agree = match side {
+                Side::Mesh => plus,
+                Side::Ircu2 => !plus && (letter == 'l' || forced),
+            };
+            if agree {
+                self.0.remove(&(chan.to_string(), letter));
+            }
+        }
+    }
+
+    /// Whether ircu2 may hold `chan`'s limit (`l`) or key (`k`) without the mesh.
+    fn kept(&self, chan: &str, letter: char) -> bool {
+        self.0.contains(&(chan.to_string(), letter))
+    }
+}
+
+/// A channel mode and its parameter, if it takes one and the reply shows it.
+type ModeArg = (char, Option<String>);
+
+/// The `324` line of a `MODE` reply (`324 $me | #chan | +modes | parameters…`) as its modes, each with its parameter
+/// (the modes `l`, `k`, `A` and `U` take one, as far as the reply shows them), and the line's head.
+fn channel_modes(l: &str) -> Option<(String, Vec<ModeArg>)> {
+    let f: Vec<&str> = l.split(" | ").collect();
+    if f.len() < 3 || f[0] != "324 $me" {
+        return None;
+    }
+    let mut args = f[3..].iter();
+    let modes = f[2]
+        .chars()
+        .filter(|&c| c != '+')
+        .map(|c| {
+            let arg = matches!(c, 'l' | 'k' | 'A' | 'U')
+                .then(|| args.next().map(|a| a.to_string()))
+                .flatten();
+            (c, arg)
+        })
+        .collect();
+    Some((format!("{} | {}", f[0], f[1]), modes))
+}
+
+/// The ircu2 server's `MODE` reply `ircu2` without the limit (if `limit`) and the key (if `key`) when the mesh's reply
+/// `mesh` lacks them: those ircu2 may keep after a relink ([`KeptLimitKey`]). Any other difference stays.
+fn kept_limit_key(ircu2: &[String], mesh: &[String], limit: bool, key: bool) -> Vec<String> {
+    let mesh_has: BTreeSet<char> = mesh
+        .iter()
+        .filter_map(|l| channel_modes(l))
+        .flat_map(|(_, modes)| modes.into_iter().map(|(c, _)| c))
+        .collect();
+    let drop = |c: char| (c == 'l' && limit || c == 'k' && key) && !mesh_has.contains(&c);
+    ircu2
+        .iter()
+        .map(|l| match channel_modes(l) {
+            Some((head, modes)) if modes.iter().any(|&(c, _)| drop(c)) => {
+                let kept: Vec<_> = modes.into_iter().filter(|&(c, _)| !drop(c)).collect();
+                let letters: String = kept.iter().map(|(c, _)| *c).collect();
+                let mut out = format!("{head} | +{letters}");
+                for a in kept.iter().filter_map(|(_, a)| a.as_ref()) {
+                    out.push_str(" | ");
+                    out.push_str(a);
+                }
+                out
+            }
+            _ => l.clone(),
+        })
+        .collect()
+}
+
 /// The lines only in `want` (`-`) and only in `got` (`+`).
 fn diff(want: &[String], got: &[String]) -> String {
     let mut out = Vec::new();
@@ -1471,4 +1693,168 @@ fn burst_bans_are_compared_after_the_others() {
     ]);
     let (want, got) = burst_bans(&mesh, &swapped);
     assert_ne!(want, got);
+}
+
+fn lines(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// The bans of one `MODE` line share setter and set time: ircu2 lists them last mask first, the mesh in mask order,
+/// and they compare equal. Bans of different lines keep their order.
+#[test]
+fn bans_of_one_line_are_compared_without_order() {
+    let end = "368 $me | #c | End of Channel Ban List";
+    let mesh = lines(&[
+        "367 $me | #c | a!*@* | alice | 30",
+        "367 $me | #c | b!*@* | alice | 30",
+        "367 $me | #c | c!*@* | alice | 30",
+        "367 $me | #c | old!*@* | bob | 10",
+        end,
+    ]);
+    let ircu2 = lines(&[
+        "367 $me | #c | c!*@* | alice | 30",
+        "367 $me | #c | b!*@* | alice | 30",
+        "367 $me | #c | a!*@* | alice | 30",
+        "367 $me | #c | old!*@* | bob | 10",
+        end,
+    ]);
+    let (want, got) = ban_lists(&ircu2, &mesh);
+    assert_eq!(want, got);
+    // Bans of two lines (another set time) in another order differ.
+    let swapped = lines(&[
+        "367 $me | #c | old!*@* | bob | 10",
+        "367 $me | #c | a!*@* | alice | 30",
+        "367 $me | #c | b!*@* | alice | 30",
+        "367 $me | #c | c!*@* | alice | 30",
+        end,
+    ]);
+    let (want, got) = ban_lists(&ircu2, &swapped);
+    assert_ne!(want, got);
+    // As do bans of one second by two setters: they are two lines.
+    let two_setters = lines(&[
+        "367 $me | #c | a!*@* | alice | 30",
+        "367 $me | #c | b!*@* | carol | 30",
+        end,
+    ]);
+    let other_order = lines(&[
+        "367 $me | #c | b!*@* | carol | 30",
+        "367 $me | #c | a!*@* | alice | 30",
+        end,
+    ]);
+    let (want, got) = ban_lists(&two_setters, &other_order);
+    assert_ne!(want, got);
+    // A ban one side lacks still differs.
+    let fewer = lines(&[
+        "367 $me | #c | c!*@* | alice | 30",
+        "367 $me | #c | a!*@* | alice | 30",
+        "367 $me | #c | old!*@* | bob | 10",
+        end,
+    ]);
+    let (want, got) = ban_lists(&ircu2, &fewer);
+    assert_ne!(want, got);
+}
+
+/// A ban's set time may differ by one second between the two ends of the link, not by more, and only for the same
+/// mask and setter.
+#[test]
+fn ban_times_may_differ_by_a_second() {
+    let end = "368 $me | #c | End of Channel Ban List";
+    let ircu2 = lines(&[
+        "367 $me | #c | b!*@* | alice | 31",
+        "367 $me | #c | a!*@* | alice | 31",
+        "367 $me | #c | old!*@* | bob | 10",
+        end,
+    ]);
+    let mesh = lines(&[
+        "367 $me | #c | a!*@* | alice | 30",
+        "367 $me | #c | b!*@* | alice | 30",
+        "367 $me | #c | old!*@* | bob | 11",
+        end,
+    ]);
+    let (want, got) = ban_lists(&ircu2, &mesh);
+    assert_eq!(want, got);
+    let (want, got) = ban_lists(&mesh, &ircu2);
+    assert_eq!(want, got);
+    // Two seconds apart differ.
+    let late = lines(&[
+        "367 $me | #c | a!*@* | alice | 33",
+        "367 $me | #c | b!*@* | alice | 33",
+        "367 $me | #c | old!*@* | bob | 10",
+        end,
+    ]);
+    let (want, got) = ban_lists(&ircu2, &late);
+    assert_ne!(want, got);
+    // Another setter a second apart differs.
+    let other_setter = lines(&[
+        "367 $me | #c | b!*@* | alice | 31",
+        "367 $me | #c | a!*@* | alice | 31",
+        "367 $me | #c | old!*@* | carol | 11",
+        end,
+    ]);
+    let (want, got) = ban_lists(&ircu2, &other_setter);
+    assert_ne!(want, got);
+}
+
+/// Every relink marks every channel's limit and key; only a change that leaves both ends agreeing unmarks one.
+#[test]
+fn kept_limit_key_follows_relinks_and_changes() {
+    let chans = vec!["#a".to_string(), "#b".to_string()];
+    let mut kept = KeptLimitKey::default();
+    // Not before any relink.
+    assert!(!kept.kept("#a", 'l') && !kept.kept("#a", 'k'));
+    kept.relinked(&chans);
+    assert!(kept.kept("#a", 'l') && kept.kept("#a", 'k') && kept.kept("#b", 'l'));
+    // A channel operator's +l, +k and -k on ircu2 may leave ircu2's kept ones in place.
+    kept.changed("#a", Side::Ircu2, false, &mode_letters("+lk-k 5 k1 k2"));
+    assert!(kept.kept("#a", 'l') && kept.kept("#a", 'k'));
+    // A removal from the mesh may send nothing to ircu2.
+    kept.changed("#a", Side::Mesh, false, &mode_letters("-lk k1"));
+    assert!(kept.kept("#a", 'l') && kept.kept("#a", 'k'));
+    // -l on ircu2 clears ircu2's limit.
+    kept.changed("#a", Side::Ircu2, false, &mode_letters("-l+m"));
+    assert!(!kept.kept("#a", 'l') && kept.kept("#a", 'k'));
+    // A forced -k on ircu2 (OPMODE, CLEARMODE) clears its key.
+    kept.changed("#a", Side::Ircu2, true, &mode_letters("-ovbk"));
+    assert!(!kept.kept("#a", 'k'));
+    // A +l or +k from the mesh is forced on ircu2.
+    kept.changed("#b", Side::Mesh, false, &mode_letters("+kl k1 4"));
+    assert!(!kept.kept("#b", 'l') && !kept.kept("#b", 'k'));
+    // The next relink marks them again.
+    kept.relinked(&chans);
+    assert!(kept.kept("#a", 'l') && kept.kept("#b", 'k'));
+}
+
+/// ircu2's limit or key that the mesh lacks is left out when it may be kept from before a relink; otherwise, or when
+/// the mesh has one too, the difference stays.
+#[test]
+fn kept_limit_key_is_left_out_only_when_marked() {
+    let ircu2 = lines(&["324 $me | #c | +ntlk | 5 | k1", "329 $me | #c | 100"]);
+    let mesh = lines(&["324 $me | #c | +nt", "329 $me | #c | 100"]);
+    assert_eq!(kept_limit_key(&ircu2, &mesh, true, true), mesh);
+    // Only the limit may be kept: the key stays.
+    assert_eq!(
+        kept_limit_key(&ircu2, &mesh, true, false),
+        lines(&["324 $me | #c | +ntk | k1", "329 $me | #c | 100"])
+    );
+    // Unmarked: unchanged.
+    assert_eq!(kept_limit_key(&ircu2, &mesh, false, false), ircu2);
+    // The mesh has a limit and a key of its own: a different value is a difference.
+    let mesh_own = lines(&["324 $me | #c | +ntlk | 4 | k2", "329 $me | #c | 100"]);
+    assert_eq!(kept_limit_key(&ircu2, &mesh_own, true, true), ircu2);
+    // Other modes ircu2 holds without the mesh stay.
+    let ircu2_m = lines(&["324 $me | #c | +ntml | 5", "329 $me | #c | 100"]);
+    assert_eq!(
+        kept_limit_key(&ircu2_m, &mesh, true, true),
+        lines(&["324 $me | #c | +ntm", "329 $me | #c | 100"])
+    );
+    // A key the reply hides from a viewer outside the channel goes with its placeholder.
+    assert_eq!(
+        kept_limit_key(
+            &lines(&["324 $me | #c | +tk | *"]),
+            &lines(&["324 $me | #c | +t"]),
+            false,
+            true
+        ),
+        lines(&["324 $me | #c | +t"])
+    );
 }

@@ -91,6 +91,8 @@ member speaks, is voiced or opped, or leaves.
 **How it is tested.** The soak compares ban lists without setter and time for a ban either side holds from a burst,
 and without their order after the other bans, which it compares in order; it does not clear topics while the link is
 down, and drops the link only in seeds that do not set `+D` (even seeds; odd seeds set `+D` and keep the link up).
+After a relink it accepts a limit or key that only ircu2 still holds, until a later change of that mode reaches
+both sides; bans set in one `MODE` line are compared in any order, and ban times may differ by one second.
 
 ## Heavy packet loss on two of three hubs
 
