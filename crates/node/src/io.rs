@@ -10,7 +10,7 @@ use ircu3_core::state::{Membership, State, User, UserModes};
 use serde::{Deserialize, Serialize};
 
 use crate::config::NetworkConfig;
-use crate::frame::{BranchId, PeerLink, StateDigest};
+use crate::frame::{BranchId, DialStep, LinkReport, PeerLink, StateDigest};
 use crate::node::P10LinkGate;
 
 /// Assigned by the shell/sim: monotonically increasing, never reused in a process.
@@ -141,6 +141,18 @@ pub enum Input {
         request: RequestId,
         peer: ServerId,
         hold_ms: u64,
+    },
+    /// The shell's dial of `peer` failed at `step` with `error`: counted for the link reports this node puts in its
+    /// topology (protocol 5, `frame::LinkReport::dial`) until a link to `peer` is established or `DialCleared`
+    /// comes. The error is cut to `frame::MAX_DIAL_ERROR_BYTES`.
+    DialFailed {
+        peer: ServerId,
+        step: DialStep,
+        error: String,
+    },
+    /// The shell dialled `peer` successfully, or no longer dials it: its failing dials are forgotten.
+    DialCleared {
+        peer: ServerId,
     },
     /// The server shuts down: every established link gets `Frame::Bye` ("shutdown"), so the neighbours split it off
     /// for their clients as soon as their side partitioned it off instead of after the stage 2 timer
@@ -743,6 +755,10 @@ pub struct LinkInfo {
     /// The mesh protocol version negotiated with the peer; `None` while its preamble is awaited.
     #[serde(default)]
     pub protocol: Option<u16>,
+    /// Wall time (ms since the epoch) the link was established (the peer's Hello arrived); `None` while it is not,
+    /// and for a link handed over by a build that did not record it.
+    #[serde(default)]
+    pub established_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1011,7 +1027,8 @@ pub struct LinkHold {
     pub remaining_ms: u64,
 }
 
-/// Why a peer's links are held down.
+/// Why a peer's links are held down. Part of mesh protocol 5's link reports (`frame::HoldReport`, encoded as the
+/// variant's index): a new cause needs a new protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HoldCause {
@@ -1042,6 +1059,10 @@ pub struct MeshServer {
     pub links: Option<Vec<PeerLink>>,
     /// The servers it hears (its reachable set, itself left out).
     pub hears: Option<Vec<ServerId>>,
+    /// Its account of each of its link neighbours, from its latest topology report (`frame::Topology::reports`);
+    /// `None` if that report had none (the server speaks protocol 4, or the report came through one that does).
+    #[serde(default)]
+    pub link_reports: Option<Vec<LinkReport>>,
 }
 
 #[cfg(test)]
@@ -1287,6 +1308,12 @@ mod tests {
                 peer: ServerId(2),
                 hold_ms: 60_000,
             },
+            Input::DialFailed {
+                peer: ServerId(2),
+                step: DialStep::Handshake,
+                error: "timed out".into(),
+            },
+            Input::DialCleared { peer: ServerId(2) },
             Input::Inject {
                 request: RequestId(5),
                 op: InjectOp::Silence {
@@ -1469,6 +1496,7 @@ mod tests {
                 peer_incarnation: Some(Incarnation(7)),
                 established: true,
                 protocol: Some(3),
+                established_ms: Some(1_767_225_600_000),
             }],
             counters: Counters {
                 bytes_sent: 10,
@@ -1552,7 +1580,7 @@ mod tests {
         assert_eq!(v["reachable"], json!([1, 2]));
         assert_eq!(
             v["links"],
-            json!([{"link":4,"peer":2,"peer_incarnation":7,"established":true,"protocol":3}])
+            json!([{"link":4,"peer":2,"peer_incarnation":7,"established":true,"protocol":3,"established_ms":1_767_225_600_000u64}])
         );
         assert_eq!(v["phase"], "ready");
         assert_eq!(v["unplaced"], json!({"3:9": 2}));

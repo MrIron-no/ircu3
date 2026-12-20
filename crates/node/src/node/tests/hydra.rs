@@ -6,9 +6,7 @@ use ircu3_core::ids::{AttachId, Generation};
 use ircu3_core::netconfig;
 
 use super::*;
-use crate::frame::{
-    BranchId, Digest, DigestEntry, EchoFrame, MeshReport, ProtocolVersion, StateDigest,
-};
+use crate::frame::{BranchId, Digest, DigestEntry, EchoFrame, MeshReport, StateDigest};
 
 const SECRET: [u8; 32] = [7; 32];
 const TOKEN: [u8; 32] = [0x11; 32];
@@ -667,7 +665,7 @@ fn an_immediate_echo_counts_only_from_the_link_peer_on_our_branch() {
 }
 
 /// A hub echoes a beacon of the server at the other end of the link at once, naming its origin, branch and the
-/// beacon number; not a beacon relayed from another server, not a hub's, and not on a protocol 3 link.
+/// beacon number; not a beacon relayed from another server, and not a hub's.
 #[test]
 fn a_hub_echoes_its_link_peers_beacon_at_once() {
     let leaves = |c: &mut NodeConfig| {
@@ -715,41 +713,6 @@ fn a_hub_echoes_its_link_peers_beacon_at_once() {
     establish(&mut leaf, 1, 1);
     let out = leaf.handle(t(100), bytes(1, &digest_of(peer_beacon(1, 1, 0), None)));
     assert!(echoes(&out).is_empty());
-    // An older build (protocol 3) gets no echo: it would close the link on an unknown kind.
-    let mut n = node_with(1, 4, leaves);
-    n.handle(
-        t(1),
-        Input::LinkUp {
-            link: LinkId(1),
-            peer: ServerId(2),
-        },
-    );
-    let older = Preamble {
-        protocols: ProtocolRange {
-            min: ProtocolVersion::V3,
-            max: ProtocolVersion::V3,
-        },
-        build: "older".into(),
-    };
-    n.handle(
-        t(1),
-        Input::Bytes {
-            link: LinkId(1),
-            data: older.encode(),
-        },
-    );
-    let at_v3 = |f: &Frame| Input::Bytes {
-        link: LinkId(1),
-        data: f.encode_as(ProtocolVersion::V3),
-    };
-    n.handle(t(1), at_v3(&Frame::Hello(peer_hello(2))));
-    assert!(n.links[&LinkId(1)].hello.is_some(), "established at 3");
-    let out = n.handle(t(100), at_v3(&digest_of(peer_beacon(2, 1, 0), None)));
-    assert!(
-        out.iter().all(|o| !matches!(o, Output::Send { .. })),
-        "{out:?}"
-    );
-    assert!(closes(&out).is_empty());
 }
 
 /// Own beacons every heartbeat (beacon `k` at `500 k`); hub2's own beacons every 2 s (it is idle), arriving half a

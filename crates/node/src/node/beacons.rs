@@ -78,6 +78,8 @@ impl Node {
             .liveness
             .accept_beacon_after(b, self.now.mono_ns, restarted, pinned)
         {
+            // A beacon seen before may still bring the link reports of a topology held without them.
+            self.mesh.enrich(entry);
             return false;
         }
         if let Some(r) = &entry.report {
@@ -148,8 +150,7 @@ impl Node {
     /// A hub that accepted beacon `beacon_no` of `origin` (the server's current origin) from `from` echoes it back at
     /// once ([`Frame::Echo`]) when `origin` is the link's peer and not a hub: that server's lease (its Hydra primaries,
     /// the P10 gateway's hub lease, `lease.rs`) rests on hub echoes, and an echo in the hub's next beacon would come up
-    /// to a (possibly idle) beacon interval later. Hubs do not echo each other: a hub needs no lease. A peer on
-    /// protocol 3 gets none (`Node::send`) and reads the echo from the hub's beacons.
+    /// to a (possibly idle) beacon interval later. Hubs do not echo each other: a hub needs no lease.
     fn echo_beacon(&mut self, from: LinkId, origin: OriginId, beacon_no: u64) {
         let peer = self
             .links
@@ -189,7 +190,8 @@ impl Node {
     }
 
     /// Sends `entries` to every established link except `except`, each link only what it has not
-    /// carried (topology revisions included): one digest per link, none if empty.
+    /// carried (topology revisions included, and on a protocol 5 link the link reports of a revision it carried only
+    /// without them): one digest per link, none if empty.
     fn relay(&mut self, entries: &[DigestEntry], except: Option<LinkId>) {
         if entries.is_empty() {
             return;
@@ -204,6 +206,7 @@ impl Node {
             let Some(l) = self.links.get_mut(&link) else {
                 continue;
             };
+            let link_reports = l.decoder.version().is_some_and(|v| v.has_link_reports());
             let mut out = Vec::new();
             for e in entries {
                 let o = e.beacon.origin;
@@ -212,10 +215,18 @@ impl Node {
                 }
                 let mut e = e.clone();
                 if let Some(r) = e.report.as_mut() {
-                    if r.topology_rev <= l.known.topology(o) {
+                    // The copy held here may be richer than the one received: the same revision with link reports.
+                    let held = self.mesh.topology_at(o, r.topology_rev);
+                    let received_reports = r.topology.as_ref().is_some_and(|t| t.reports.is_some());
+                    let held_reports = held.is_some_and(|t| t.reports.is_some());
+                    let with_reports = received_reports || held_reports;
+                    if !l
+                        .known
+                        .wants_topology(o, r.topology_rev, with_reports, link_reports)
+                    {
                         r.topology = None;
-                    } else if r.topology.is_none() {
-                        r.topology = self.mesh.topology_at(o, r.topology_rev).cloned();
+                    } else if r.topology.is_none() || (!received_reports && held_reports) {
+                        r.topology = held.cloned();
                     }
                 }
                 l.known.note(&e);
@@ -243,16 +254,21 @@ impl Node {
             let Some(l) = self.links.get_mut(&link) else {
                 continue;
             };
+            let link_reports = l.decoder.version().is_some_and(|v| v.has_link_reports());
             let mut own = own.clone();
-            if let Some(r) = own.report.as_mut()
-                && r.topology_rev <= l.known.topology(self.me)
-            {
-                r.topology = None;
+            if let Some(r) = own.report.as_mut() {
+                let with_reports = r.topology.as_ref().is_some_and(|t| t.reports.is_some());
+                if !l
+                    .known
+                    .wants_topology(self.me, r.topology_rev, with_reports, link_reports)
+                {
+                    r.topology = None;
+                }
             }
             l.known.note(&own);
             let mut entries = vec![own];
             for &o in &current {
-                if let Some(e) = self.mesh.entry_for(o, &l.known) {
+                if let Some(e) = self.mesh.entry_for(o, &l.known, link_reports) {
                     l.known.note(&e);
                     entries.push(e);
                 }
@@ -261,7 +277,7 @@ impl Node {
         }
     }
 
-    /// This node's direct links and the servers it hears (mesh reports).
+    /// This node's direct links, the servers it hears, and its link reports (mesh reports).
     pub(super) fn own_topology(&self) -> Topology {
         let mut links: Vec<PeerLink> = self
             .links
@@ -282,6 +298,7 @@ impl Node {
                 .copied()
                 .filter(|&s| s != self.me.server)
                 .collect(),
+            reports: Some(self.link_reports()),
         }
     }
 

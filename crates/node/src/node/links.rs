@@ -46,6 +46,8 @@ impl Node {
                 hello: None,
                 last_rx_mono_ns: self.now.mono_ns,
                 up_mono_ns: self.now.mono_ns,
+                up_wall_ms: self.now.wall_ms,
+                established_wall_ms: None,
                 known: LinkKnown::default(),
                 told_pruned: std::collections::BTreeMap::new(),
                 behind_since_mono_ns: None,
@@ -182,7 +184,10 @@ impl Node {
         let peer = h.server;
         if let Some(l) = self.links.get_mut(&link) {
             l.hello = Some(h);
+            l.established_wall_ms = Some(self.now.wall_ms);
         }
+        self.link_down_since.remove(&peer);
+        self.dials.remove(&peer);
         self.supersede_silent_links(link, peer);
         // A joining node raises its join target, an adopting node retries its fetch on every
         // new ready peer. A node Ready only by `JoinGrace` first checks it was not a join.
@@ -576,9 +581,10 @@ impl Node {
     /// Closes `link`. A no-op for a link that is already gone, so several violations found in
     /// one input (e.g. a batch of released events from the same link) yield a single `Close`.
     pub(super) fn close(&mut self, link: LinkId, reason: String) {
-        if self.links.remove(&link).is_none() {
+        let Some(l) = self.links.remove(&link) else {
             return;
-        }
+        };
+        self.note_link_gone(&l);
         self.delivery.on_link_down(link);
         self.rebase.on_link_down(link);
         self.out.push(Output::Close { link, reason });

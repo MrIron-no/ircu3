@@ -7,15 +7,16 @@
 //! each time ([`Node::note_link_failed`]).
 //!
 //! Also the rest of a link's life outside the protocol: probe dials for a link that fell silent
-//! ([`Node::probe_silent_links`], [`Node::supersede_silent_links`]) and the goodbye at shutdown
-//! ([`Node::on_shutdown`]).
+//! ([`Node::probe_silent_links`], [`Node::supersede_silent_links`]), the goodbye at shutdown
+//! ([`Node::on_shutdown`]), and the link reports this node gives about its neighbours in its topology (protocol 5,
+//! [`Node::link_reports`]): since when each link is in its state, its hold-down and the shell's failing dials.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::ids::{Incarnation, ServerId};
 
-use super::Node;
-use crate::frame::{Bye, Frame};
+use super::{Link, Node};
+use crate::frame::{Bye, DialReport, DialStep, Frame, HoldReport, LinkReport, bounded_dial_error};
 use crate::io::{HoldCause, LinkHold, LinkId, MAX_LINK_HOLD_MS, Output, RequestId};
 
 /// The reason a server shutting down gives in its `Frame::Bye`.
@@ -270,8 +271,83 @@ impl Node {
         holds.into_values().collect()
     }
 
-    /// Tick: hold-downs that passed are forgotten.
+    /// `Input::DialFailed`: one more failed dial of `peer` (a member), at `step`.
+    pub(super) fn on_dial_failed(&mut self, peer: ServerId, step: DialStep, error: &str) {
+        if self.network.member_by_id(peer).is_none() {
+            return;
+        }
+        let now = self.now.wall_ms;
+        let d = self.dials.entry(peer).or_insert_with(|| DialReport {
+            step,
+            error: String::new(),
+            failures: 0,
+            failing_since_ms: now,
+        });
+        d.step = step;
+        d.error = bounded_dial_error(error);
+        d.failures = d.failures.saturating_add(1);
+    }
+
+    /// `gone` was removed from the links: if it was established and no other established link to its peer is left,
+    /// the peer's link is down from now on (its link report's `since_ms`).
+    pub(super) fn note_link_gone(&mut self, gone: &Link) {
+        if gone.hello.is_none() {
+            return;
+        }
+        let still_up = self
+            .links
+            .values()
+            .any(|l| l.peer == gone.peer && l.hello.is_some());
+        if !still_up {
+            self.link_down_since.insert(gone.peer, self.now.wall_ms);
+        }
+    }
+
+    /// The link reports of this node's topology (protocol 5): one per configured link neighbour and per other peer it
+    /// has a link to, by ascending peer id. `since_ms` is the earliest establishment among the peer's established
+    /// links, else the earliest `LinkUp` among its links in the handshake, else when its last established link ended
+    /// (0 where unknown); a hold-down's end is its time left from now.
+    pub(super) fn link_reports(&self) -> Vec<LinkReport> {
+        let mut peers = self.network.neighbours(self.me.server);
+        peers.extend(self.links.values().map(|l| l.peer));
+        let holds: BTreeMap<ServerId, LinkHold> =
+            self.link_holds().into_iter().map(|h| (h.peer, h)).collect();
+        let now = self.now.wall_ms;
+        peers
+            .into_iter()
+            .map(|peer| {
+                let links = || self.links.values().filter(move |l| l.peer == peer);
+                let since_ms = if links().any(|l| l.hello.is_some()) {
+                    links()
+                        .filter(|l| l.hello.is_some())
+                        .map(|l| l.established_wall_ms.unwrap_or(0))
+                        .min()
+                } else {
+                    links().map(|l| l.up_wall_ms).min()
+                }
+                .or_else(|| self.link_down_since.get(&peer).copied())
+                .unwrap_or(0);
+                LinkReport {
+                    peer,
+                    since_ms,
+                    hold: holds.get(&peer).map(|h| HoldReport {
+                        cause: h.cause,
+                        until_ms: now.saturating_add(h.remaining_ms),
+                    }),
+                    dial: self.dials.get(&peer).cloned(),
+                }
+            })
+            .collect()
+    }
+
+    /// Tick: hold-downs that passed are forgotten, and the link report bookkeeping of servers that are no longer
+    /// members.
     pub(super) fn forget_passed_holds(&mut self) {
+        let network = &self.network;
+        self.dials
+            .retain(|peer, _| network.member_by_id(*peer).is_some());
+        self.link_down_since
+            .retain(|peer, _| network.member_by_id(*peer).is_some());
         let now = self.now.mono_ns;
         self.held_down.retain(|_, until| now < *until);
         let forget_ns = FLAP_FORGET_MS.saturating_mul(1_000_000);

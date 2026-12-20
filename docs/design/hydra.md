@@ -383,7 +383,8 @@ records it as a beacon of that hub whose `view` echoes `of` (`lease::Echoes::not
 the fallback.
 
 - **Rolling upgrades.** Protocol 3 builds close a link on an unknown frame kind, so an `Echo` never reaches one. The
-  protocol version is negotiated per link (each side offers `min..=max`; this build speaks 3 and 4). A link
+  protocol version is negotiated per link (each side offers `min..=max`; the build that added it spoke 3 and 4, current builds speak 4 and 5, so every link
+  carries `Echo`). A link
   negotiated at 3 carries no `Echo` (`Frame::spoken_at`), and the protocol 3 decoder refuses kind 12. Against an
   older hub the lease gets the beacon echoes only, with the old timing.
 - **The lease stays sound.** The lease rests on what an echo proves, not on when it arrives: an echo of beacon `n` from

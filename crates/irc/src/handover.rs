@@ -74,6 +74,54 @@ mod tests {
         assert_eq!(back, m);
     }
 
+    /// A topology held by a build of mesh protocol 4 (no link reports) restores without them; one with them
+    /// survives the codec.
+    #[test]
+    fn topologies_from_before_link_reports_decode() {
+        use ircu3_core::ids::ServerId;
+        use ircu3_node::frame::{DialReport, DialStep, LinkReport, PeerLink, Topology};
+
+        #[derive(Serialize)]
+        struct OldTopology {
+            links: Vec<PeerLink>,
+            hears: Vec<ServerId>,
+        }
+        let links = vec![PeerLink {
+            peer: ServerId(2),
+            established: true,
+        }];
+        let old = encode(&OldTopology {
+            links: links.clone(),
+            hears: vec![ServerId(2)],
+        })
+        .expect("encode");
+        let t: Topology = decode(&old).expect("decode");
+        assert_eq!(
+            t,
+            Topology {
+                links,
+                hears: vec![ServerId(2)],
+                reports: None,
+            }
+        );
+        let with = Topology {
+            reports: Some(vec![LinkReport {
+                peer: ServerId(3),
+                since_ms: 5,
+                hold: None,
+                dial: Some(DialReport {
+                    step: DialStep::Connect,
+                    error: "Connection refused".into(),
+                    failures: 2,
+                    failing_since_ms: 4,
+                }),
+            }]),
+            ..t
+        };
+        let back: Topology = decode(&encode(&with).expect("encode")).expect("decode");
+        assert_eq!(back, with);
+    }
+
     #[test]
     fn garbage_is_an_error() {
         assert!(decode::<New>(&[0xc1, 0x00]).is_err());

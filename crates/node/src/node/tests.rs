@@ -1615,6 +1615,8 @@ mod query;
 
 mod link_ctl;
 
+mod link_reports;
+
 mod protocol;
 
 mod rebase;

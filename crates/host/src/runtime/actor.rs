@@ -234,6 +234,12 @@ impl Actor {
                     .any(|m| m.peer == peer && m.io.writer.is_some());
                 let _ = reply.send(up);
             }
+            Command::DialFailed { peer, step, error } => {
+                self.feed_node(Input::DialFailed { peer, step, error }, timers);
+            }
+            Command::DialCleared { peer } => {
+                self.feed_node(Input::DialCleared { peer }, timers);
+            }
             Command::Goodbye { reply } => {
                 self.feed_node(Input::Shutdown, timers);
                 // Each link flushes what is queued (the goodbye last) and closes; the node learns of each from its

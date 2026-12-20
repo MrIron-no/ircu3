@@ -316,6 +316,16 @@ enum Command {
         peer: ServerId,
         reply: oneshot::Sender<bool>,
     },
+    /// A dial loop's dial of `peer` failed at `step` (`Input::DialFailed`).
+    DialFailed {
+        peer: ServerId,
+        step: ircu3_node::frame::DialStep,
+        error: String,
+    },
+    /// A dial loop dialled `peer` successfully, or stopped dialling it (`Input::DialCleared`).
+    DialCleared {
+        peer: ServerId,
+    },
     /// Shutdown: the node says goodbye on every link (`Input::Shutdown`), and every link flushes and closes.
     Goodbye {
         reply: oneshot::Sender<()>,
@@ -440,6 +450,10 @@ impl std::fmt::Debug for Command {
         match self {
             Command::LinkUp { peer, .. } => write!(f, "LinkUp({})", peer.0),
             Command::Linked { peer, .. } => write!(f, "Linked({})", peer.0),
+            Command::DialFailed { peer, step, error } => {
+                write!(f, "DialFailed({}, {step}: {error})", peer.0)
+            }
+            Command::DialCleared { peer } => write!(f, "DialCleared({})", peer.0),
             Command::Goodbye { .. } => write!(f, "Goodbye"),
             Command::LinkDown { link, reason } => write!(f, "LinkDown({}, {reason})", link.0),
             #[cfg(feature = "test-control")]

@@ -35,7 +35,7 @@ use crate::ack::Acks;
 use crate::buffer::Buffer;
 use crate::config::{NetworkConfig, NodeConfig};
 use crate::delivery::Delivery;
-use crate::frame::{FrameDecoder, Hello, ProtocolRange};
+use crate::frame::{DialReport, FrameDecoder, Hello, ProtocolRange};
 use crate::io::{Input, LinkId, Output, Phase, TimerId};
 use crate::lease::{self, OwnBeacons};
 use crate::liveness::Liveness;
@@ -179,6 +179,13 @@ pub struct Node {
     /// `Input::Shutdown` came: the links said goodbye, and new ones are closed.
     #[serde(default)]
     stopping: bool,
+    /// The shell's failing dials, by peer (`Input::DialFailed`), for the link reports (`node/link_ctl.rs`).
+    #[serde(default)]
+    dials: BTreeMap<ServerId, DialReport>,
+    /// Per peer without an established link, the wall time (ms) its last established link ended, for the link
+    /// reports.
+    #[serde(default)]
+    link_down_since: BTreeMap<ServerId, u64>,
     /// Hydra: per member, its latest echo of our beacons from our own branch (`lease::Echoes`).
     #[serde(default)]
     lease_echoes: lease::Echoes,
@@ -264,6 +271,13 @@ struct Link {
     last_rx_mono_ns: u64,
     /// Monotonic `LinkUp` time; drives the Hello deadline in `tick`.
     up_mono_ns: u64,
+    /// Wall time (ms) of the `LinkUp`; 0 for a link handed over by a build that did not record it.
+    #[serde(default)]
+    up_wall_ms: u64,
+    /// Wall time (ms) the peer's Hello established the link; `None` before, and for a link handed over by a build that
+    /// did not record it.
+    #[serde(default)]
+    established_wall_ms: Option<u64>,
     /// Addendum B: the beacons and topology revisions this link carried, either way (`mesh.rs`).
     #[serde(default)]
     known: LinkKnown,
@@ -495,6 +509,8 @@ impl Node {
             flap_holds: BTreeMap::new(),
             probes: BTreeMap::new(),
             stopping: false,
+            dials: BTreeMap::new(),
+            link_down_since: BTreeMap::new(),
             lease_echoes: lease::Echoes::default(),
             view_seen: lease::ViewSeen::default(),
             hydra_owners: BTreeMap::new(),
@@ -542,7 +558,9 @@ impl Node {
         match input {
             Input::LinkUp { link, peer } => self.on_link_up(link, peer),
             Input::LinkDown { link } => {
-                self.links.remove(&link);
+                if let Some(l) = self.links.remove(&link) {
+                    self.note_link_gone(&l);
+                }
                 self.delivery.on_link_down(link);
                 self.rebase.on_link_down(link);
                 self.split.check_fetch(self.now.mono_ns, Some(link));
@@ -592,6 +610,10 @@ impl Node {
                 peer,
                 hold_ms,
             } => self.on_link_drop(request, peer, hold_ms),
+            Input::DialFailed { peer, step, error } => self.on_dial_failed(peer, step, &error),
+            Input::DialCleared { peer } => {
+                self.dials.remove(&peer);
+            }
             Input::Shutdown => self.on_shutdown(),
         }
         self.sync_split();
@@ -699,6 +721,19 @@ impl Node {
     /// Turns `Output::Finalized` and `Output::FinalReset` on or off (service members, service-members.md).
     pub fn set_final_events(&mut self, on: bool) {
         self.final_events = on;
+    }
+
+    /// The mesh protocol versions this node offers on links that come up from now on: [`ProtocolRange::BUILD`]
+    /// unless changed here. A simulator plays an older build with a narrower range (a mixed-version mesh during a
+    /// rolling upgrade). Not kept across a handover: the restored node offers its own build's range again, as the
+    /// upgraded binary would.
+    pub fn set_protocols(&mut self, protocols: ProtocolRange) {
+        self.protocols = protocols;
+    }
+
+    /// The mesh protocol versions this node offers ([`Node::set_protocols`]).
+    pub fn protocols(&self) -> ProtocolRange {
+        self.protocols
     }
 
     /// `phase() == Phase::Ready`.

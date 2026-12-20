@@ -17,6 +17,7 @@ use ircu3_core::rules::casefold_rfc1459;
 use ircu3_core::state::{Channel, ChannelModes};
 use serde::{Deserialize, Serialize};
 
+use crate::frame::{DialReport, HoldReport};
 use crate::io::{LinkHold, MeshServer, NodeSnapshot, Phase, SoftSplit};
 use crate::node::P10LinkGate;
 
@@ -126,6 +127,24 @@ pub struct SummaryMeshServer {
     pub links: Option<Vec<SummaryPeer>>,
     /// The servers it hears.
     pub hears: Option<Vec<ServerId>>,
+    /// Its account of each of its link neighbours, from its latest report; `None` if the report had none (the server
+    /// speaks mesh protocol 4, or its report came through a server that does).
+    #[serde(default)]
+    pub link_reports: Option<Vec<SummaryLinkReport>>,
+}
+
+/// What a server reports about one of its link neighbours (mesh protocol 5). Times are wall times in ms since the
+/// epoch on that server's clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryLinkReport {
+    pub peer: ServerId,
+    /// Since when the link is in the state the server's `links` give it: established (or TLS up) since then, or,
+    /// without a link, down since then. `None`: not linked since the server started.
+    pub since_ms: Option<u64>,
+    /// The server holds the link down (an operator `SQUIT` or flap damping) until `until_ms`.
+    pub hold: Option<HoldReport>,
+    /// The server dials the peer and its dials are failing.
+    pub dial: Option<DialReport>,
 }
 
 /// A direct link in a mesh report.
@@ -159,6 +178,9 @@ pub struct SummaryLink {
     /// The mesh protocol version negotiated with the peer; `None` while its preamble is awaited.
     #[serde(default)]
     pub protocol: Option<u16>,
+    /// Wall time (ms since the epoch) the link was established; `None` while it is not (or not recorded).
+    #[serde(default)]
+    pub established_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +345,7 @@ pub fn summarize(snap: &NodeSnapshot) -> Summary {
                 peer: l.peer,
                 peer_incarnation: l.peer_incarnation,
                 protocol: l.protocol,
+                established_ms: l.established_ms,
                 state: if l.established {
                     LinkState::Established
                 } else {
@@ -388,6 +411,17 @@ fn mesh_server(snap: &NodeSnapshot, m: &MeshServer) -> SummaryMeshServer {
                 .collect()
         }),
         hears: m.hears.clone(),
+        link_reports: m.link_reports.as_ref().map(|reports| {
+            reports
+                .iter()
+                .map(|r| SummaryLinkReport {
+                    peer: r.peer,
+                    since_ms: (r.since_ms != 0).then_some(r.since_ms),
+                    hold: r.hold,
+                    dial: r.dial.clone(),
+                })
+                .collect()
+        }),
     }
 }
 
@@ -549,6 +583,7 @@ mod tests {
                 peer_incarnation: Some(Incarnation(20)),
                 established: true,
                 protocol: Some(3),
+                established_ms: Some(1_767_225_600_000),
             },
             LinkInfo {
                 link: LinkId(2),
@@ -556,6 +591,7 @@ mod tests {
                 peer_incarnation: None,
                 established: false,
                 protocol: None,
+                established_ms: None,
             },
         ];
         s.reachable = vec![ServerId(2), ServerId(1)];
@@ -675,12 +711,14 @@ mod tests {
                     peer_incarnation: Some(Incarnation(20)),
                     state: LinkState::Established,
                     protocol: Some(3),
+                    established_ms: Some(1_767_225_600_000),
                 },
                 SummaryLink {
                     peer: ServerId(3),
                     peer_incarnation: None,
                     state: LinkState::Handshake,
                     protocol: None,
+                    established_ms: None,
                 },
             ]
         );
@@ -857,7 +895,30 @@ mod tests {
 
     #[test]
     fn mesh_section_names_servers_and_renders_digests_and_branches() {
-        use crate::frame::{PeerLink, StateDigest};
+        use crate::frame::{DialReport, DialStep, HoldReport, LinkReport, PeerLink, StateDigest};
+        use crate::io::HoldCause;
+        let reports = vec![
+            LinkReport {
+                peer: ServerId(2),
+                since_ms: 1_767_225_600_000,
+                hold: None,
+                dial: None,
+            },
+            LinkReport {
+                peer: ServerId(3),
+                since_ms: 0,
+                hold: Some(HoldReport {
+                    cause: HoldCause::Flapping,
+                    until_ms: 1_767_225_660_000,
+                }),
+                dial: Some(DialReport {
+                    step: DialStep::Identify,
+                    error: "dialled leaf3 but the peer is hub2".into(),
+                    failures: 2,
+                    failing_since_ms: 1_767_225_590_000,
+                }),
+            },
+        ];
         let mut snap = rich();
         snap.mesh = vec![
             MeshServer {
@@ -885,6 +946,7 @@ mod tests {
                     },
                 ]),
                 hears: Some(vec![ServerId(2)]),
+                link_reports: Some(reports),
             },
             MeshServer {
                 server: ServerId(3),
@@ -901,6 +963,7 @@ mod tests {
                     established: true,
                 }]),
                 hears: None,
+                link_reports: None,
             },
             MeshServer {
                 server: ServerId(9),
@@ -914,6 +977,7 @@ mod tests {
                 state: None,
                 links: None,
                 hears: None,
+                link_reports: None,
             },
         ];
         let s = summarize(&snap);
@@ -936,6 +1000,18 @@ mod tests {
                 },
             ])
         );
+        // Its link reports, an unknown `since` as none.
+        let reports = me.link_reports.as_ref().expect("link reports");
+        assert_eq!(reports[0].since_ms, Some(1_767_225_600_000));
+        assert_eq!(reports[1].since_ms, None);
+        assert_eq!(
+            reports[1].hold.map(|h| (h.cause, h.until_ms)),
+            Some((HoldCause::Flapping, 1_767_225_660_000))
+        );
+        assert_eq!(
+            reports[1].dial.as_ref().map(|d| (d.step, d.failures)),
+            Some((DialStep::Identify, 2))
+        );
         // An unreachable server keeps its last known links.
         let leaf3 = &s.mesh[1];
         assert_eq!(leaf3.name.as_deref(), Some("leaf3"));
@@ -948,6 +1024,13 @@ mod tests {
         assert_eq!(s.mesh[2].links, None);
         let v = serde_json::to_value(&s).expect("json");
         assert_eq!(v["mesh"][0]["links"][1]["state"], "handshake");
+        let r = &v["mesh"][0]["link_reports"][1];
+        assert_eq!(r["since_ms"], serde_json::Value::Null);
+        assert_eq!(r["hold"]["cause"], "flapping");
+        assert_eq!(r["dial"]["step"], "identify");
+        assert_eq!(r["dial"]["error"], "dialled leaf3 but the peer is hub2");
+        assert_eq!(v["mesh"][1]["link_reports"], serde_json::Value::Null);
+        assert_eq!(v["links"][0]["established_ms"], 1_767_225_600_000u64);
         let back: Summary = serde_json::from_value(v).expect("round trip");
         assert_eq!(back, s);
     }

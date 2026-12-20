@@ -123,8 +123,9 @@ impl Node {
             self.now.mono_ns,
             mesh::stretch(interval, self.cfg.heartbeat_interval_ms),
         );
-        let topology = self.own_topology();
-        let topology_rev = self.mesh.own_topology(beacon_no, topology.clone());
+        let (topology_rev, topology) =
+            self.mesh
+                .own_topology(beacon_no, self.own_topology(), self.now.mono_ns);
         let own = DigestEntry {
             beacon,
             report: Some(MeshReport {

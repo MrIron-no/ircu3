@@ -1296,6 +1296,13 @@ impl Server {
         &self.node
     }
 
+    /// The mesh protocol versions the node offers on links that come up from now on (`Node::set_protocols`): a
+    /// simulator plays a server of an older build in a mixed-version mesh with it.
+    #[doc(hidden)]
+    pub fn set_mesh_protocols(&mut self, protocols: ircu3_node::frame::ProtocolRange) {
+        self.node.set_protocols(protocols);
+    }
+
     pub fn config(&self) -> &ServerConfig {
         &self.cfg
     }

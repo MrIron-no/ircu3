@@ -23,6 +23,7 @@ use ircu3_irc::remote::AccountLookupResult;
 use ircu3_irc::sasl::{AuthRequest, AuthResult};
 use ircu3_irc::server::{ConnId, PeerInfo, Server, ServerInput, ServerOutput, ServerTimer};
 use ircu3_node::config::{LinkSpec, Member, NetworkConfig, NodeConfig, Role};
+use ircu3_node::frame::ProtocolRange;
 use ircu3_node::io::{
     AuditPage, InjectOp, Input, LinkId, Message, NodeSnapshot, Output, RequestId, TimerId,
 };
@@ -176,6 +177,10 @@ pub struct WorldOptions {
     /// the accounts it knows (name to id), answered at once, case-insensitively, with the name as listed. Other nodes
     /// have none (the default).
     pub account_backends: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Nodes that play a build of other mesh protocol versions (`Node::set_protocols`), by name, for a mixed-version
+    /// mesh as in a rolling upgrade; the others speak this build's (the default). Applied at every boot (the start
+    /// and every restart); a [`World::handover`] restores this build's versions, as a hot upgrade to it would.
+    pub protocols: BTreeMap<String, ProtocolRange>,
 }
 
 /// The fake resolver and identd of [`WorldOptions::lookup`]. An address without an entry never answers (the server
@@ -226,6 +231,7 @@ impl Default for WorldOptions {
             sasl_service: None,
             sasl_p10: false,
             account_backends: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         }
     }
 }
@@ -1125,7 +1131,10 @@ impl World {
         }
         server_cfg.sasl_p10 = self.options.sasl_p10;
         server_cfg.account_lookup = self.options.account_backends.contains_key(name);
-        let (server, outputs) = Server::new(config, server_cfg, incarnation, time);
+        let (mut server, outputs) = Server::new(config, server_cfg, incarnation, time);
+        if let Some(&protocols) = self.options.protocols.get(name) {
+            server.set_mesh_protocols(protocols);
+        }
         let sn = self.node_mut(name);
         sn.server_id = server_id;
         sn.server = Some(server);

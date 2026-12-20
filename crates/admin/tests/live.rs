@@ -189,6 +189,11 @@ async fn the_app_serves_the_map_of_a_live_mesh() {
                 l["a"]["reasons"]
                     .as_array()
                     .is_some_and(|r| r.iter().any(|r| r["kind"] == "dial_failing"))
+            })
+            && link(map, "hub2", "hub3").is_some_and(|l| {
+                l["a"]["reasons"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|r| r["kind"] == "dial_failing"))
             });
         if ready {
             break v;
@@ -219,12 +224,21 @@ async fn the_app_serves_the_map_of_a_live_mesh() {
     assert_eq!(l13["b"]["reasons"][0]["kind"], "never_heard");
     let l23 = link(map, "hub2", "hub3").expect("hub2-hub3");
     assert_eq!(l23["status"], "member_down");
-    // hub2's dial errors are not in its beacons: only hub1's own are known.
+    // hub2's failing dials reach hub1 in its link reports (mesh protocol 5).
+    let reason = &l23["a"]["reasons"][0];
+    assert_eq!(reason["kind"], "dial_failing", "{l23}");
     assert!(
-        l23["a"]["reasons"]
-            .as_array()
-            .is_some_and(|r| r.iter().all(|r| r["kind"] != "dial_failing")),
-        "{l23}"
+        reason["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("dial failing: connect: ")),
+        "{reason}"
+    );
+    // The link up has an exact since: when hub1 and hub2 established it.
+    let l12 = link(map, "hub1", "hub2").expect("hub1-hub2");
+    assert_eq!(l12["since_exact"], true, "{l12}");
+    assert!(
+        l12["a"]["since_ms"].is_u64() && l12["b"]["since_ms"].is_u64(),
+        "{l12}"
     );
 
     let t = &map["tiles"];

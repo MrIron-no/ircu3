@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use ircu3_core::ids::ServerId;
 use ircu3_node::config::{DialPlan, DialTarget, NetworkConfig, Peer};
+use ircu3_node::frame::DialStep;
 use ircu3_node::summary::SummaryDial;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -23,6 +24,34 @@ use super::{
 
 /// How often a dial loop whose peer is already linked (it dialled us) checks again.
 const LINKED_RECHECK: Duration = BACKOFF_MAX;
+
+/// Why a dial failed: the step and its error, shown as `step: error` (`connect: Connection refused`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DialError {
+    step: DialStep,
+    error: String,
+}
+
+impl std::fmt::Display for DialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.step, self.error)
+    }
+}
+
+/// Tells the node that a dial of `peer` failed (`Some`), or succeeded or is no longer made (`None`), for the link
+/// reports in its topology. Never waits: if the actor's queue is full or gone the news is dropped (a later dial
+/// brings it again, and an established link clears the node's record anyway).
+fn notify_dial(cmd: &mpsc::Sender<Command>, peer: ServerId, failure: Option<&DialError>) {
+    let command = match failure {
+        Some(e) => Command::DialFailed {
+            peer,
+            step: e.step,
+            error: e.error.clone(),
+        },
+        None => Command::DialCleared { peer },
+    };
+    let _ = cmd.try_send(command);
+}
 
 /// The dial loops' failing dials, per peer, for `/summary` (`RuntimeHandle::dial_failures`): a peer is listed from
 /// its first failed dial until a dial to it succeeds or its loop ends.
@@ -171,7 +200,8 @@ async fn dial(
     transport: &dyn Transport,
     target: &DialTarget,
     trace: &ConnTrace,
-) -> Result<(Authenticated, ConnEnds), String> {
+) -> Result<(Authenticated, ConnEnds), DialError> {
+    let failed = |step: DialStep, error: String| DialError { step, error };
     let peer = &target.member;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let mut ends = ConnEnds {
@@ -189,12 +219,12 @@ async fn dial(
             debug!(peer = %peer.name, error = %e, "dial failed");
             let error = e.to_string();
             trace.handshake_failed(name, &ends, "connect", &error, since.elapsed());
-            return Err(format!("connect: {error}"));
+            return Err(failed(DialStep::Connect, error));
         }
         Err(_) => {
             debug!(peer = %peer.name, "dial timed out");
             trace.handshake_failed(name, &ends, "connect", "timed out", since.elapsed());
-            return Err("connect: timed out".into());
+            return Err(failed(DialStep::Connect, "timed out".into()));
         }
     };
     ends.local = tcp.local_addr().ok();
@@ -209,12 +239,12 @@ async fn dial(
             debug!(peer = %peer.name, error = %e, "dial failed");
             let error = e.to_string();
             trace.handshake_failed(name, &ends, "handshake", &error, since.elapsed());
-            return Err(format!("handshake: {error}"));
+            return Err(failed(DialStep::Handshake, error));
         }
         Err(_) => {
             debug!(peer = %peer.name, "dial timed out");
             trace.handshake_failed(name, &ends, "handshake", "timed out", since.elapsed());
-            return Err("handshake: timed out".into());
+            return Err(failed(DialStep::Handshake, "timed out".into()));
         }
     };
     trace.handshake(&conn.peer, &ends, conn.tls.as_ref(), since.elapsed());
@@ -222,7 +252,7 @@ async fn dial(
         warn!(expected = %peer.name, got = %conn.peer, "dialled peer identified as another member");
         let error = format!("dialled {} but the peer is {}", peer.name, conn.peer);
         trace.handshake_failed(name, &ends, "identify", &error, since.elapsed());
-        return Err(format!("identify: {error}"));
+        return Err(failed(DialStep::Identify, error));
     }
     Ok((conn, ends))
 }
@@ -323,10 +353,21 @@ async fn dial_loop(
 ) {
     let peer = target.member.id;
     dial_loop_inner(
-        transport, me, target, inputs, cmd, limits, trace, shutdown, adopted, probes, &book,
+        transport,
+        me,
+        target,
+        inputs,
+        cmd.clone(),
+        limits,
+        trace,
+        shutdown,
+        adopted,
+        probes,
+        &book,
     )
     .await;
     book.clear(peer);
+    notify_dial(&cmd, peer, None);
 }
 
 /// [`dial_loop`] without the final clean-up of its [`DialBook`].
@@ -396,10 +437,12 @@ async fn dial_loop_inner(
         let attempt = match attempt {
             Ok(ok) => {
                 book.clear(peer);
+                notify_dial(&cmd, peer, None);
                 Some(ok)
             }
             Err(error) => {
-                book.failed(peer, error, unix_ms());
+                book.failed(peer, error.to_string(), unix_ms());
+                notify_dial(&cmd, peer, Some(&error));
                 None
             }
         };
@@ -666,16 +709,25 @@ mod tests {
             probes.subscribe(),
             book.clone(),
         ));
-        // Answer "not linked" twice: two dials, both refused.
-        for _ in 0..2 {
-            let query = tokio::time::timeout(Duration::from_secs(5), queue.recv())
+        // Answer "not linked" twice: two dials, both refused, each told to the node.
+        let mut told = 0;
+        let mut asked = 0;
+        while asked < 2 || told < 2 {
+            let command = tokio::time::timeout(Duration::from_secs(5), queue.recv())
                 .await
-                .expect("the loop asks whether the peer is linked")
-                .expect("query");
-            let Command::Linked { reply, .. } = query else {
-                panic!("unexpected command");
-            };
-            let _ = reply.send(false);
+                .expect("the loop asks whether the peer is linked, or tells a failure")
+                .expect("command");
+            match command {
+                Command::Linked { reply, .. } => {
+                    asked += 1;
+                    let _ = reply.send(false);
+                }
+                Command::DialFailed { peer, step, .. } => {
+                    assert_eq!((peer, step), (ServerId(2), DialStep::Connect));
+                    told += 1;
+                }
+                other => panic!("unexpected command {other:?}"),
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         while book.failing().first().is_none_or(|d| d.failures < 2) {
@@ -691,5 +743,10 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(5), task).await;
         assert!(ended.is_ok(), "the dial loop did not end on shutdown");
         assert!(book.failing().is_empty(), "forgotten when the loop ends");
+        let mut cleared = false;
+        while let Ok(command) = queue.try_recv() {
+            cleared |= matches!(command, Command::DialCleared { peer } if peer == ServerId(2));
+        }
+        assert!(cleared, "the node is told the peer is no longer dialled");
     }
 }

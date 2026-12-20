@@ -750,6 +750,7 @@ mod tests {
             peer_incarnation: Some(Incarnation(u64::from(peer) * 10)),
             state,
             protocol: (state == LinkState::Established).then_some(3),
+            established_ms: None,
         }
     }
 
@@ -799,6 +800,7 @@ mod tests {
                     .collect(),
             ),
             hears: Some(others.iter().map(|&p| ServerId(p)).collect()),
+            link_reports: None,
         }
     }
 

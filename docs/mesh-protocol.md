@@ -210,8 +210,11 @@ old and new builds link at the old version until the last server is upgraded.
 
 | Protocol | Adds |
 | --- | --- |
-| 3 | The preamble itself, and frame kinds 1 to 11. |
-| 4 | Frame kind 12, **Echo** (below). On a link negotiated at 3 an Echo is never sent. |
+| 3 | The preamble itself, and frame kinds 1 to 11. No longer spoken. |
+| 4 | Frame kind 12, **Echo** (below). |
+| 5 | **Link reports** in the topology a `Digest` carries (below). On a link negotiated at 4 digests are sent in the protocol 4 layout, without them. |
+
+This build speaks protocols 4 and 5.
 
 The mesh protocol version (how bytes travel on a link) and the rules version (what the servers apply to state) are
 independent. After the preamble every frame is a length, the protocol version byte, a kind byte and a body, at most
@@ -224,7 +227,7 @@ independent. After the preamble every frame is a length, the protocol version by
 | 1 | `Hello` | First frame after the preamble: who this server is, its incarnation, the rules versions it supports and has active, which events it holds per origin, whether it is ready, and which branch it is on (section 6). |
 | 2 | `Event` | One state-changing event of the log. |
 | 3 | `Ack` | The receiver holds this event contiguously; the sender may count it durable. |
-| 4 | `Digest` | Beacons (heartbeats) of any number of servers, each with a short report about that server. |
+| 4 | `Digest` | Beacons (heartbeats) of any number of servers, each with a short report about that server: its beacon interval, a digest of its state and, when it changed, its links, the servers it hears and (protocol 5) its link reports. |
 | 5 | `ReplayRequest` | Ask the peer for events the receiver is missing. |
 | 6, 7 | `SnapshotRequest`, `Snapshot` | A state snapshot in chunks, and also the side states a merge needs. |
 | 8 | `Bye` | The sender is closing this link, with a reason (`shutdown` for a clean shutdown). |
@@ -249,6 +252,45 @@ in the log. They are used for three things:
 - **Leases.** A hub confirms a non-hub server by echoing its beacon number, either in its own next beacon or, at
   protocol 4, at once in an `Echo` frame. The Hydra lease and the P10 gateway's link depend on that confirmation.
   An echo proves only that the hub had heard the beacon, so it can safely arrive late.
+
+With its beacon a server reports its **topology**: its direct links (established, or TLS up with the `Hello`
+awaited) and the servers it hears. The topology has a revision, the beacon number it last changed with, and crosses
+each link once per revision; a link that carried the revision gets only the beacon. One server's view of the
+topologies is enough to draw the whole mesh (`GET /summary`, the admin map).
+
+### Link reports (protocol 5)
+
+From protocol 5 on, the topology also carries the server's **link reports**: one per link neighbour (each server
+the signed configuration links it to, and any other it has a link to), saying why that link is in its state.
+
+| Field | Meaning |
+| --- | --- |
+| `peer` | The neighbour. |
+| `since_ms` | Since when the link is in the state the topology gives it: when it was established (or, in the handshake, when its TLS link came up); without a link, when its last established link ended. 0: not linked since the server started. |
+| `hold` | The link is held down: by an operator `SQUIT` or by flap damping, and until when. |
+| `dial` | The server dials this neighbour and its dials fail: the step that failed (`connect`, `handshake`, `identify`), the error (at most 96 bytes), how many attempts failed in a row and since when. |
+
+Times are wall clock milliseconds of the reporting server. The reports share the topology's revision and so cross a
+link only when they change: a change raises the revision at once, except one that only moves a dial's failure count
+(or a hold's end by a moment), which is published at most every 30 s, so a neighbour redialled every two seconds
+does not resend the topology on every beacon. A healthy hub of seven members with six links adds about 56 bytes to
+its topology (2 bytes, then 9 per neighbour), once per change; a hold adds 7 bytes and a failing dial at most
+about 106. The beacon sent on every interval does not grow.
+
+**Negotiation and compatibility.** A protocol 4 server refuses any trailing bytes in a frame body, so it cannot
+skip a longer topology: the link reports go only to links that negotiated protocol 5. On a protocol 4 link a digest is
+encoded exactly as protocol 4 lays it out, its topologies without reports, and nothing else of protocol 4 changes.
+A topology received on a protocol 4 link has no reports, so one relayed from a protocol 5 server through a protocol 4
+server arrives without them. A server keeps the copy of a revision that has its reports: when the same revision
+arrives with them later, on another path, it replaces the one without, and a protocol 5 link that carried the revision
+only without its reports gets it once more from a server that holds them. So in a mixed mesh every protocol 5 server
+learns the reports of every protocol 5 server reachable over protocol 5 links, and a protocol 4 server sees and relays
+the mesh exactly as before. Neither the rules version nor the replicated state changes.
+
+A hot reload carries each link over with the protocol it negotiated, so links between servers that were hot upgraded
+carry link reports once they are next established. The admin map shows a server's hold-downs and failing dials
+from its link reports, and "not in its link report" for a server that sends none (a protocol 4 server, or one heard
+only through one).
 
 ### Link timers
 
@@ -764,6 +806,9 @@ Details: [gateway.md](gateway.md) (setup, compatibility, numerics, hub lease and
 **Leaf.** A member without votes that serves clients and links to hubs.
 
 **Lease.** The time a Hydra primary on a leaf, or the P10 gateway, may act on a hub's recent confirmation.
+
+**Link report.** What a server says about one of its link neighbours in its topology (protocol 5): since when the
+link is in its state, its hold-down, and its failing dials.
 
 **Log.** The totally ordered, replicated collection of events that every server holds and applies.
 

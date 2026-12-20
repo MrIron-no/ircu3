@@ -43,6 +43,7 @@ impl Node {
                     peer_incarnation: l.hello.as_ref().map(|h| h.incarnation),
                     established: l.hello.is_some(),
                     protocol: l.decoder.version().map(|v| v.0),
+                    established_ms: l.established_wall_ms.filter(|_| l.hello.is_some()),
                 })
                 .collect(),
             counters: self.counters(),
@@ -91,6 +92,7 @@ impl Node {
                         state: Some(self.state_digest()),
                         links: Some(t.links),
                         hears: Some(t.hears),
+                        link_reports: t.reports,
                     };
                 }
                 let origin = self
@@ -115,6 +117,7 @@ impl Node {
                     state: entry.and_then(|e| e.report.as_ref()).map(|r| r.state),
                     links: topology.map(|t| t.links.clone()),
                     hears: topology.map(|t| t.hears.clone()),
+                    link_reports: topology.and_then(|t| t.reports.clone()),
                 }
             })
             .collect()

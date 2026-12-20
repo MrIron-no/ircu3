@@ -136,6 +136,7 @@ fn mesh(id: u32, reachable: bool, links: &[(u32, bool)]) -> MeshServer {
                 .collect(),
         ),
         hears: None,
+        link_reports: None,
     }
 }
 
@@ -205,6 +206,7 @@ fn snapshot() -> NodeSnapshot {
         peer_incarnation: Some(Incarnation(10)),
         established: true,
         protocol: Some(3),
+        established_ms: None,
     }];
     s.reachable = vec![ServerId(2), ServerId(4)];
     s.majority = true;

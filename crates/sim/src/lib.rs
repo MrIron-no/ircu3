@@ -21,6 +21,7 @@ use ircu3_core::event::Event;
 use ircu3_core::ids::OriginId;
 use ircu3_core::state::State;
 use ircu3_node::config::NodeConfig;
+use ircu3_node::frame::ProtocolRange;
 use ircu3_node::io::{Counters, NodeSnapshot, Phase};
 
 pub use world::{
@@ -60,6 +61,8 @@ pub struct SimConfig {
     /// Require every live node to converge to one state after the final heal. Turn off only for
     /// fault mixes the node cannot recover from yet.
     pub check_convergence: bool,
+    /// `WorldOptions::protocols`: nodes that play a build of other mesh protocol versions.
+    pub protocols: BTreeMap<String, ProtocolRange>,
 }
 
 impl SimConfig {
@@ -79,6 +82,7 @@ impl SimConfig {
             faults: faults::FaultConfig::default(),
             split_chunks: false,
             check_convergence: true,
+            protocols: BTreeMap::new(),
         }
     }
 
@@ -262,6 +266,7 @@ pub fn run_once(
         config.links.clone(),
         WorldOptions {
             split_chunks: config.split_chunks,
+            protocols: config.protocols.clone(),
             ..WorldOptions::default()
         },
     );
@@ -1090,6 +1095,28 @@ mod tests {
             let acts = activations(&r);
             assert!(!acts.is_empty(), "seed {seed}");
             assert!(acts.iter().all(|&v| v == NEXT), "seed {seed}: {acts:?}");
+        }
+    }
+
+    /// A rolling upgrade's mixed mesh: nodes `a` and `c` run a build of mesh protocol 4 (no link reports), `b` and
+    /// `d` this one, under the usual partitions, flaps, crashes and clock faults. Links between the two builds speak
+    /// protocol 4, the others 5, and the mesh converges as a single-build one does: no frame of either build closes
+    /// a link of the other.
+    #[test]
+    fn run_seeds_converge_in_a_mixed_protocol_mesh() {
+        use ircu3_node::frame::ProtocolVersion;
+        let old = ProtocolRange {
+            min: ProtocolVersion::V4,
+            max: ProtocolVersion::V4,
+        };
+        let mut cfg = config("mixed-protocol");
+        cfg.protocols = BTreeMap::from([("a".to_string(), old), ("c".to_string(), old)]);
+        for seed in seed_range_capped(CHANNEL_SUITE_DEFAULT_SEEDS) {
+            let r = run_seed(seed, &cfg);
+            assert_eq!(r.hashes.len(), 4, "seed {seed}");
+            for (name, c) in &r.counters {
+                assert_eq!(c.protocol_mismatches, 0, "seed {seed}: {name}");
+            }
         }
     }
 

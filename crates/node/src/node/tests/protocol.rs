@@ -35,7 +35,7 @@ fn a_handed_over_link_in_an_unspoken_version_is_closed() {
     );
 }
 
-const V3: ProtocolVersion = ProtocolVersion::V3;
+const OLD: ProtocolVersion = ProtocolVersion::V4;
 const NEXT: ProtocolVersion = ProtocolVersion::TEST_NEXT;
 
 /// The preamble bytes a peer offering `protocols` sends.
@@ -107,7 +107,7 @@ fn link_up_sends_only_the_preamble_and_the_hello_follows_the_peers() {
         matches!(frames.as_slice(), [Frame::Hello(h)] if h.server == ServerId(1)),
         "{frames:?}"
     );
-    assert_eq!(link_protocols(&n), [Some(4)]);
+    assert_eq!(link_protocols(&n), [Some(5)]);
     // The peer's Hello in the negotiated version establishes the link.
     let out = n.handle(t(3), bytes(1, &Frame::Hello(peer_hello(2))));
     assert_eq!(out, vec![]);
@@ -118,16 +118,16 @@ fn link_up_sends_only_the_preamble_and_the_hello_follows_the_peers() {
 /// new builds link at the new one.
 #[test]
 fn overlapping_builds_link_at_the_highest_common_version() {
-    let m = pair(range(V3, NEXT), range(V3, V3));
+    let m = pair(range(OLD, NEXT), range(OLD, OLD));
     assert!(m.closed.is_empty(), "{:?}", m.closed);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(3)]);
+        assert_eq!(link_protocols(n), [Some(4)]);
         assert!(n.snapshot().links[0].established);
     }
-    let mut m = pair(range(V3, NEXT), range(V3, NEXT));
+    let mut m = pair(range(OLD, NEXT), range(OLD, NEXT));
     assert!(m.closed.is_empty(), "{:?}", m.closed);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(5)]);
+        assert_eq!(link_protocols(n), [Some(6)]);
         assert!(n.snapshot().links[0].established);
     }
     // Events, acks and beacons flow in the new protocol's encoding.
@@ -153,7 +153,7 @@ fn overlapping_builds_link_at_the_highest_common_version() {
 /// Builds without a common version refuse the link on both ends, naming both ranges.
 #[test]
 fn disjoint_builds_refuse_the_link() {
-    let m = pair(range(NEXT, NEXT), range(V3, V3));
+    let m = pair(range(NEXT, NEXT), range(OLD, OLD));
     let reasons: Vec<(usize, &str)> = m
         .closed
         .iter()
@@ -165,7 +165,7 @@ fn disjoint_builds_refuse_the_link() {
         [(
             1,
             format!(
-                "no common mesh protocol: the peer speaks 5, this server 3 (peer build {build:?})"
+                "no common mesh protocol: the peer speaks 6, this server 4 (peer build {build:?})"
             )
             .as_str()
         )],
@@ -187,13 +187,13 @@ fn disjoint_builds_refuse_the_link() {
     );
     let out = n.handle(
         t(2),
-        preamble_of(range(ProtocolVersion(5), ProtocolVersion(6))),
+        preamble_of(range(ProtocolVersion(6), ProtocolVersion(7))),
     );
     assert_eq!(
         closes(&out),
         [(
             LinkId(1),
-            "no common mesh protocol: the peer speaks 5 to 6, this server 3 to 4 (peer build \"peer build\")"
+            "no common mesh protocol: the peer speaks 6 to 7, this server 4 to 5 (peer build \"peer build\")"
                 .to_string()
         )]
     );
@@ -237,7 +237,7 @@ fn a_peer_without_a_preamble_is_refused() {
 #[test]
 fn frames_of_another_version_close_the_link() {
     let mut n = node(1, 3);
-    n.protocols = range(V3, NEXT);
+    n.protocols = range(OLD, NEXT);
     n.handle(
         t(1),
         Input::LinkUp {
@@ -245,12 +245,12 @@ fn frames_of_another_version_close_the_link() {
             peer: ServerId(2),
         },
     );
-    n.handle(t(2), preamble_of(range(V3, NEXT)));
-    // A protocol 4 Hello on a link that negotiated 5.
+    n.handle(t(2), preamble_of(range(OLD, NEXT)));
+    // A protocol 5 Hello on a link that negotiated 6.
     let out = n.handle(t(3), bytes(1, &Frame::Hello(peer_hello(2))));
     assert_eq!(
         closes(&out),
-        [(LinkId(1), "bad protocol version 4".to_string())]
+        [(LinkId(1), "bad protocol version 5".to_string())]
     );
 }
 
@@ -259,7 +259,7 @@ fn frames_of_another_version_close_the_link() {
 #[test]
 fn snapshots_travel_in_the_links_protocol() {
     let mut n = node(1, 2);
-    n.protocols = range(V3, NEXT);
+    n.protocols = range(OLD, NEXT);
     n.handle(
         t(1),
         Input::LinkUp {
@@ -267,7 +267,7 @@ fn snapshots_travel_in_the_links_protocol() {
             peer: ServerId(2),
         },
     );
-    n.handle(t(1), preamble_of(range(V3, NEXT)));
+    n.handle(t(1), preamble_of(range(OLD, NEXT)));
     let hello = Frame::Hello(peer_hello(2)).encode_as(NEXT);
     n.handle(
         t(1),
@@ -299,7 +299,7 @@ fn snapshots_travel_in_the_links_protocol() {
     assert!(
         sends
             .iter()
-            .all(|d| d[4] == 5 && d.last() == Some(&TEST_NEXT_MARKER))
+            .all(|d| d[4] == 6 && d.last() == Some(&TEST_NEXT_MARKER))
     );
     let chunks: Vec<SnapshotChunk> = frames_at(&out, NEXT)
         .into_iter()

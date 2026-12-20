@@ -11,18 +11,20 @@
 //! - **member down** when an end is not reachable from the hub.
 //!
 //! Each end carries the reasons the data has: an end the hub does not hear (no beacon for how long), a handshake in
-//! progress, and for the hub's own end its hold-downs (operator `SQUIT`, flap damping) and failing dials with the
-//! error (`Summary::link_holds`, `Summary::dials`). Other servers' hold-downs and dial errors are not in their
-//! beacons: for them the reason is "not in its link report". How long a link has been in its state comes from that
-//! evidence where there is some (last beacon, first failed dial), else from when this process saw it change
-//! ([`History`]).
+//! progress, its hold-downs (operator `SQUIT`, flap damping) and failing dials with the error. For the hub's own end
+//! these come from its summary (`Summary::link_holds`, `Summary::dials`); for another server's end from the link
+//! reports in its topology (`SummaryMeshServer::link_reports`, mesh protocol 5), with times on that server's clock.
+//! A server of protocol 4 sends no link reports, nor does a report that came through one: for its end the reason is
+//! "not in its link report". How long a link has been in its state comes from that evidence where there is some
+//! (last beacon, first failed dial, the time an end established the link or lost it), else from when this process
+//! saw it change ([`History`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::ids::ServerId;
 use ircu3_core::netconfig::NetConfig;
 use ircu3_node::io::HoldCause;
-use ircu3_node::summary::{LinkState, Summary, SummaryMeshServer};
+use ircu3_node::summary::{LinkState, Summary, SummaryLinkReport, SummaryMeshServer};
 use serde::Serialize;
 
 /// Everything the map page draws.
@@ -157,6 +159,9 @@ pub struct LinkEnd {
     pub up: bool,
     pub report: EndReport,
     pub reasons: Vec<Reason>,
+    /// Wall time (ms) since which the end reports the link as it does (established, in its handshake, or without
+    /// it), where the end says: the hub's own links and the link reports of protocol 5 servers.
+    pub since_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -286,6 +291,16 @@ pub fn build(
 
     let mesh: BTreeMap<ServerId, &SummaryMeshServer> =
         summary.mesh.iter().map(|m| (m.id, m)).collect();
+    // What each server says about its link to a peer (protocol 5 link reports; the hub's own included).
+    let link_report = |me: ServerId, peer: ServerId| -> Option<&SummaryLinkReport> {
+        mesh.get(&me)?
+            .link_reports
+            .as_ref()?
+            .iter()
+            .find(|r| r.peer == peer)
+    };
+    let has_link_reports =
+        |me: ServerId| me == hub || mesh.get(&me).is_some_and(|m| m.link_reports.is_some());
     let mut ids: BTreeSet<ServerId> = names.keys().copied().collect();
     ids.extend(mesh.keys().copied());
 
@@ -459,6 +474,7 @@ pub fn build(
                 },
             }
         };
+        let lr = link_report(me, peer);
         let mut reasons = Vec::new();
         if !up {
             match mesh.get(&me).and_then(|m| m.heard_ms_ago) {
@@ -477,51 +493,60 @@ pub fn build(
             reasons.push(Reason {
                 kind: "handshake",
                 text: "TLS up, waiting for its Hello".into(),
-                since_ms: None,
+                since_ms: lr.and_then(|r| r.since_ms),
             });
         } else if report != EndReport::Established {
             if me == hub {
                 for h in summary.link_holds.iter().filter(|h| h.peer == peer) {
-                    let (kind, what) = match h.cause {
-                        HoldCause::Operator => ("held_down", "held down by SQUIT"),
-                        HoldCause::Flapping => ("flapping", "held down by flap damping"),
-                    };
-                    reasons.push(Reason {
-                        kind,
-                        text: format!("{what}, {} left", duration_text(h.remaining_ms)),
-                        since_ms: None,
-                    });
+                    reasons.push(hold_reason(h.cause, h.remaining_ms));
                 }
                 for d in summary.dials.iter().filter(|d| d.peer == peer) {
-                    let tries = if d.failures == 1 {
-                        "1 attempt".to_string()
-                    } else {
-                        format!("{} attempts", d.failures)
-                    };
-                    reasons.push(Reason {
-                        kind: "dial_failing",
-                        text: format!("dial failing: {} ({tries})", d.error),
-                        since_ms: Some(d.failing_since_ms),
-                    });
+                    reasons.push(dial_reason(&d.error, d.failures, d.failing_since_ms));
+                }
+            } else if let Some(r) = lr {
+                if let Some(h) = r.hold.filter(|h| h.until_ms > now_ms) {
+                    reasons.push(hold_reason(h.cause, h.until_ms - now_ms));
+                }
+                if let Some(d) = &r.dial {
+                    let error = format!("{}: {}", d.step, d.error);
+                    reasons.push(dial_reason(&error, d.failures, d.failing_since_ms));
                 }
             }
             if reasons.is_empty() {
                 reasons.push(Reason {
                     kind: "not_linked",
-                    text: if me == hub {
+                    text: if has_link_reports(me) {
                         "no link".into()
                     } else {
                         "not in its link report".into()
                     },
-                    since_ms: None,
+                    since_ms: lr.and_then(|r| r.since_ms),
                 });
             }
         }
+        // Since when the end reports the link as it does: the hub's own established link from its links, else the
+        // end's link report.
+        let own_established = || {
+            summary
+                .links
+                .iter()
+                .filter(|l| l.peer == peer && l.state == LinkState::Established)
+                .filter_map(|l| l.established_ms)
+                .min()
+        };
+        let since_ms = if !up {
+            None
+        } else if me == hub && report == EndReport::Established {
+            own_established().or_else(|| lr.and_then(|r| r.since_ms))
+        } else {
+            lr.and_then(|r| r.since_ms)
+        };
         LinkEnd {
             name: name_of(me),
             up,
             report,
             reasons,
+            since_ms,
         }
     };
 
@@ -554,9 +579,10 @@ pub fn build(
                 continue;
             }
         }
-        // Evidence for how long: the earliest start among the reasons; else what this process saw.
+        // Evidence for how long: for a link up, the later of the times its ends established it; else the earliest
+        // start among the reasons; else what this process saw.
         let evidence = if status == LinkStatus::Up {
-            None
+            a.since_ms.into_iter().chain(b.since_ms).max()
         } else {
             a.reasons
                 .iter()
@@ -661,6 +687,34 @@ pub fn build(
         tiles,
         members,
         links,
+    }
+}
+
+/// The reason for a hold-down of `cause` that lasts `remaining_ms` more.
+fn hold_reason(cause: HoldCause, remaining_ms: u64) -> Reason {
+    let (kind, what) = match cause {
+        HoldCause::Operator => ("held_down", "held down by SQUIT"),
+        HoldCause::Flapping => ("flapping", "held down by flap damping"),
+    };
+    Reason {
+        kind,
+        text: format!("{what}, {} left", duration_text(remaining_ms)),
+        since_ms: None,
+    }
+}
+
+/// The reason for dials failing `failures` times in a row since `failing_since_ms`, the latest with `error`
+/// (`step: error`).
+fn dial_reason(error: &str, failures: u32, failing_since_ms: u64) -> Reason {
+    let tries = if failures == 1 {
+        "1 attempt".to_string()
+    } else {
+        format!("{failures} attempts")
+    };
+    Reason {
+        kind: "dial_failing",
+        text: format!("dial failing: {error} ({tries})"),
+        since_ms: Some(failing_since_ms),
     }
 }
 
@@ -793,7 +847,8 @@ mod tests {
                     peer: ServerId(p),
                     peer_incarnation: Some(Incarnation(1)),
                     state: LinkState::Established,
-                    protocol: Some(3),
+                    protocol: Some(4),
+                    established_ms: None,
                 })
                 .collect(),
             reachable: all.clone(),
@@ -846,6 +901,7 @@ mod tests {
                             .collect(),
                     ),
                     hears: Some(all.iter().copied().filter(|s| s.0 != mid).collect()),
+                    link_reports: None,
                 })
                 .collect(),
             p10_link: Default::default(),
@@ -1069,6 +1125,142 @@ mod tests {
             "dial failing: connect: Connection refused (os error 111) (4 attempts)"
         );
         assert_eq!((l.since_ms, l.since_exact), (NOW - 30_000, true));
+    }
+
+    /// `name`'s link reports (mesh protocol 5): every peer it reports linked since `NOW - 60 s`.
+    fn with_link_reports(s: &mut Summary, name: &str) {
+        let m = mesh_mut(s, name);
+        let reports = m
+            .links
+            .iter()
+            .flatten()
+            .map(|l| SummaryLinkReport {
+                peer: l.peer,
+                since_ms: Some(NOW - 60_000),
+                hold: None,
+                dial: None,
+            })
+            .collect();
+        m.link_reports = Some(reports);
+    }
+
+    fn link_report<'a>(s: &'a mut Summary, name: &str, peer: &str) -> &'a mut SummaryLinkReport {
+        let p = ServerId(id(peer));
+        let reports = mesh_mut(s, name).link_reports.get_or_insert_with(Vec::new);
+        if !reports.iter().any(|r| r.peer == p) {
+            reports.push(SummaryLinkReport {
+                peer: p,
+                since_ms: None,
+                hold: None,
+                dial: None,
+            });
+        }
+        reports
+            .iter_mut()
+            .find(|r| r.peer == p)
+            .expect("just added")
+    }
+
+    /// A protocol 5 server's end of a link names its hold-down and failing dials from its link reports; a protocol 4
+    /// server's end (no reports) stays "not in its link report".
+    #[test]
+    fn remote_ends_name_their_holds_and_failing_dials() {
+        use ircu3_node::frame::{DialReport, DialStep, HoldReport};
+        let mut s = summary();
+        drop_report(&mut s, "hub2", "hub3");
+        drop_report(&mut s, "hub3", "hub2");
+        with_link_reports(&mut s, "hub2");
+        let r = link_report(&mut s, "hub2", "hub3");
+        r.since_ms = Some(NOW - 300_000);
+        r.hold = Some(HoldReport {
+            cause: HoldCause::Flapping,
+            until_ms: NOW + 120_000,
+        });
+        r.dial = Some(DialReport {
+            step: DialStep::Handshake,
+            error: "timed out".into(),
+            failures: 7,
+            failing_since_ms: NOW - 200_000,
+        });
+        let v = view(&s);
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!(l.status, LinkStatus::Broken);
+        let texts: Vec<(&str, &str)> =
+            l.a.reasons
+                .iter()
+                .map(|r| (r.kind, r.text.as_str()))
+                .collect();
+        assert_eq!(
+            texts,
+            [
+                ("flapping", "held down by flap damping, 2 min left"),
+                (
+                    "dial_failing",
+                    "dial failing: handshake: timed out (7 attempts)"
+                ),
+            ]
+        );
+        assert_eq!(l.a.since_ms, Some(NOW - 300_000));
+        assert_eq!(
+            l.b.reasons[0].text, "not in its link report",
+            "hub3 speaks protocol 4"
+        );
+        assert_eq!(l.b.since_ms, None);
+        assert_eq!((l.since_ms, l.since_exact), (NOW - 200_000, true));
+        // A hold that ended by the time of the poll is not named; without one, "no link" since the end lost it.
+        let r = link_report(&mut s, "hub2", "hub3");
+        r.hold = Some(HoldReport {
+            cause: HoldCause::Operator,
+            until_ms: NOW - 1,
+        });
+        r.dial = None;
+        let v = view(&s);
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!(l.a.reasons.len(), 1);
+        assert_eq!(
+            (l.a.reasons[0].kind, l.a.reasons[0].text.as_str()),
+            ("not_linked", "no link")
+        );
+        assert_eq!(l.a.reasons[0].since_ms, Some(NOW - 300_000));
+        assert_eq!((l.since_ms, l.since_exact), (NOW - 300_000, true));
+        // An operator hold of the remote end.
+        link_report(&mut s, "hub2", "hub3").hold = Some(HoldReport {
+            cause: HoldCause::Operator,
+            until_ms: NOW + 30_000,
+        });
+        let v = view(&s);
+        assert_eq!(
+            link(&v, "hub2", "hub3").a.reasons[0].text,
+            "held down by SQUIT, 30 s left"
+        );
+    }
+
+    /// A link up has an exact since from the times its ends established it: the hub's own links and the link
+    /// reports; the later of the two ends counts.
+    #[test]
+    fn up_links_are_up_since_their_ends_established_them() {
+        let mut s = summary();
+        for l in &mut s.links {
+            l.established_ms = Some(NOW - 90_000);
+        }
+        with_link_reports(&mut s, "hub2");
+        link_report(&mut s, "hub2", "hub1").since_ms = Some(NOW - 80_000);
+        let v = view(&s);
+        let l = link(&v, "hub1", "hub2");
+        assert_eq!(l.status, LinkStatus::Up);
+        assert_eq!(
+            (l.a.since_ms, l.b.since_ms),
+            (Some(NOW - 90_000), Some(NOW - 80_000))
+        );
+        assert_eq!((l.since_ms, l.since_exact), (NOW - 80_000, true));
+        // hub1-hub3: only the hub's end says.
+        let l = link(&v, "hub1", "hub3");
+        assert_eq!((l.since_ms, l.since_exact), (NOW - 90_000, true));
+        // hub2-hub3: hub2 says; hub3 (protocol 4) does not.
+        let l = link(&v, "hub2", "hub3");
+        assert_eq!((l.since_ms, l.since_exact), (NOW - 60_000, true));
+        // Nobody says: what this process saw.
+        assert!(!link(&view(&summary()), "hub2", "leaf1").since_exact);
     }
 
     #[test]
