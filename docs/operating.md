@@ -1413,7 +1413,7 @@ that only with a loopback `listen` and `read_only = true`. [examples/admin.toml]
 ### Users
 
 ```sh
-ircu3-admin hash-password          # type the password, then Ctrl-D; prints $argon2id$...
+ircu3-admin hash-password          # asks for the password twice (not echoed); prints $argon2id$...
 ```
 
 The hash goes into a `[[user]]` table; restart `ircu3-admin` to load it. A **viewer** sees everything the UI shows

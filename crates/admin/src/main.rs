@@ -3,7 +3,7 @@
 
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
@@ -11,7 +11,8 @@ use anyhow::{Context, bail};
 const USAGE: &str = "\
 usage:
   ircu3-admin --config <admin.toml>   serve the admin UI
-  ircu3-admin hash-password            read one password line from stdin, print its argon2id hash for [[user]]
+  ircu3-admin hash-password            print the argon2id hash of a password for [[user]]: asks for it twice
+                                       (not echoed) at a terminal, else reads one line from stdin
   ircu3-admin --version";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,20 +46,55 @@ fn password_from_input(input: &str) -> anyhow::Result<&str> {
     Ok(line)
 }
 
+/// Asks for a line on the terminal with echo off (the prompt goes to stderr, so the hash alone goes to stdout), and
+/// turns echo back on afterwards, also when reading fails. Echo is switched with `stty` on the inherited terminal.
+fn prompt_hidden(prompt: &str) -> anyhow::Result<String> {
+    let stty = |arg: &str| {
+        std::process::Command::new("stty")
+            .arg(arg)
+            .stdin(std::process::Stdio::inherit())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    let mut err = std::io::stderr();
+    write!(err, "{prompt}")?;
+    err.flush()?;
+    if !stty("-echo") {
+        bail!("cannot turn off terminal echo (stty); pipe the password on stdin instead");
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    stty("echo");
+    writeln!(err)?;
+    read.context("reading the password")?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args)? {
         Command::Help => println!("{USAGE}"),
         Command::Version => println!("ircu3-admin {}", env!("CARGO_PKG_VERSION")),
         Command::HashPassword => {
-            let mut input = String::new();
-            std::io::stdin()
-                .read_to_string(&mut input)
-                .context("reading stdin")?;
-            println!(
-                "{}",
-                ircu3_host::auth::hash_password(password_from_input(&input)?)?
-            );
+            let password = if std::io::stdin().is_terminal() {
+                let first = prompt_hidden("Password: ")?;
+                let again = prompt_hidden("Again: ")?;
+                if first != again {
+                    bail!("the passwords differ");
+                }
+                if first.is_empty() {
+                    bail!("empty password");
+                }
+                first
+            } else {
+                let mut input = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut input)
+                    .context("reading stdin")?;
+                password_from_input(&input)?.to_owned()
+            };
+            println!("{}", ircu3_host::auth::hash_password(&password)?);
         }
         Command::Serve(path) => {
             tracing_subscriber::fmt()

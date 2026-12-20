@@ -41,8 +41,8 @@ layout_file = "/var/lib/ircu3-admin/layout.json"
 # A session ends after this many minutes without a request (1 to 720), and after 12 hours in any case.
 # session_idle_minutes = 30
 
-# Who may sign in, one table each. `password` is an argon2id hash: `ircu3-admin hash-password`, type the password,
-# then Ctrl-D. `role`: "admin" (everything) or "viewer" (looks only; no audit log, no user list).
+# Who may sign in, one table each. `password` is an argon2id hash: run `ircu3-admin hash-password` and type the
+# password twice. `role`: "admin" (everything) or "viewer" (looks only; no audit log, no user list).
 # Without any [[user]] there is no sign-in at all: allowed only on a loopback `listen` with read_only = true.
 [[user]]
 name = "alice"
