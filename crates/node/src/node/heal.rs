@@ -529,11 +529,13 @@ impl Node {
         let groups = self.split.groups(self.me.server, self.liveness.reachable());
         // Heal damping: a server cut off again and again is taken back only after its hold.
         let hold_ms = self.heal_hold_ms();
-        let settle_ms = self.cfg.merge_settle_ms.max(hold_ms);
         let damped = hold_ms > self.cfg.merge_settle_ms;
-        let settled = self
-            .split
-            .divergence_settled(self.now.mono_ns, settle_ms, &groups, damped);
+        let settled = self.split.divergence_settled(
+            self.now.mono_ns,
+            self.cfg.merge_settle_ms,
+            hold_ms,
+            &groups,
+        );
         // A held heal that another side has started anyway (its hold ran out first) is joined once the groups stood
         // apart for the merge settle time: holds run on each side's own clock, and an attempt only one side takes part
         // in cannot succeed.

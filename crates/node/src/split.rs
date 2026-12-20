@@ -190,6 +190,10 @@ pub(crate) struct Split {
     /// The branch side the divergence timer was started under ([`Split::note_branch_side`]).
     #[serde(default)]
     timer_side: Option<BTreeSet<ServerId>>,
+    /// Heal damping: the servers in reach while the groups stand apart, and since when they did; a branch side that
+    /// only shrinks leaves it running ([`Split::note_branch_side`]).
+    #[serde(default)]
+    apart: Option<(BTreeSet<ServerId>, u64)>,
 }
 
 /// When a server was out of the visible set within the onset window ([`Split::partition_due`]).
@@ -759,12 +763,25 @@ impl Split {
 
     /// The branch side is `side` now (`None`: never partitioned). A change (a Partition, a heal's Merge or a growth
     /// checkpoint; not a plain checkpoint) restarts the divergence timer: the groups seen while the servers apply it are no settled divergence,
-    /// even where they hold the same servers as before.
+    /// even where they hold the same servers as before. A side that only shrinks (a Partition) leaves a hold of heal
+    /// damping running ([`Split::divergence_settled`]): the servers it cuts off were apart already, and the hold
+    /// waits out servers dropping out of reach and coming back, not this side catching up with a split that stands.
+    /// A side that takes servers in (a Merge, a growth checkpoint) restarts the hold too.
     pub(crate) fn note_branch_side(&mut self, side: Option<&BTreeSet<ServerId>>) {
-        if self.timer_side.as_ref() != side {
-            self.timer_side = side.cloned();
-            self.diverged = None;
+        if self.timer_side.as_ref() == side {
+            return;
         }
+        // `None` is the whole network: any side shrinks it.
+        let shrinks = match (self.timer_side.as_ref(), side) {
+            (None, Some(_)) => true,
+            (Some(before), Some(after)) => after.is_subset(before),
+            (_, None) => false,
+        };
+        if !shrinks {
+            self.apart = None;
+        }
+        self.timer_side = side.cloned();
+        self.diverged = None;
     }
 
     /// How long the groups have stood apart (as [`Split::divergence_settled`] last compared them), in ms; 0 while they
@@ -775,28 +792,39 @@ impl Split {
             .map_or(0, |(_, since)| now_ns.saturating_sub(*since) / 1_000_000)
     }
 
-    /// Whether `groups` (two or more branches) have stood unchanged for `settle_ms`. Fewer than two branches
-    /// clears the timer.
+    /// Whether `groups` (two or more branches) have stood unchanged for `settle_ms`, and, while heal damping holds
+    /// this heal (`hold_ms` above `settle_ms`, [`Split::heal_hold_ms`]), the same servers stood apart for `hold_ms`.
+    /// Fewer than two branches clears both timers.
     ///
-    /// `damped`: heal damping holds this heal ([`Split::heal_hold_ms`]). The groups count as unchanged while the same
-    /// servers stay in reach, whatever branches they report: the checkpoints the branch leaders take meanwhile are
-    /// each a new branch, which a side's servers apply one after another (so for a while the side spans two branches,
-    /// seen from anywhere), and they must not restart the hold. What the hold waits out is servers dropping out of
-    /// reach and coming back.
+    /// While damped the groups count as unchanged while the same servers stay in reach, whatever branches they
+    /// report: the checkpoints the branch leaders take meanwhile are each a new branch, which a side's servers apply
+    /// one after another (so for a while the side spans two branches, seen from anywhere), and they must not restart
+    /// the hold. What the hold waits out is servers dropping out of reach and coming back. A change of the branch
+    /// side restarts the settle time ([`Split::note_branch_side`]), and the hold only if the side takes servers in.
     pub(crate) fn divergence_settled(
         &mut self,
         now_ns: u64,
         settle_ms: u64,
+        hold_ms: u64,
         groups: &Groups,
-        damped: bool,
     ) -> bool {
         if groups.len() < 2 {
             self.diverged = None;
+            self.apart = None;
             return false;
         }
+        let damped = hold_ms > settle_ms;
+        let servers = |g: &Groups| g.values().flatten().copied().collect::<BTreeSet<_>>();
+        let reach = servers(groups);
+        let apart_since = match &self.apart {
+            Some((s, since)) if *s == reach => *since,
+            _ => {
+                self.apart = Some((reach, now_ns));
+                now_ns
+            }
+        };
         let same = |g: &Groups| {
             if damped {
-                let servers = |g: &Groups| g.values().flatten().copied().collect::<BTreeSet<_>>();
                 servers(g) == servers(groups)
             } else {
                 g == groups
@@ -809,7 +837,9 @@ impl Split {
                 now_ns
             }
         };
-        now_ns.saturating_sub(since) >= settle_ms.saturating_mul(1_000_000)
+        let stood =
+            |since: u64, ms: u64| now_ns.saturating_sub(since) >= ms.saturating_mul(1_000_000);
+        stood(since, settle_ms) && (!damped || stood(apart_since, hold_ms))
     }
 
     // ---- Offers ----
@@ -2123,21 +2153,21 @@ mod tests {
     fn divergence_must_stand_for_the_settle_time() {
         let mut s = Split::default();
         let one = Groups::from([(None, ids(&[1, 2]))]);
-        assert!(!s.divergence_settled(0, 2_000, &one, false));
+        assert!(!s.divergence_settled(0, 2_000, 0, &one));
         let two = Groups::from([(Some((o(1), 1)), ids(&[1])), (Some((o(2), 1)), ids(&[2]))]);
-        assert!(!s.divergence_settled(0, 2_000, &two, false));
-        assert!(!s.divergence_settled(1_999 * MS, 2_000, &two, false));
-        assert!(s.divergence_settled(2_000 * MS, 2_000, &two, false));
-        assert!(!s.divergence_settled(2_100 * MS, 2_000, &one, false));
-        assert!(!s.divergence_settled(2_200 * MS, 2_000, &two, false));
+        assert!(!s.divergence_settled(0, 2_000, 0, &two));
+        assert!(!s.divergence_settled(1_999 * MS, 2_000, 0, &two));
+        assert!(s.divergence_settled(2_000 * MS, 2_000, 0, &two));
+        assert!(!s.divergence_settled(2_100 * MS, 2_000, 0, &one));
+        assert!(!s.divergence_settled(2_200 * MS, 2_000, 0, &two));
         // Held by heal damping: a checkpoint (a new branch of the same servers) does not restart the timer.
         let checkpointed =
             Groups::from([(Some((o(1), 2)), ids(&[1])), (Some((o(2), 1)), ids(&[2]))]);
-        assert!(!s.divergence_settled(3_000 * MS, 15_000, &two, true));
-        assert!(!s.divergence_settled(10_000 * MS, 15_000, &checkpointed, true));
-        assert!(s.divergence_settled(17_200 * MS, 15_000, &checkpointed, true));
+        assert!(!s.divergence_settled(3_000 * MS, 2_000, 15_000, &two));
+        assert!(!s.divergence_settled(10_000 * MS, 2_000, 15_000, &checkpointed));
+        assert!(s.divergence_settled(17_200 * MS, 2_000, 15_000, &checkpointed));
         assert!(
-            !s.divergence_settled(17_300 * MS, 2_000, &checkpointed, false),
+            !s.divergence_settled(17_300 * MS, 2_000, 0, &checkpointed),
             "not damped: a new branch restarts it"
         );
     }
@@ -2150,19 +2180,19 @@ mod tests {
             (Some((o(1), 1)), ids(&[1, 2, 3])),
             (Some((o(9), 1)), ids(&[9])),
         ]);
-        assert!(!s.divergence_settled(0, 15_000, &held, true));
+        assert!(!s.divergence_settled(0, 2_000, 15_000, &held));
         // The leader took a checkpoint that server 3 has not applied yet: the side spans two branches for a while.
         let applying = Groups::from([
             (Some((o(1), 1)), ids(&[3])),
             (Some((o(1), 2)), ids(&[1, 2])),
             (Some((o(9), 1)), ids(&[9])),
         ]);
-        assert!(!s.divergence_settled(5_000 * MS, 15_000, &applying, true));
+        assert!(!s.divergence_settled(5_000 * MS, 2_000, 15_000, &applying));
         let after = Groups::from([
             (Some((o(1), 2)), ids(&[1, 2, 3])),
             (Some((o(9), 1)), ids(&[9])),
         ]);
-        assert!(s.divergence_settled(15_000 * MS, 15_000, &after, true));
+        assert!(s.divergence_settled(15_000 * MS, 2_000, 15_000, &after));
         // This node's own checkpoint (its branch changes, its side does not) does not restart it either.
         s.on_branch(Some((o(1), 3)));
         s.note_branch_side(Some(&ids(&[1, 2, 3])));
@@ -2170,26 +2200,62 @@ mod tests {
             (Some((o(1), 3)), ids(&[1, 2, 3])),
             (Some((o(9), 1)), ids(&[9])),
         ]);
-        assert!(s.divergence_settled(15_500 * MS, 15_000, &own, true));
+        assert!(s.divergence_settled(15_500 * MS, 2_000, 15_000, &own));
         // A server coming into reach restarts it.
         let grown = Groups::from([
             (Some((o(1), 2)), ids(&[1, 2, 3])),
             (Some((o(9), 1)), ids(&[8, 9])),
         ]);
-        assert!(!s.divergence_settled(16_000 * MS, 15_000, &grown, true));
+        assert!(!s.divergence_settled(16_000 * MS, 2_000, 15_000, &grown));
         // So does a server going out of reach.
-        assert!(s.divergence_settled(31_000 * MS, 15_000, &grown, true));
+        assert!(s.divergence_settled(31_000 * MS, 2_000, 15_000, &grown));
         let lost = Groups::from([
             (Some((o(1), 2)), ids(&[1, 2])),
             (Some((o(9), 1)), ids(&[8, 9])),
         ]);
-        assert!(!s.divergence_settled(32_000 * MS, 15_000, &lost, true));
+        assert!(!s.divergence_settled(32_000 * MS, 2_000, 15_000, &lost));
         // A heal's Merge (the side changes) restarts it, even while the same servers stay in reach.
-        assert!(s.divergence_settled(47_000 * MS, 15_000, &lost, true));
+        assert!(s.divergence_settled(47_000 * MS, 2_000, 15_000, &lost));
         assert_eq!(s.diverged_ms(47_000 * MS), 15_000);
         s.note_branch_side(Some(&ids(&[1, 2, 8, 9])));
         assert_eq!(s.diverged_ms(47_000 * MS), 0);
-        assert!(!s.divergence_settled(48_000 * MS, 15_000, &lost, true));
+        assert!(!s.divergence_settled(48_000 * MS, 2_000, 15_000, &lost));
+    }
+
+    #[test]
+    fn a_damped_hold_runs_on_when_the_side_shrinks_and_restarts_when_it_grows() {
+        let mut s = Split::default();
+        // A cut-off ended before this side partitioned: its branch side still names everyone.
+        s.note_branch_side(Some(&ids(&[1, 2, 8, 9])));
+        let apart = Groups::from([
+            (Some((o(1), 1)), ids(&[1, 2])),
+            (Some((o(8), 1)), ids(&[8, 9])),
+        ]);
+        assert!(!s.divergence_settled(0, 2_000, 15_000, &apart));
+        assert!(s.divergence_settled(15_000 * MS, 2_000, 15_000, &apart));
+        // Only then it partitions the far side off (it heard that side's offer): the settle time starts over, the
+        // hold does not.
+        s.on_branch(Some((o(1), 2)));
+        s.note_branch_side(Some(&ids(&[1, 2])));
+        let partitioned = Groups::from([
+            (Some((o(1), 2)), ids(&[1, 2])),
+            (Some((o(8), 1)), ids(&[8, 9])),
+        ]);
+        assert_eq!(s.diverged_ms(15_000 * MS), 0);
+        assert!(!s.divergence_settled(15_500 * MS, 2_000, 15_000, &partitioned));
+        assert!(!s.divergence_settled(17_400 * MS, 2_000, 15_000, &partitioned));
+        assert!(s.divergence_settled(17_500 * MS, 2_000, 15_000, &partitioned));
+        // From a never partitioned branch (the whole network) too.
+        let mut s = Split::default();
+        assert!(!s.divergence_settled(0, 2_000, 15_000, &apart));
+        s.note_branch_side(Some(&ids(&[1, 2])));
+        assert!(!s.divergence_settled(15_000 * MS, 2_000, 15_000, &partitioned));
+        assert!(s.divergence_settled(17_000 * MS, 2_000, 15_000, &partitioned));
+        // A side that takes servers in restarts the hold, even with the same servers in reach.
+        s.note_branch_side(Some(&ids(&[1, 2, 8])));
+        assert!(!s.divergence_settled(20_000 * MS, 2_000, 15_000, &partitioned));
+        assert!(!s.divergence_settled(34_999 * MS, 2_000, 15_000, &partitioned));
+        assert!(s.divergence_settled(35_000 * MS, 2_000, 15_000, &partitioned));
     }
 
     #[test]

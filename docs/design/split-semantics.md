@@ -588,7 +588,12 @@ notice a server was gone and take it back.
   hold lasts the branch leaders checkpoint as usual (finality and memory keep moving), and the groups count as
   unchanged while the same servers stay in reach, whatever branches they report: a checkpoint is a new branch, which
   a side's servers apply one after another, and neither that nor the leader's own branch change restarts the hold.
-  A change of the branch side (a `Partition`, a heal's `Merge`) does restart it. The count is per incarnation (a
+  A change of the branch side restarts the merge settle time; it restarts the hold only when the side takes servers
+  in (a heal's `Merge`, a growth checkpoint). A side that only shrinks (a `Partition`) leaves the hold running: the
+  servers it cuts off stood apart already. This matters when a short cut-off ends after one side partitioned and
+  before the other did: the other side partitions only on hearing the first side's offer, after the holds ran out,
+  and that `Partition` used to restart its hold, so the first side's offer ran out meanwhile and the failed heal held
+  both sides back once more (up to twice the hold in all). The count is per incarnation (a
   restarted server starts afresh), and a node whose heal is only held does not count as stranded until the hold has
   passed. Each node counts the cut-offs it sees itself, so the sides of a heal may hold for different times: a side
   still held joins an attempt another side started (an offer it first heard after its own last failed heal, and within
@@ -659,13 +664,15 @@ the server is heard again; at once after a goodbye, from any neighbour; not afte
 damping counting Ping timeouts), `split.rs` units (each server's own onset timer, a flickering server not holding back
 a silent one's split, a server out most of the time split off, a side holding only linked servers, an unconfirmed
 silence not due but still counted, the heal damping
-schedule, a damped hold running on through checkpoints and restarting on a side change, the failed-heal hold and
+schedule, a damped hold running on through checkpoints and a side that shrinks and restarting on one that grows, the failed-heal hold and
 joining another side's attempt, `Netsplit` retries), `tests/split.rs` (a stale burst of beacons does not split off
 a server no staler than the rest, nor one heard of only through what it relays); sim
 `lag.rs` (a hub with 50 % loss never splits off a server the rest hears; no split `QUIT` for any impairment under 180 s: a 2.5 s stall, 5 % and 20-50 % loss, 0/5 s alternating
 latency, 60 s and 120 s black holes, minutes of latency up to 120 s; exactly one netsplit and one netjoin per watcher
 for a 200 s or 300 s black hole; W and checkpoints moving throughout, also under a link flickering around the
-timeouts and a slow reader) and `p10_lag.rs` (the tree sees no `Q` in
+timeouts and a slow reader), `heal_damping.rs` (hub1 and a protocol 4 service member cut off for 10 s every 3 minutes:
+each heal within its hold plus a few seconds, also when only one side partitioned before the cut ended) and
+`p10_lag.rs` (the tree sees no `Q` in
 stage 1; the gateway waits for a settled lease before it relinks).
 
 ### State encoding
