@@ -26,7 +26,7 @@
 //! notice that it is disabled; with `HIS_LINKS` LINKS answers `365` (echoing its first parameter) and that notice.
 //! An operator on this server sees through both (IRCu's `IsAnOper` checks).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ircu3_core::ids::ServerId;
 use ircu3_core::rules::{casefold_rfc1459, mask_matches_folded};
@@ -219,6 +219,42 @@ pub(crate) fn p10_tree(server: &Server) -> Vec<P10Entry> {
         }
     }
     out
+}
+
+/// The walk LINKS shows: breadth-first from this server over the up links between online servers, neighbours by
+/// member name; per server (by the index of `mesh.servers`) its hops and the previous server on the path (itself for
+/// this server), `None` for one the walk does not reach.
+pub(crate) fn walk(server: &Server, mesh: &Mesh) -> Vec<Option<(u32, usize)>> {
+    let me = server.node().origin().server;
+    let n = mesh.servers.len();
+    // Breadth-first over the up links between online servers, neighbours by member name (servers are in name order
+    // within each role; sort the neighbour lists by name).
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for l in mesh.links.iter().filter(|l| l.up) {
+        if mesh.servers[l.a].online && mesh.servers[l.b].online {
+            adj[l.a].push(l.b);
+            adj[l.b].push(l.a);
+        }
+    }
+    for list in &mut adj {
+        list.sort_by(|&a, &b| mesh.servers[a].name.cmp(&mesh.servers[b].name));
+    }
+    let mut hops: Vec<Option<(u32, usize)>> = vec![None; n];
+    let mut queue = VecDeque::new();
+    if let Some(root) = mesh.ids.iter().position(|&id| id == me) {
+        hops[root] = Some((0, root));
+        queue.push_back(root);
+        while let Some(cur) = queue.pop_front() {
+            let (h, _) = hops[cur].unwrap_or((0, cur));
+            for &next in &adj[cur] {
+                if hops[next].is_none() {
+                    hops[next] = Some((h + 1, cur));
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    hops
 }
 
 /// `mask` (if any) matches the client-facing name `name`.

@@ -14,11 +14,7 @@ impl Node {
     /// Everything the admin API serves as `/state`.
     pub fn snapshot(&self) -> NodeSnapshot {
         let state = self.log.state();
-        let reachable = self.liveness.reachable_at(
-            self.now.mono_ns,
-            self.me.server,
-            self.cfg.reachability_timeout_ms,
-        );
+        let reachable = self.reachable();
         let mesh = self.mesh_servers(&reachable);
         NodeSnapshot {
             server_name: self.cfg.server_name.clone(),
@@ -34,18 +30,7 @@ impl Node {
             watermark: self.buffer.last_watermark,
             frontier: self.buffer.last_frontier,
             reachable: reachable.iter().copied().collect(),
-            links: self
-                .links
-                .iter()
-                .map(|(&link, l)| LinkInfo {
-                    link,
-                    peer: l.peer,
-                    peer_incarnation: l.hello.as_ref().map(|h| h.incarnation),
-                    established: l.hello.is_some(),
-                    protocol: l.decoder.version().map(|v| v.0),
-                    established_ms: l.established_wall_ms.filter(|_| l.hello.is_some()),
-                })
-                .collect(),
+            links: self.link_infos(),
             counters: self.counters(),
             phase: self.phase,
             base_frontier: self.log.base_frontier(),
@@ -62,6 +47,37 @@ impl Node {
             p10_link: self.p10_link_gate(self.now),
             link_holds: self.link_holds(),
         }
+    }
+
+    /// The servers reachable now (this one included), as `snapshot` reports them.
+    pub fn reachable(&self) -> BTreeSet<ServerId> {
+        self.liveness.reachable_at(
+            self.now.mono_ns,
+            self.me.server,
+            self.cfg.reachability_timeout_ms,
+        )
+    }
+
+    /// This node's links, as `snapshot` reports them.
+    pub fn link_infos(&self) -> Vec<LinkInfo> {
+        self.links
+            .iter()
+            .map(|(&link, l)| LinkInfo {
+                link,
+                peer: l.peer,
+                peer_incarnation: l.hello.as_ref().map(|h| h.incarnation),
+                established: l.hello.is_some(),
+                protocol: l.decoder.version().map(|v| v.0),
+                established_ms: l.established_wall_ms.filter(|_| l.hello.is_some()),
+            })
+            .collect()
+    }
+
+    /// Ms since server `server`'s latest beacon arrived; `None` for one never heard (and this node).
+    pub fn heard_ms_ago(&self, server: ServerId) -> Option<u64> {
+        self.liveness
+            .heard(server)
+            .map(|h| self.now.mono_ns.saturating_sub(h.at_mono_ns) / 1_000_000)
     }
 
     /// Every member, heard server and this node, as heard through beacon digests (the `/summary` mesh
@@ -107,10 +123,7 @@ impl Node {
                     name: self.network.member_by_id(s).map(|m| m.name.clone()),
                     incarnation: origin.map(|o| o.incarnation),
                     reachable: reachable.contains(&s),
-                    heard_ms_ago: self
-                        .liveness
-                        .heard(s)
-                        .map(|h| self.now.mono_ns.saturating_sub(h.at_mono_ns) / 1_000_000),
+                    heard_ms_ago: self.heard_ms_ago(s),
                     interval_ms: entry.and_then(|e| e.report.as_ref()).map(|r| r.interval_ms),
                     branch: entry.and_then(|e| e.beacon.branch),
                     max_rules_version: entry.map(|e| e.beacon.max_rules_version),

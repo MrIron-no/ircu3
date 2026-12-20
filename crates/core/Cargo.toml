@@ -13,11 +13,12 @@ postcard.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
 ed25519-dalek.workspace = true
+# The field-by-field network config diff (`netdiff`) compares configs in their JSON forms.
+serde_json.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 rmp-serde.workspace = true
-serde_json.workspace = true
 
 [features]
 default = []

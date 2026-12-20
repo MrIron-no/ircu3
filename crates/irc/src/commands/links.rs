@@ -3,11 +3,9 @@
 //! IRCu's operator-only `hunt_server_cmd` (`481`, `402`), answered here or by that server over the mesh
 //! ([`crate::remote`]).
 
-use std::collections::VecDeque;
-
 use crate::commands::common::hunt_query;
 use crate::commands::query::SERVER_INFO;
-use crate::commands::servers::{disabled, mask_matches_name, mesh, p10_tree};
+use crate::commands::servers::{disabled, mask_matches_name, mesh, p10_tree, walk};
 use crate::line::IrcLine;
 use crate::numeric;
 use crate::remote::ServerQuery;
@@ -45,35 +43,8 @@ pub(crate) fn handle(server: &mut Server, conn: ConnId, line: &IrcLine) {
 pub(crate) fn report(server: &Server, nick: &str, mask: Option<&str>) -> Vec<IrcLine> {
     let s = &server.config().server_name;
     let mesh = mesh(server);
-    let me = server.node().origin().server;
     let n = mesh.servers.len();
-    // Breadth-first over the up links between online servers, neighbours by member name (servers are in name order
-    // within each role; sort the neighbour lists by name).
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for l in mesh.links.iter().filter(|l| l.up) {
-        if mesh.servers[l.a].online && mesh.servers[l.b].online {
-            adj[l.a].push(l.b);
-            adj[l.b].push(l.a);
-        }
-    }
-    for list in &mut adj {
-        list.sort_by(|&a, &b| mesh.servers[a].name.cmp(&mesh.servers[b].name));
-    }
-    let mut hops: Vec<Option<(u32, usize)>> = vec![None; n];
-    let mut queue = VecDeque::new();
-    if let Some(root) = mesh.ids.iter().position(|&id| id == me) {
-        hops[root] = Some((0, root));
-        queue.push_back(root);
-        while let Some(cur) = queue.pop_front() {
-            let (h, _) = hops[cur].unwrap_or((0, cur));
-            for &next in &adj[cur] {
-                if hops[next].is_none() {
-                    hops[next] = Some((h + 1, cur));
-                    queue.push_back(next);
-                }
-            }
-        }
-    }
+    let hops = walk(server, &mesh);
     let mut entries: Vec<(String, String, u32)> = (0..n)
         .filter(|&i| mesh.servers[i].online)
         .map(|i| {

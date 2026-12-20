@@ -110,3 +110,53 @@ fn texts() {
         "Network config version 4 applied; members removed: h4 h5"
     );
 }
+
+/// The network config notices (`server/config_notice.rs`): applied from the log, adopted at a merge, applied without
+/// its event (a snapshot), with one or several dangerous changes; a refusal and a halt.
+#[test]
+fn network_config_change_texts() {
+    use text::ConfigSource;
+    assert_eq!(
+        text::config_changed(
+            1797776817549,
+            ConfigSource::Proposed("hub1.testnet"),
+            "545356e4dad4",
+            3,
+            &[]
+        ),
+        "Network config version 1797776817549 applied (head 545356e4dad4, proposed at hub1.testnet): 3 changes"
+    );
+    assert_eq!(
+        text::config_changed(
+            1797779000000,
+            ConfigSource::Proposed("hub2.testnet"),
+            "0b1c2d3e4f50",
+            2,
+            &["member tap.testnet removed"]
+        ),
+        "Network config version 1797779000000 applied (head 0b1c2d3e4f50, proposed at hub2.testnet): 2 changes, \
+         DANGER: member tap.testnet removed"
+    );
+    assert_eq!(
+        text::config_changed(1797779000000, ConfigSource::Merge, "0b1c2d3e4f50", 2, &[]),
+        "Network config version 1797779000000 adopted at merge (head 0b1c2d3e4f50): 2 changes"
+    );
+    assert_eq!(
+        text::config_changed(
+            7,
+            ConfigSource::Applied,
+            "0b1c2d3e4f50",
+            1,
+            &["member tap.testnet removed", "admin_key changed"]
+        ),
+        "Network config version 7 applied (head 0b1c2d3e4f50): 1 change, DANGER: member tap.testnet removed, +1 more"
+    );
+    assert_eq!(
+        text::config_refused(5, "hub2.testnet", "bad signature"),
+        "Network config version 5 proposed at hub2.testnet not applied: bad signature"
+    );
+    assert_eq!(
+        text::config_halted(5, "0b1c2d3e4f50", "network config chain does not verify"),
+        "Network config version 5 (head 0b1c2d3e4f50) not applied: halted: network config chain does not verify"
+    );
+}

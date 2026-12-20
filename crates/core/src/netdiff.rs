@@ -11,8 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use ircu3_core::netconfig::{NetConfig, NetMember, NetRole};
-use ircu3_core::oper::{OperClass, OperScope};
+use crate::encoding::hex32;
+use crate::netconfig::{NetConfig, NetMember, NetRole};
+use crate::oper::{OperClass, OperScope};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -26,6 +27,16 @@ pub struct ConfigDiff {
 impl ConfigDiff {
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
+    }
+
+    /// The changes other than the version, which every new config changes: what an operator notice counts.
+    pub fn content_changes(&self) -> usize {
+        self.changes.iter().filter(|c| c.path != "version").count()
+    }
+
+    /// The [`Level::Danger`] warnings, in the order found.
+    pub fn dangers(&self) -> impl Iterator<Item = &Warning> {
+        self.warnings.iter().filter(|w| w.level == Level::Danger)
     }
 }
 
@@ -54,6 +65,10 @@ pub enum ChangeKind {
 pub struct Warning {
     pub level: Level,
     pub message: String,
+    /// The change in a few words, for one-line operator notices, e.g. `member leaf3.testnet removed` (members by
+    /// their client-facing names). Not part of the admin API's JSON.
+    #[serde(skip)]
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -73,6 +88,7 @@ pub fn diff(base: &NetConfig, new: &NetConfig) -> ConfigDiff {
         d.scalar("name", json!(base.name), json!(new.name));
         d.warn(
             Level::Danger,
+            "network name changed".into(),
             format!(
                 "the network name changes from {:?} to {:?}: every member refuses a config of another network",
                 base.name, new.name
@@ -82,14 +98,15 @@ pub fn diff(base: &NetConfig, new: &NetConfig) -> ConfigDiff {
     if base.admin_key != new.admin_key {
         d.scalar(
             "admin_key",
-            json!(hex::encode(base.admin_key)),
-            json!(hex::encode(new.admin_key)),
+            json!(hex32(&base.admin_key)),
+            json!(hex32(&new.admin_key)),
         );
         d.warn(
             Level::Danger,
+            "admin_key changed".into(),
             format!(
                 "admin_key changes: the next config must be signed by key {}, not by the key that signs this one",
-                hex::encode(new.admin_key)
+                hex32(&new.admin_key)
             ),
         );
     }
@@ -171,8 +188,12 @@ impl Differ {
         });
     }
 
-    fn warn(&mut self, level: Level, message: String) {
-        self.out.warnings.push(Warning { level, message });
+    fn warn(&mut self, level: Level, summary: String, message: String) {
+        self.out.warnings.push(Warning {
+            level,
+            message,
+            summary,
+        });
     }
 
     fn scalar(&mut self, path: &str, before: Value, after: Value) {
@@ -257,6 +278,7 @@ impl Differ {
                 self.push(path, ChangeKind::Removed, Some(value(b)), None);
                 self.warn(
                     Level::Danger,
+                    format!("member {} removed", shown(base, &b.name)),
                     format!(
                         "member {} (id {}) is removed: its users are dropped and the server is excluded from the \
                          network",
@@ -269,6 +291,7 @@ impl Differ {
             if b.cert_sha256 != a.cert_sha256 || b.key_sha256 != a.key_sha256 {
                 self.warn(
                     Level::Caution,
+                    format!("member {} re-pinned", shown(new, &a.name)),
                     format!(
                         "member {} is re-pinned: it links only with a certificate matching the new pins",
                         name(a)
@@ -278,6 +301,12 @@ impl Differ {
             if b.role != a.role {
                 self.warn(
                     Level::Caution,
+                    format!(
+                        "member {} role {} -> {}",
+                        shown(new, &a.name),
+                        role(b.role),
+                        role(a.role)
+                    ),
                     format!(
                         "member {} changes role from {} to {}: it must run the program of its new role",
                         name(a),
@@ -300,6 +329,11 @@ impl Differ {
         if base.total_votes() != new.total_votes() {
             self.warn(
                 Level::Caution,
+                format!(
+                    "vote total {} -> {}",
+                    base.total_votes(),
+                    new.total_votes()
+                ),
                 format!(
                     "the vote total changes from {} to {}: check that the servers that link now still hold more \
                      than half of the votes",
@@ -336,6 +370,7 @@ impl Differ {
             );
             self.warn(
                 Level::Caution,
+                format!("link {gone} removed"),
                 format!("link {gone} is removed: those two servers no longer link directly"),
             );
         }
@@ -377,13 +412,18 @@ impl Differ {
             if after == Value::Bool(true) {
                 self.warn(
                     Level::Caution,
+                    format!("feature {name} on"),
                     format!(
                         "feature {name} is switched on: a server whose build does not know it cannot read this \
                          config; upgrade every server first"
                     ),
                 );
             } else {
-                self.warn(Level::Caution, format!("feature {name} is switched off"));
+                self.warn(
+                    Level::Caution,
+                    format!("feature {name} off"),
+                    format!("feature {name} is switched off"),
+                );
             }
         }
     }
@@ -434,12 +474,14 @@ impl Differ {
         match (base.p10.as_deref(), new.p10.as_deref()) {
             (Some(_), None) => self.warn(
                 Level::Danger,
+                "P10 border removed".into(),
                 "the P10 border is removed: the link to the P10 network closes and its users and channels \
                  leave the mesh"
                     .into(),
             ),
             (Some(b), Some(a)) if b.gateway != a.gateway => self.warn(
                 Level::Caution,
+                format!("P10 gateway {} -> {}", b.gateway, a.gateway),
                 format!(
                     "the P10 gateway moves from {} to {}: the P10 link is closed and made again from the new \
                      gateway",
@@ -471,6 +513,11 @@ fn class_view(config: &NetConfig, class: &OperClass) -> Value {
     json!({ "privs": privs, "scope": scope })
 }
 
+/// A member's client-facing name in `config`'s network.
+fn shown(config: &NetConfig, member: &str) -> String {
+    crate::netconfig::client_server_name(member, &config.name)
+}
+
 fn role(r: NetRole) -> &'static str {
     match r {
         NetRole::Hub => "hub",
@@ -482,9 +529,9 @@ fn role(r: NetRole) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use ircu3_core::ids::ServerId;
-    use ircu3_core::netconfig::{NetLink, NetQuorum};
-    use ircu3_core::privs::Priv;
+    use crate::ids::ServerId;
+    use crate::netconfig::{NetLink, NetQuorum};
+    use crate::privs::Priv;
 
     use super::*;
 
@@ -519,7 +566,7 @@ mod tests {
             quorum: NetQuorum::default(),
             settings: Default::default(),
             nick_jupes: vec!["X".into(), "W".into()],
-            oper_classes: ircu3_core::oper::default_oper_classes(),
+            oper_classes: crate::oper::default_oper_classes(),
             p10: None,
             registration_checks: Vec::new(),
             sline: None,
@@ -595,6 +642,14 @@ mod tests {
         assert!(warned(&d, Level::Danger, "member leaf3 (id 3) is removed"));
         assert!(warned(&d, Level::Caution, "link hub1~leaf3 is removed"));
         assert!(render(&d).contains("DANGER: member leaf3"));
+        // What an operator notice says of it: the count without the version, the dangers in a few words.
+        assert_eq!(d.content_changes(), 2);
+        let dangers: Vec<&str> = d.dangers().map(|w| w.summary.as_str()).collect();
+        assert_eq!(dangers, ["member leaf3.testnet removed"]);
+        let mut bumped = new.clone();
+        bumped.version = 2;
+        let d = diff(&base(), &bumped);
+        assert_eq!((d.changes.len(), d.content_changes()), (3, 2));
     }
 
     #[test]
@@ -650,8 +705,10 @@ mod tests {
                 ("admin_key", ChangeKind::Changed)
             ]
         );
-        assert!(warned(&d, Level::Danger, &hex::encode([2u8; 32])));
+        assert!(warned(&d, Level::Danger, &hex32(&[2u8; 32])));
         assert!(warned(&d, Level::Danger, "network name changes"));
+        let dangers: Vec<&str> = d.dangers().map(|w| w.summary.as_str()).collect();
+        assert_eq!(dangers, ["network name changed", "admin_key changed"]);
     }
 
     #[test]
@@ -742,8 +799,8 @@ mod tests {
     #[test]
     fn optional_tables_and_keyed_lists() {
         let mut new = base();
-        new.sline = Some(ircu3_core::sline::SlineConfig::default());
-        new.services = vec![ircu3_core::service::ServiceGrant::new("x", &[])];
+        new.sline = Some(crate::sline::SlineConfig::default());
+        new.services = vec![crate::service::ServiceGrant::new("x", &[])];
         let d = diff(&base(), &new);
         assert_eq!(
             paths(&d),
@@ -753,7 +810,7 @@ mod tests {
             ]
         );
         let mut changed = new.clone();
-        changed.sline = Some(ircu3_core::sline::SlineConfig {
+        changed.sline = Some(crate::sline::SlineConfig {
             hold_timeout: 30,
             hold_timeout_block: true,
         });
@@ -778,9 +835,9 @@ mod tests {
 
     #[test]
     fn p10_gateway_move_and_removal_warn() {
-        let p10 = ircu3_core::p10::P10Config {
+        let p10 = crate::p10::P10Config {
             name: "mesh.example.net".into(),
-            numeric: ircu3_core::p10::ServerNumeric(1),
+            numeric: crate::p10::ServerNumeric(1),
             description: "the mesh".into(),
             gateway: "gw1".into(),
             oper_class: "oper".into(),
@@ -793,7 +850,7 @@ mod tests {
         let mut old = base();
         old.p10 = Some(Box::new(p10.clone()));
         let mut moved = old.clone();
-        moved.p10 = Some(Box::new(ircu3_core::p10::P10Config {
+        moved.p10 = Some(Box::new(crate::p10::P10Config {
             gateway: "gw2".into(),
             ..p10
         }));
@@ -803,6 +860,7 @@ mod tests {
         let d = diff(&old, &base());
         assert_eq!(paths(&d), [("p10", ChangeKind::Removed)]);
         assert!(warned(&d, Level::Danger, "P10 border is removed"));
+        assert_eq!(d.warnings[0].summary, "P10 border removed");
     }
 
     #[test]
@@ -814,5 +872,6 @@ mod tests {
         assert_eq!(v["changes"][0]["kind"], "removed");
         assert_eq!(v["changes"][0]["after"], Value::Null);
         assert_eq!(v["warnings"][0]["level"], "danger");
+        assert!(v["warnings"][0].get("summary").is_none(), "notices only");
     }
 }

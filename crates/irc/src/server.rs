@@ -102,6 +102,7 @@ use crate::whowas::{UserNow, Whowas};
 mod account_lookup;
 mod bans;
 mod border;
+pub(crate) mod config_notice;
 pub(crate) mod delivery;
 mod flood;
 pub(crate) mod handover;
@@ -933,6 +934,10 @@ pub struct Server {
     /// What the last server notice observation saw (`server/notices.rs`).
     #[serde(default)]
     seen: notices::MeshSeen,
+    /// The network config last noticed (`server/config_notice.rs`). Not handed over: [`Server::restore`] takes the
+    /// config the node holds.
+    #[serde(skip)]
+    config_seen: config_notice::ConfigSeen,
     /// Whether some local client has a server notice mask; `None`: not known (recomputed when asked). Reset whenever
     /// a client's modes change or a client goes.
     #[serde(skip)]
@@ -1026,6 +1031,7 @@ impl Server {
         cfg.server_name = own_server_name(&node_cfg);
         let (node, node_out) = Node::new(node_cfg, incarnation, now);
         let was_ready = node.ready();
+        let config_seen = config_notice::ConfigSeen::of(node.state(), node.halted().is_some());
         let mut server = Server {
             node,
             cfg,
@@ -1061,6 +1067,7 @@ impl Server {
             whowas: Whowas::default(),
             lookups_in_flight: 0,
             seen: notices::MeshSeen::default(),
+            config_seen,
             listeners: None,
             hydra: hydra::HydraState::default(),
             resumes: resume::ResumeServer::default(),
@@ -1170,6 +1177,8 @@ impl Server {
         server.node.refresh_shown();
         server.recompute_projected_views()?;
         server.node.replace_config(node_cfg);
+        server.config_seen =
+            config_notice::ConfigSeen::of(server.node.state(), server.node.halted().is_some());
         server.cfg = cfg;
         server.lookups_in_flight = server.count_lookups();
         server.release_admissions();
@@ -1338,6 +1347,12 @@ impl Server {
     #[cfg(test)]
     pub(crate) fn set_his(&mut self, his: crate::config::HisConfig) {
         self.cfg.his = his;
+    }
+
+    /// Replace the config of the server's `network.toml` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_network_file(&mut self, file: Option<ircu3_core::netconfig::NetConfig>) {
+        self.cfg.network_file = file;
     }
 
     pub fn counters(&self) -> ServerCounters {

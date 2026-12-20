@@ -23,6 +23,7 @@ pub mod ipmask;
 pub mod log;
 pub mod merge;
 pub mod netconfig;
+pub mod netdiff;
 pub mod numnick;
 pub mod oper;
 pub mod p10;

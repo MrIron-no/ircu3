@@ -2866,6 +2866,34 @@ fn remote_stats_of_p10_servers(seed: u64) -> [u8; 32] {
         lines.iter().any(|l| l.contains(" 402 oph2 nowhere.* ")),
         "seed {seed}: {lines:?}"
     );
+    // `STATS V` on the member lists the P10 tree behind the border with ircu2's columns: the leaf behind the hub,
+    // one hop further, the services server flagged `S`, each with its numeric in both forms and `P10`.
+    let lines = lines_after(&mut w, op, "STATS V", 1_000);
+    let row = |name: &str| {
+        lines
+            .iter()
+            .find(|l| l.contains(&format!(" 236 oph2 {name} ")))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (hub, leaf, services) = (row(HUB), row(LEAF), row(SERVICES));
+    assert!(
+        leaf.contains(&format!(" {LEAF} {HUB} "))
+            && leaf.contains(&format!(" {} 3 ", sn(LEAF_NUM))),
+        "seed {seed}: {lines:?}"
+    );
+    assert!(
+        hub.contains(&format!(" {} 1 ", sn(HUB_NUM))) && hub.contains(" P10 "),
+        "seed {seed}: {lines:?}"
+    );
+    let hops = |row: &str| row.split(' ').nth(6).and_then(|h| h.parse::<u32>().ok());
+    assert_eq!(
+        hops(&leaf),
+        hops(&hub).map(|h| h + 1),
+        "seed {seed}: {lines:?}"
+    );
+    let flags = |row: &str| row.split(' ').nth(5).unwrap_or_default().to_string();
+    assert_eq!(&flags(&services)[3..4], "S", "seed {seed}: {lines:?}");
     settle(&mut w, seed, "remote_stats_of_p10_servers");
     w.trace_hash()
 }

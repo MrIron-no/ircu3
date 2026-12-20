@@ -14,9 +14,12 @@
 //! mesh and P10 links, and with a mask its clients: traffic and time open, `211`), `m` (the commands of registered
 //! clients and their bytes, `212`), `o` (`[[oper]]` blocks, `243`), `s` (S-lines, the settings and the hold queue's
 //! counters, `240`: `server/sline.rs`), `t` (connection totals, `249`), `u` (uptime and the connection peaks, `242`,
-//! `250`), `w` (userload, as notices), `y` (connection classes, `218`), `*` (the help, as notices), and ircu3's
-//! operator-only `mesh` (`249` lines: node phase, rules version, log size, majority, branch, peers)
-//! and `b`/`checks` (operator-only; also answers ircu2's `iauth`: the registration checks and their counters, `249`). What `l`, `m`, `t` and `w` count is `server/local_stats.rs`. The others IRCu has
+//! `250`), `v`/`V` (the servers seen, ircu2's verbose formats, `236`: `stats/netconf.rs`), `w` (userload, as
+//! notices), `y` (connection classes, `218`), `*` (the help, as notices), and ircu3's operator-only `mesh` (`249`
+//! lines: node phase, rules version, log size, majority, branch, peers), `b`/`checks` (also answers ircu2's `iauth`:
+//! the registration checks and their counters, `249`) and the network config queries `N`/`netconfig`, `M`/`members`,
+//! `operclasses`, `settings`, `limits`, `p10`, `services`, `quorum` and `netchain` (`249` lines with fixed columns:
+//! `stats/netconf.rs`). What `l`, `m`, `t` and `w` count is `server/local_stats.rs`. The others IRCu has
 //! (DNS servers, event engine, histograms, ports, memory, …) have no ircu3 equivalent yet and answer only `219`. `k`/`K` (IRCu's `Kill` blocks) answers only `219` too: bans are network-wide, so ircu3 has no `Kill` blocks.
 
 use std::fmt::Write as _;
@@ -70,9 +73,10 @@ const fn sd(
 
 use Control::{Iauth, Letter};
 
-/// IRCu's `statsinfo` (without DEBUGMODE's `usage`), sorted by name as `stats_init` sorts it, plus `mesh` and
-/// `checks` (`b`, a letter ircu2 does not use).
-const STATSINFO: [StatDesc; 39] = [
+/// IRCu's `statsinfo` (without DEBUGMODE's `usage`), sorted by name as `stats_init` sorts it, plus ircu3's `mesh`,
+/// `checks` (`b`, a letter ircu2 does not use) and the network config queries (`netconf.rs`; `N` and `M`, letters
+/// ircu2 does not use).
+const STATSINFO: [StatDesc; 48] = [
     sd(
         'i',
         "access",
@@ -181,6 +185,13 @@ const STATSINFO: [StatDesc; 39] = [
         "Local bans (K-Lines).",
     ),
     sd(
+        ' ',
+        "limits",
+        OPERONLY,
+        Control::None,
+        "Network limits (ircu3).",
+    ),
+    sd(
         'l',
         "links",
         OPERFEAT | VARPARAM | CASESENS,
@@ -207,6 +218,13 @@ const STATSINFO: [StatDesc; 39] = [
         OPERFEAT | CASESENS,
         Letter('d'),
         "Dynamic routing configuration.",
+    ),
+    sd(
+        'M',
+        "members",
+        OPERONLY | CASESENS,
+        Control::None,
+        "Network members (ircu3).",
     ),
     sd(
         'z',
@@ -252,10 +270,24 @@ const STATSINFO: [StatDesc; 39] = [
     ),
     sd(
         ' ',
+        "netchain",
+        OPERONLY,
+        Control::None,
+        "Network config chain (ircu3).",
+    ),
+    sd(
+        ' ',
         "netconf",
         OPERFEAT | CASESENS,
         Letter('C'),
         "Network configuration entries.",
+    ),
+    sd(
+        'N',
+        "netconfig",
+        OPERONLY | CASESENS,
+        Control::None,
+        "Network config summary (ircu3).",
     ),
     sd(
         'o',
@@ -264,6 +296,14 @@ const STATSINFO: [StatDesc; 39] = [
         Letter('o'),
         "Operator information.",
     ),
+    sd(
+        ' ',
+        "operclasses",
+        OPERONLY,
+        Control::None,
+        "Operator classes (ircu3).",
+    ),
+    sd(' ', "p10", OPERONLY, Control::None, "P10 border (ircu3)."),
     sd(
         'p',
         "ports",
@@ -279,11 +319,32 @@ const STATSINFO: [StatDesc; 39] = [
         "Quarantined channels list.",
     ),
     sd(
+        ' ',
+        "quorum",
+        OPERONLY,
+        Control::None,
+        "Network quorum (ircu3).",
+    ),
+    sd(
         'S',
         "sasl",
         OPERFEAT | CASESENS,
         Letter('S'),
         "SASL authentication statistics.",
+    ),
+    sd(
+        ' ',
+        "services",
+        OPERONLY,
+        Control::None,
+        "Service member grants (ircu3).",
+    ),
+    sd(
+        ' ',
+        "settings",
+        OPERONLY | VARPARAM,
+        Control::None,
+        "Network settings and head-in-sand (ircu3).",
     ),
     sd(
         's',
@@ -375,6 +436,9 @@ fn oper_only(server: &Server, sd: &StatDesc) -> bool {
             })
 }
 
+/// The parameter of `STATS settings` that lists every value.
+const SETTINGS_ALL: &str = "all";
+
 /// `STATS`.
 pub(crate) fn handle(server: &mut Server, conn: ConnId, line: &IrcLine) {
     let asker = server.asker(conn);
@@ -391,8 +455,13 @@ pub(crate) fn handle(server: &mut Server, conn: ConnId, line: &IrcLine) {
         server.reply(conn, vec![numeric::err_noprivileges(&s, &asker.nick)]);
         return;
     }
-    let param = line.params.get(2).filter(|p| !p.is_empty()).cloned();
-    let to = line.params.get(1).map_or("", String::as_str);
+    let mut param = line.params.get(2).filter(|p| !p.is_empty()).cloned();
+    let mut to = line.params.get(1).map_or("", String::as_str);
+    // `STATS settings all` is short for `STATS settings <this server> all`.
+    if sd.name == "settings" && line.params.len() == 2 && to.eq_ignore_ascii_case(SETTINGS_ALL) {
+        param = Some(SETTINGS_ALL.to_string());
+        to = "";
+    }
     match hunt_server(server, conn, to, server.config().his.remote) {
         Hunted::Me => {
             let lines = report(server, &asker, &query, param.as_deref());
@@ -453,6 +522,18 @@ pub(crate) fn report(
         // ircu2's `STATS iauth` shows iauthd's stats, of which the checks are ircu3's built-in counterpart.
         "checks" | "iauth" => out.extend(server.checks_report(&s, n)),
         "slines" => out.extend(server.slines_report(&s, n)),
+        "netconfig" => netconf::netconfig(server, &s, n, &mut out),
+        "members" => netconf::members(server, &s, n, &mut out),
+        "operclasses" => netconf::operclasses(server, &s, n, &mut out),
+        "settings" => netconf::settings(server, &s, n, param, &mut out),
+        "limits" => netconf::limits(server, &s, n, &mut out),
+        "p10" => netconf::p10(server, &s, n, &mut out),
+        "services" => netconf::services(server, &s, n, &mut out),
+        "quorum" => netconf::quorum(server, &s, n, &mut out),
+        "netchain" => netconf::netchain(server, &s, n, &mut out),
+        "vservers" | "vserversmach" => {
+            netconf::vservers(server, &s, n, sd.name == "vservers", param, &mut out);
+        }
         _ => {}
     }
     out.push(numeric::rpl_endofstats(&s, n, query));
@@ -861,6 +942,8 @@ fn mesh(server: &Server, s: &str, n: &str, out: &mut Vec<IrcLine>) {
         )));
     }
 }
+
+mod netconf;
 
 #[cfg(test)]
 mod tests;

@@ -13,7 +13,8 @@ pub mod launch;
 pub mod lookup;
 pub mod metrics;
 pub mod netadmin;
-pub mod netdiff;
+/// The network config diff lives in `ircu3-core`, where the IRC layer uses it too; re-exported under its old path.
+pub use ircu3_core::netdiff;
 pub mod netverify;
 pub mod policy;
 pub mod process;

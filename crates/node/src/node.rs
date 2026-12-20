@@ -741,6 +741,12 @@ impl Node {
         self.phase == Phase::Ready
     }
 
+    /// Why the node halted for good (a network config it could not adopt, or its server removed from the network);
+    /// `None` while it runs.
+    pub fn halted(&self) -> Option<&str> {
+        self.halted.as_deref()
+    }
+
     /// Links whose peer `Hello` was received.
     pub fn established_links(&self) -> u64 {
         self.links.values().filter(|l| l.hello.is_some()).count() as u64

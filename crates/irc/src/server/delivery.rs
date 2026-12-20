@@ -36,6 +36,7 @@ impl Server {
         let mut queries = Vec::new();
         // Where this call's events start among the P10 border's steps (`Server::p10_observe`).
         let mut p10_call = None;
+        let mut config = super::config_notice::ConfigCall::default();
         for o in outputs {
             match o {
                 // Remote operator queries (`server/remote.rs`): handled after the loop; foreign ones go up.
@@ -83,12 +84,17 @@ impl Server {
                     self.adopt_accounts(inserted);
                     self.queue_invites(&shown);
                     self.notice_reloads(inserted);
+                    config.inserted(inserted);
                     p10_call = self.p10_observe(inserted, &shown, in_order && !full);
                     self.dirty = true;
                     self.out.push(ServerOutput::Node(o));
                 }
                 Output::VisibilityChanged { .. } => {
                     self.dirty = true;
+                    self.out.push(ServerOutput::Node(o));
+                }
+                Output::NetworkChanged { .. } => {
+                    config.changed = true;
                     self.out.push(ServerOutput::Node(o));
                 }
                 Output::HeldMessagesDropped {
@@ -114,6 +120,7 @@ impl Server {
             }
         }
         self.check_ready();
+        self.notice_config(config);
         self.observe_links();
         for message in delivered {
             self.queue_delivery(message);

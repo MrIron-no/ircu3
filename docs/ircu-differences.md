@@ -34,6 +34,15 @@ This page lists what differs on purpose. There are three kinds:
   removes a member; membership changes only by a signed network config.
 - **`LINKS`, `MAP`, `TRACE`, `STATS l`** show this server's view of the mesh. There is no uplink, so per-link counters
   that depend on a tree are not derived.
+- **`STATS v`/`V`** keep IRCu's formats, filled from the mesh: a member's uplink and hops are those LINKS shows, its
+  numeric is its P10 numeric (`*` without a P10 border) and mesh id, its lag the seconds since its latest beacon; RTT,
+  Up and Down are 0 (no round trip is measured) and `A` is never set. The field mapping is in
+  [STATS](operating.md#stats).
+- **Network config queries.** `STATS N`/`netconfig`, `M`/`members`, `operclasses`, `settings`, `limits`, `p10`,
+  `services`, `quorum` and `netchain` show the signed network config, which IRCu does not have; `N` and `M` are letters
+  ircu2's `s_stats.c` does not use, and IRCu's letters keep their meaning. They are operator-only and read-only, like
+  `STATS mesh`, so they are not behind a switch: a user sees `481`, as for IRCu's hidden queries, and nothing else
+  changes.
 - **Secret channels are stricter.** Non-members cannot see a `+s` channel in any query.
 - **One MOTD.** A remote `MOTD` answers with the MOTD of the server asked, not a separate `remote.motd`.
 - **Server notices** name the real server; `Net junction` and `Net break` appear when a server becomes visible or stops
@@ -149,6 +158,11 @@ IRCu's notice masks and texts are used wherever IRCu has one. Differences:
 - `*** Notice -- <server> hot reloaded (<build>, frozen <n> ms)` under `SNO_NETWORK`, on every server after a hot reload.
   On by default; `reload_notices = false` hides it per server.
 - `*** Notice -- Network rules version <n> activated` under `SNO_NETWORK` when a rollout activates a rules version.
+- `*** Notice -- Network config version <n> applied (head <id>, proposed at <member>): <n> changes` under
+  `SNO_NETWORK` when the signed network config a server runs changes, each server to its own operators; a dangerous
+  change (`, DANGER: …`) also under `SNO_OLDSNO`, and so is a config the server refuses or halts on
+  ([Network config notices](operating.md#network-config-and-membership-changes-networktoml)). IRCu has no signed
+  config to tell of.
 - `connexit_notices` (IRCu's `CONNEXIT_NOTICES`) is off by default; with it on, the `Client connecting` text has no
   connection class and no P10 numeric.
 - Three operator-only snomask bits are added and belong to no default mask: `SNO_NICKCHG` (nick changes of every

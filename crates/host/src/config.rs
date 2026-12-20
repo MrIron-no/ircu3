@@ -150,6 +150,9 @@ pub struct IrcdConfig {
     pub disabled_checks: Vec<String>,
     /// `[registration] forced_nick` (off): a registration check may force the client's nick (ircu2 PR #97).
     pub forced_nick: bool,
+    /// The network config `network.toml` describes (`netadmin::net_config_from_toml` at version 0 with no admin key),
+    /// for `STATS N`'s on-disk column; `None` without a `network.toml` (seed mode).
+    pub network_file: Option<ircu3_core::netconfig::NetConfig>,
 }
 
 /// One `[[webirc]]` block (IRCu's `WebIRC` block): a gateway connecting from one of `hosts` with the password of
@@ -311,6 +314,7 @@ impl IrcdConfig {
         s.sts = self.sts;
         s.disabled_checks = self.disabled_checks.clone();
         s.forced_nick = self.forced_nick;
+        s.network_file = self.network_file.clone();
         Ok(s)
     }
 }
@@ -1411,7 +1415,12 @@ pub fn load(path: &Path, profile: Profile) -> Result<IrcdConfig, ConfigError> {
     };
     let network_text = read(&network_path)?;
     let network = parse_network(&network_path, &network_text)?;
-    build(path, &network_path, node_file, network, profile)
+    let mut cfg = build(path, &network_path, node_file, network, profile)?;
+    // The tables only `ircd network sign` reads are not checked at start: one that does not parse leaves the file's
+    // config out (`STATS N` shows `none`) rather than failing the start.
+    cfg.network_file =
+        crate::netadmin::net_config_from_toml(&network_path, &network_text, 0, [0; 32]).ok();
+    Ok(cfg)
 }
 
 /// The top-level keys `ircu3-gateway` reads. The others configure client service (listeners, client limits, SASL,
@@ -2209,6 +2218,7 @@ fn build(
         p10_links,
         disabled_checks: f.registration.disable_checks.clone(),
         forced_nick: f.registration.forced_nick,
+        network_file: None,
     })
 }
 
@@ -3076,6 +3086,12 @@ max_snapshot_bytes = 0
         std::fs::write(dir.join("node.toml"), &node_text).expect("write node");
         let c = load(&dir.join("node.toml"), Profile::Server).expect("load");
         assert_eq!(c.node.network, network());
+        // The file's whole config, for `STATS N`'s on-disk column, reaches the IRC layer.
+        let file = c.network_file.clone().expect("the file's config");
+        assert_eq!((file.version, file.admin_key), (0, [0; 32]));
+        assert_eq!(file.members.len(), network().members.len());
+        let s = c.server_config("now").expect("server config");
+        assert_eq!(s.network_file, Some(file));
 
         // Missing network file: the error names that file.
         std::fs::remove_file(dir.join("network.toml")).expect("rm");

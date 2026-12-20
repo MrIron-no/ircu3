@@ -303,6 +303,11 @@ pub struct ServerConfig {
     /// nick with a `NICK <nick>` reply (`crate::regcheck`). Off, such replies are ignored.
     #[serde(default)]
     pub forced_nick: bool,
+    /// The network config the server's `network.toml` describes (version 0, no admin key: the file carries
+    /// neither), for `STATS N`'s on-disk column; `None` for a server without one (started from a seed and its cache).
+    /// Read again by every config load, so not handed over.
+    #[serde(skip)]
+    pub network_file: Option<ircu3_core::netconfig::NetConfig>,
 }
 
 impl ServerConfig {
@@ -725,6 +730,7 @@ impl ServerConfig {
             classes: Vec::new(),
             disabled_checks: Vec::new(),
             forced_nick: false,
+            network_file: None,
         }
     }
 }

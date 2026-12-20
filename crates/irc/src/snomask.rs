@@ -366,6 +366,59 @@ pub mod text {
         s
     }
 
+    /// Where the network config a [`config_changed`] notice reports came from.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ConfigSource<'a> {
+        /// Applied from the log: the config event of this member (the admin API that accepted it).
+        Proposed(&'a str),
+        /// Adopted with a merge of split sides.
+        Merge,
+        /// Applied without its event at hand (a snapshot, a rebuild).
+        Applied,
+    }
+
+    /// ircu3 (`SNO_NETWORK`; with a dangerous change also `SNO_OLDSNO`): the network config this server applies
+    /// changed. `Network config version <v> applied (head <head12>, proposed at <member>): <n> changes`, `adopted at
+    /// merge (head <head12>)` for a merge; with dangerous changes `, DANGER: <first>` and `, +<k> more`.
+    pub fn config_changed(
+        version: u64,
+        source: ConfigSource<'_>,
+        head: &str,
+        changes: usize,
+        dangers: &[&str],
+    ) -> String {
+        let mut s = match source {
+            ConfigSource::Proposed(at) => {
+                format!("Network config version {version} applied (head {head}, proposed at {at})")
+            }
+            ConfigSource::Merge => {
+                format!("Network config version {version} adopted at merge (head {head})")
+            }
+            ConfigSource::Applied => {
+                format!("Network config version {version} applied (head {head})")
+            }
+        };
+        let plural = if changes == 1 { "" } else { "s" };
+        let _ = write!(s, ": {changes} change{plural}");
+        if let Some(first) = dangers.first() {
+            let _ = write!(s, ", DANGER: {first}");
+            if dangers.len() > 1 {
+                let _ = write!(s, ", +{} more", dangers.len() - 1);
+            }
+        }
+        s
+    }
+
+    /// ircu3 (`SNO_OLDSNO`): this server refused a network config another member applied, and is now out of step.
+    pub fn config_refused(version: u64, at: &str, reason: &str) -> String {
+        format!("Network config version {version} proposed at {at} not applied: {reason}")
+    }
+
+    /// ircu3 (`SNO_OLDSNO`): this server halted rather than adopt the network config its log holds.
+    pub fn config_halted(version: u64, head: &str, reason: &str) -> String {
+        format!("Network config version {version} (head {head}) not applied: halted: {reason}")
+    }
+
     /// ircu3 (`SNO_NETWORK`, with the other network events): rules version `version` became active.
     pub fn rules_activated(version: u16) -> String {
         format!("Network rules version {version} activated")

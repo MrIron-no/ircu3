@@ -905,6 +905,27 @@ Correct the clock, or set the version by hand with `--version <n>` (any number a
 override is meant for tests and recovery. Without `--current` the tool does not check, and a server refuses a config
 that is not newer (`not newer`). `--current` also takes the answer of `GET /network-config`.
 
+**Network config notices.** Each server tells its own operators when the config it runs changes, in one line on the
+network notice mask (`SNO_NETWORK`, `+1024`, in the operator default with the net junctions and breaks); nothing is
+relayed, so nobody sees a change twice:
+
+```
+*** Notice -- Network config version 1797776817549 applied (head 545356e4dad4, proposed at hub1.example.net): 3 changes
+*** Notice -- Network config version 1797779000000 applied (head 0b1c2d3e4f50, proposed at hub2.example.net): 2 changes, DANGER: member tap.example.net removed
+*** Notice -- Network config version 1797779000000 adopted at merge (head 0b1c2d3e4f50): 2 changes
+```
+
+The head is the first 12 hex digits of the new chain entry (`STATS N`, `STATS netchain`); "proposed at" names the
+member whose admin API accepted the config, and is left out when the server took the config without its event (from
+a snapshot). The changes are counted as `ircd network diff` lists them, the version itself not counted (a network's
+first config is compared with the start-up `network.toml`). A change the diff marks as dangerous (a member or the P10
+border removed, the admin key or the network name changed) names the first of them and how many more, and goes to
+`SNO_OLDSNO` (`+1`, IRCu's general operator notices) too; each operator gets it once. A server that refuses a config the others
+apply (a bad signature, another admin key or network, an invalid config, proposed at a server that is not a member or
+is excluded), or halts rather than adopt it, says so on `SNO_OLDSNO` with the reason: it is now out of step, see its
+log. Posts the admin API refused (`409`, `412`) changed nothing and are not noticed, nor is a config that is not newer
+than the running one. Notices go to operators only, never to a channel; the details are in [STATS](#stats).
+
 Features beyond IRCu are off unless the signed config enables them for the whole network. The only
 one so far is channel ban exceptions (`MODE #chan +e`, advertised as `EXCEPTS=e`). Enable it in the
 `network.toml` you sign:
@@ -1860,12 +1881,60 @@ query whose `HIS_STATS_<letter>` is on (`[his] stats`; IRCu's defaults hide ever
 | `s` (`slines`) | S-lines and the hold queue: `240` (see [S-lines](#s-lines-the-spam-filter)) |
 | `t` (`locals`) | `249` lines of totals since the server started (a hot reload keeps them): `accepts <n> refused <n>` (refused: IRCu's IPcheck throttle), `unknown commands <n>`, then `Client server` and per clients and server links `connected`, `bytes sent`, `bytes recv` and `time connected` (seconds, live connections included) |
 | `u` (`uptime`) | `242 :Server Up …` and `250 :Highest connection count: …` |
+| `v` (`vservers`), `V` (`vserversmach`) | The servers seen, in IRCu's human (`v`, with a header) and machine (`V`) formats: `236` per server, this one, the visible mesh members and the P10 servers behind a visible border, matching `<param>` if given (`STATS v <server> <mask>`); fields below |
 | `w` (`userload`) | IRCu's userload as notices: per kind the average of the last minute and hour (one decimal) and of today, yesterday and the day before. `local clients` are this server's clients (IRCu counts those from `DOMAINNAME`, which ircu3 has not), `total clients` the network's users, `total connections` this server's clients and server links |
 | `y` (`classes`) | `218 Y <class> <pingfreq> 0 <maxlinks> <sendq> <maxflood> <clients> +` per `[[class]]` and the built-in `default` |
 | `mesh` | The mesh node's state: `249` (operators) |
+| `N` (`netconfig`) | The network config this server runs, one line: `N <network> <version> <head12> <signed-unix> <admin-key-fp12> <members> <links> <classes> <services> <on-disk>` |
+| `M` (`members`) | Per member of the config, linked or not: `M <id> <name> <role> <votes> <mesh-address> <client-address> <reachable> <side>` |
+| `operclasses` | `operclass <name> <scope> <privileges>` per operator class (`network` or the members it covers) |
+| `settings` | `setting <table.key> <value>` for the signed `[settings]` and this server's `[his]` values that differ from the default; `STATS settings all` every value |
+| `limits` | `limit <key> <value> <default>` per `[limits]` key |
+| `p10` | The P10 border, one line: `p10 <gateway-member> <peer-name> <uworld> <uplinks> <network-features>` (`on`/`off`; every column `*` without a border) |
+| `services` | `service <member> <linked> <max-pseudo-users> <umodes> <oper-classes> <nicks> <scopes>` per service grant |
+| `quorum` | One line: `quorum <suspend-ms> <floor-votes> <votes-total> <votes-reachable>` |
+| `netchain` | The last ten entries of the config chain, newest first: `netchain <version> <head12> <parent12> <signed-unix>` |
 
 The other IRCu letters (DNS servers, event engine, histograms, modules, ports, memory, …) answer only `219`; `k`
 too, as bans are network-wide (no `Kill` blocks).
+
+**The network config queries** (`N`, `M`, `operclasses`, `settings`, `limits`, `p10`, `services`, `quorum`,
+`netchain`; ircu3's, from letters and names IRCu does not use) are for operators only (`481` for users, whatever
+`[his] stats` says: the signed config is not public), and so are `mesh` and `b`. Each answers one `249` line per item
+with fixed columns, the first token naming the query, then `219`; an absent value is `*`, a list is comma-separated
+without spaces. `STATS N <server>` asks another server for its view, which differs during a split or while a config
+spreads. Addresses are shown; certificate and key pins are not.
+
+- `<head12>`, `<parent12>`: the first 12 hex digits of a chain entry's id (the head is the entry `GET
+  /network-config` serves as its `ETag`; a merge entry lists each parent). `<signed-unix>`: the signing time in Unix
+  seconds, read from the version `ircd network sign` gives a config; `*` for a version set with `--version` and for
+  a merge entry. `<admin-key-fp12>`: the first 12 hex digits of the admin key that must sign the next config.
+  `<on-disk>`: `same` when this server's `network.toml` describes the running config (the version and admin key,
+  which the file does not carry, left aside), `differs` when it does not (copy the signed `network.toml` there),
+  `none` without a file (a server started from a seed).
+- `M`: `<role>` is `hub`, `leaf`, `service` or `gateway`; `<reachable>` `yes` when this server hears the member
+  now; `<side>` `here` while the member is on this server's side of a split (every member while none was seen), else
+  `away`. Without a signed config, `N` and `M` show the start-up network.
+- `settings`: the `[his]` keys are `node.toml`'s (`his.trace`, `his.stats.k`, …); a string value may hold spaces
+  (`his.serverinfo`), as the last column.
+- `services`: `<linked>` is whether the member is visible from here; `<umodes>` the letters its pseudo-users may
+  carry. `quorum`: the votes of every member, and of the members reachable now.
+
+**`v`/`V`** have ircu2's columns (`s_stats.c` `stats_servers_verbose`; `v`: `%-20s %-20s %c%c%c%c%c%c %4i %-8s %5i
+%4i %4i %4i %5i %6i P%-2i %10Tu %s` under a header, `V`: `%s %s %c%c%c%c%c%c %i %s %u %i %i %i %i %i %i P%i %Tu
+:%s`), filled from what the mesh knows:
+
+| Field | Mesh member | P10 server |
+| --- | --- | --- |
+| Servername, Uplink | Client-visible name; the uplink and hops are those LINKS shows (this server is its own uplink, at 0 hops) | Its name and uplink, the hops behind the border |
+| Flags `B A H S 6 Z` | `H` a hub, `S` a service member, `6` an IPv6 mesh address, `Z` every member but this server (mesh links are TLS); `B` and `A` never | `B` while bursting, `H`, `S`, `6`, `Z` as its `SERVER` line flags; `A` never (no burst acknowledgement is tracked) |
+| Numeric | Its P10 numeric (the border's numeric plus its id; `*` without a P10 border), then its mesh id | Its numeric, then its integer form |
+| Lag | Seconds since its latest beacon (0 for this server) | 0 |
+| RTT, Up, Down | 0: ircu3 measures no round trip, as ircu2 shows them without AsLL | 0 |
+| Users, Max | Its visible users; 262143 (`]]]`, the capacity the border announces) | Its users; 0 (not kept) |
+| Proto | The mesh protocol of this server's direct link to it (this server's own for itself, 0 without a direct link) | `10` from its `P10`/`J10` |
+| LinkTS | When this server's direct link to it was established (this server's start for itself, 0 without a direct link) | Its link timestamp |
+| Info | `ircu3 mesh server` | Its description |
 
 ### Differences from IRCu
 
