@@ -388,6 +388,10 @@ impl Log {
     /// own server, the log could follow the old incarnation's branch instead (a Partition leaving the old incarnation
     /// out stays inert there), and the snapshot's end hash did not match (`snapshot_mismatches`, P10 hard run seed
     /// 233). Fences that arrive later are judged for the own server.
+    ///
+    /// The snapshot does not carry which held Merges came late at the provider (`late_merges`). A held Merge that
+    /// would make a folded one lose came late there, or the provider could not have folded that one: it is late here
+    /// too (`branch::snapshot_late_merges`).
     #[allow(clippy::too_many_arguments)]
     pub fn from_snapshot_for(
         max_rules: u16,
@@ -409,6 +413,8 @@ impl Log {
             }
             Follow { server, upto }
         });
+        let late = branch::snapshot_late_merges(&base_fences, &events, base_frontier);
+        let late_frontiers = late.iter().map(|id| (*id, base_frontier)).collect();
         Log::load(
             Some(own),
             follow,
@@ -417,7 +423,7 @@ impl Log {
             base_seq,
             base_fences,
             events,
-            (BTreeMap::new(), BTreeSet::new(), BTreeMap::new()),
+            (BTreeMap::new(), late, late_frontiers),
         )
     }
 

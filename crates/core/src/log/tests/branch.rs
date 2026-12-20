@@ -790,6 +790,51 @@ fn a_late_merge_beats_a_rival_that_was_not_final_when_it_came() {
     assert_eq!(rebuilt.state(), in_time.state());
 }
 
+/// A node folded `f` and then got the lower rival `x` late (`f` was final when it came): `f` stays effective and `x`
+/// is held. Its snapshot does not say `x` came late; a server joining from it (the provider itself after a restart, or
+/// server 6, C's other server, for which `f` is effective too) judged `x` valid, made the folded `f` lose and refused the snapshot as a base conflict
+/// (`snapshot_mismatches`), although its state was the provider's. `x` conflicts with the folded `f`, so it came late
+/// at the provider and is late in the loaded log.
+#[test]
+fn a_snapshot_keeps_a_folded_merge_against_a_rival_that_came_late() {
+    let lr = late_rival();
+    let mut provider = node(5);
+    for e in lr.events.iter().filter(|e| e.id() != lr.x.id()) {
+        provider.insert(e.clone());
+    }
+    for b in &lr.blobs {
+        provider.provide_blob(b.clone());
+    }
+    provider.compact(st(O1, 310), true);
+    assert!(provider.base_frontier() >= lr.f.stamp, "f is folded");
+    provider.insert(lr.x.clone());
+    assert!(provider.late_merges.contains(&lr.x.id()));
+    assert_eq!(provider.branch_id(), Some(lr.f.id()));
+    let events = provider.snapshot_events();
+    assert!(events.iter().any(|e| e.id() == lr.x.id()), "x is held");
+
+    for own in [5, 6] {
+        let mut joiner = Log::from_snapshot_for(
+            rules::SUPPORTED_MAX_RULES,
+            provider.base_state().clone(),
+            provider.base_frontier(),
+            provider.base_seq().clone(),
+            provider.base_fences(),
+            events.clone(),
+            ServerId(own),
+            Some(ServerId(5)),
+        )
+        .unwrap_or_else(|e| panic!("server {own}: the snapshot loads: {e:?}"));
+        for b in provider.blobs() {
+            joiner.provide_blob(b.clone());
+        }
+        assert!(joiner.late_merges.contains(&lr.x.id()), "server {own}");
+        assert_eq!(joiner.branch_id(), Some(lr.f.id()), "server {own}");
+        assert_eq!(joiner.hash(), provider.hash(), "server {own}");
+        check(&joiner);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

@@ -34,7 +34,10 @@ No zannel ±4 s tolerance needed: empty channels are never kept.
   applied). After a `Merge`, post-cut events are placed after M (keeps per-origin FIFO; not those of
   an incarnation older than one M's cut names, which are foreign: "Restarts in a split" 13); pre-cut events of the
   other side are subsumed. The Log is rebuilt from the merged state at M; the branch log is dropped once M is
-  final. Concurrent overlapping Merges: lowest `(stamp, origin)` wins.
+  final. Concurrent overlapping Merges: lowest `(stamp, origin)` wins, except over a Merge that was already final
+  where the lower one arrived late (stamped at or below that node's base frontier): the final one stays. A snapshot
+  does not say which of its held Merges came late at the provider; the loader takes a held Merge that conflicts with
+  a folded one as late, since the provider could not have folded that one otherwise.
 
 ### Node
 - Partition: emitted by the side leader (min `ServerId` of `visible`) when `visible ⊊ state.side` has been

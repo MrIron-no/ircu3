@@ -3295,12 +3295,21 @@ fn p10_random_link_run_hard() {
     random_link_runs(Mix::Hard);
 }
 
+/// A server whose own heal lost to a rival heal rejoins by snapshot. Its provider had folded the rival before the
+/// server's heal reached it (late there, so the folded one stays effective); the snapshot holds both Merges but not
+/// which one came late, and the joining server made the folded Merge lose and refused the snapshot as a base
+/// conflict. It must load the snapshot (no `snapshot_mismatches`) and converge.
+#[test]
+fn p10_snapshot_join_keeps_a_folded_merge_against_a_late_rival() {
+    random_link_run(764, 150, Mix::Moves);
+}
+
 /// The seeds of the hard, one-pool and moves mixes that failed before each fix of p10-border.md,
 /// and later fixes, run whatever `SIM_SEEDS` says (each failed at 73891e1 or once the fixes before it let the run get
 /// that far).
 #[test]
 fn p10_random_link_run_regressions() {
-    let cases: [(u64, Mix, &str); 32] = [
+    let cases: [(u64, Mix, &str); 33] = [
         (
             233,
             Mix::Hard,
@@ -3460,6 +3469,11 @@ fn p10_random_link_run_regressions() {
             604,
             Mix::Moves,
             "move away from a cut-off gateway not fenced while a hub of the side left without it: two P10 links",
+        ),
+        (
+            764,
+            Mix::Moves,
+            "snapshot join made a folded Merge lose to a rival the provider got late: snapshot_mismatches",
         ),
     ];
     let mut failed = Vec::new();

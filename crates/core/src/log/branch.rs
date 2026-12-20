@@ -205,6 +205,40 @@ fn descends(sides: &[SideRef], earlier: EventId) -> bool {
     sides.iter().any(|r| cut_of(&r.cut, earlier.0) >= earlier.1)
 }
 
+/// Whether two Merges conflict (module docs): their servers overlap and neither descends from the other. False if
+/// either is not a Merge.
+fn merges_conflict(a: &Event, b: &Event) -> bool {
+    let (Some(a_sides), Some(b_sides)) = (merge_sides(a), merge_sides(b)) else {
+        return false;
+    };
+    let servers = |sides: &[SideRef]| -> BTreeSet<ServerId> {
+        sides.iter().flat_map(|r| r.side.iter().copied()).collect()
+    };
+    !servers(a_sides).is_disjoint(&servers(b_sides))
+        && !descends(a_sides, b.id())
+        && !descends(b_sides, a.id())
+}
+
+/// The held Merges of a snapshot that its provider must have held as late (`Log::late_merges`): those stamped at or
+/// below the snapshot's base frontier that conflict with a folded Merge. The provider folded that Merge, so it never
+/// lost there; a rival that would beat it (a lower stamp, which also puts the rival at or below the frontier) can only
+/// have come after the provider's base had passed it. A snapshot does not carry the provider's late Merges, and
+/// without them the loader made the folded Merge lose to such a rival and refused the snapshot as a base conflict
+/// (`snapshot_mismatches`) although its state was the provider's. Each is late as of the snapshot's base frontier
+/// (the provider's frontier then was at most that). Merges that conflict with no folded one are left as they come:
+/// nothing in the snapshot says how they arrived.
+pub(super) fn snapshot_late_merges<'a>(
+    folded: &[Event],
+    held: impl IntoIterator<Item = &'a Event>,
+    base_frontier: Stamp,
+) -> BTreeSet<EventId> {
+    held.into_iter()
+        .filter(|m| merge_sides(m).is_some() && m.stamp <= base_frontier)
+        .filter(|m| folded.iter().any(|f| merges_conflict(m, f)))
+        .map(Event::id)
+        .collect()
+}
+
 /// Valid Merges among `merges` (concurrent-Merge rule, module docs).
 ///
 /// A `late` Merge X (it arrived stamped at or below the base frontier `B`, `Log::late_merges`) found every Merge
@@ -221,17 +255,7 @@ fn valid_merges(merges: &[&Event], late: &BTreeMap<EventId, Option<Stamp>>) -> B
         .collect();
     sorted.sort_by_key(|e| (e.stamp, e.origin, e.seq));
     sorted.dedup_by_key(|e| e.id());
-    let conflict = |a: &Event, b: &Event| {
-        let (Some(a_sides), Some(b_sides)) = (merge_sides(a), merge_sides(b)) else {
-            return false;
-        };
-        let servers = |sides: &[SideRef]| -> BTreeSet<ServerId> {
-            sides.iter().flat_map(|r| r.side.iter().copied()).collect()
-        };
-        !servers(a_sides).is_disjoint(&servers(b_sides))
-            && !descends(a_sides, b.id())
-            && !descends(b_sides, a.id())
-    };
+    let conflict = merges_conflict;
     // Whether `m` was decided when the late Merge `x` arrived (stamped at or below the base frontier then).
     let final_for = |x: &Event, m: &Event| {
         late.get(&x.id())
