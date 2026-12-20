@@ -915,7 +915,8 @@ impl Node {
                 self.provide_blob((*blob).clone());
                 if !self.blob_archive.contains_key(&hash) {
                     // Fetched ahead of its Merge: kept, served and reported held.
-                    self.split.keep_prefetched(*blob);
+                    let on_offer = self.split.heal_offers(self.liveness.reachable());
+                    self.split.keep_prefetched(*blob, &on_offer);
                 }
                 self.fetch_blob();
             }

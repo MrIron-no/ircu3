@@ -16,7 +16,7 @@ use ircu3_core::netconfig;
 use ircu3_core::rules;
 use ircu3_node::config::{NodeConfig, Role};
 use ircu3_node::io::{InjectOp, Input, Output, RequestId};
-use ircu3_sim::{BOOT_MS, SimNodeSpec, World, network_config, seed_range_capped};
+use ircu3_sim::{BOOT_MS, SimNodeSpec, World, for_each_seed, network_config, seed_range_capped};
 
 const SECRET: [u8; 32] = [7; 32];
 const ALICE: SessionId = SessionId(0xa11ce);
@@ -219,7 +219,8 @@ fn session(w: &mut World, seed: u64) {
 
 #[test]
 fn a_leaf_kill_after_a_growth_checkpoint_promotes_the_standby() {
-    for seed in seed_range_capped(4) {
+    // A world of over a minute and a half per seed: seeds run in parallel.
+    for_each_seed(seed_range_capped(4), |seed| {
         let mut w = incident_world(seed);
         session(&mut w, seed);
         assert_eq!(
@@ -257,5 +258,5 @@ fn a_leaf_kill_after_a_growth_checkpoint_promotes_the_standby() {
                 "seed {seed}: {n}"
             );
         }
-    }
+    });
 }

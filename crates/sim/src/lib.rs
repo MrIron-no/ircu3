@@ -183,6 +183,46 @@ pub fn seed_range_capped(cap: u64) -> Range<u64> {
     )
 }
 
+/// Runs `f` for every seed of `seeds` on as many threads as the machine has cores, each seed in a world of its own,
+/// so a suite with a costly world per seed runs a full sweep (`SIM_SEEDS=1000`) in a fraction of the serial time.
+/// Once a seed panics no further seed starts; the panic of the lowest failing seed is raised again here, its message
+/// as the seed's own.
+pub fn for_each_seed(seeds: Range<u64>, f: impl Fn(u64) + Sync) {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let count = usize::try_from(seeds.end.saturating_sub(seeds.start)).unwrap_or(usize::MAX);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(count.max(1));
+    let next = AtomicU64::new(seeds.start);
+    let stop = AtomicBool::new(false);
+    let failed: Mutex<Option<(u64, Box<dyn std::any::Any + Send>)>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= seeds.end {
+                        break;
+                    }
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(seed)));
+                    if let Err(payload) = run {
+                        stop.store(true, Ordering::Relaxed);
+                        let mut failed = failed.lock().unwrap_or_else(|p| p.into_inner());
+                        if failed.as_ref().is_none_or(|(s, _)| seed < *s) {
+                            *failed = Some((seed, payload));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if let Some((_, payload)) = failed.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 /// `seed_range_capped` from explicit values.
 pub fn parse_seed_range_capped(seeds: Option<&str>, base: Option<&str>, cap: u64) -> Range<u64> {
     let range = parse_seed_range(seeds, base);

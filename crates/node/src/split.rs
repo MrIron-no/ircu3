@@ -27,7 +27,8 @@
 //!   once every server of the groups (the leader included) holds every side state it names, as their beacons report
 //!   (`held`): a Merge never names a side state only its producer holds, which a crash of that producer would lose
 //!   for good. Every node therefore fetches the side states on offer by the
-//!   servers it can reach while a heal is under way (*prefetch*), and keeps them (`PREFETCHED_BLOBS`).
+//!   servers it can reach while a heal is under way (*prefetch*), and keeps them: every one still on offer, and
+//!   up to `PREFETCHED_BLOBS` that no longer are.
 //! - **Checkpoints**. The leader of a branch (its lowest server, with every server of the side
 //!   visible and no heal under way) emits a single-side `Merge` of its own state once the branch is
 //!   `checkpoint_interval_ms` old, once the log and archive hold `checkpoint_max_events`, or at once when reachable
@@ -56,8 +57,9 @@ pub(crate) type Groups = BTreeMap<Option<BranchId>, BTreeSet<ServerId>>;
 /// Side states offered by this node kept for late fetches after their offer ended.
 pub(crate) const KEPT_BLOBS: usize = 4;
 
-/// Side states on offer by other servers that this node fetched ahead of a Merge, newest last.
-pub(crate) const PREFETCHED_BLOBS: usize = 8;
+/// Side states fetched ahead of a Merge that this node keeps once they are no longer on offer (`Split::keep_prefetched`).
+/// Those still on offer are kept whatever their number: one per reachable server at most.
+pub const PREFETCHED_BLOBS: usize = 8;
 
 /// Request ids of blob fetches have this bit set, so they never match a snapshot fetch on the same link.
 pub(crate) const BLOB_REQUEST_BIT: u64 = 1 << 63;
@@ -142,7 +144,7 @@ pub(crate) struct Split {
     /// links for the one hash fetched; it is ignored on decode, so the restored node tries every link again.)
     #[serde(default)]
     tried_by_hash: BTreeMap<[u8; 32], BTreeSet<LinkId>>,
-    /// Side states on offer by others, fetched ahead of a Merge, newest last, at most `PREFETCHED_BLOBS`.
+    /// Side states on offer by others, fetched ahead of a Merge, newest last (`Split::keep_prefetched`).
     #[serde(default)]
     prefetched: Vec<SideState>,
     /// The stalled Merge and applied vector at which this node last compared its own state with the missing side
@@ -957,15 +959,26 @@ impl Split {
             .or_else(|| self.prefetched.iter().find(|b| b.hash() == *hash))
     }
 
-    /// Keeps a side state on offer by another server, fetched ahead of a Merge (at most `PREFETCHED_BLOBS`).
-    pub(crate) fn keep_prefetched(&mut self, blob: SideState) {
+    /// Keeps a side state on offer by another server, fetched ahead of a Merge. Past `PREFETCHED_BLOBS` the oldest
+    /// one that is not in `on_offer` (the side states on offer by the servers this node reaches, `heal_offers`) is
+    /// dropped; one still on offer never is. A heal of more groups than the bound needs every one of their side
+    /// states held everywhere before its Merge (`all_hold`): dropping the oldest of them would have the node fetch
+    /// it again and drop another, round after round, and the heal would never be merged.
+    pub(crate) fn keep_prefetched(&mut self, blob: SideState, on_offer: &BTreeSet<[u8; 32]>) {
         let hash = blob.hash();
         if self.offered_blob(&hash).is_some() {
             return;
         }
         self.prefetched.push(blob);
-        if self.prefetched.len() > PREFETCHED_BLOBS {
-            self.prefetched.remove(0);
+        while self.prefetched.len() > PREFETCHED_BLOBS {
+            let Some(stale) = self
+                .prefetched
+                .iter()
+                .position(|b| !on_offer.contains(&b.hash()))
+            else {
+                break;
+            };
+            self.prefetched.remove(stale);
         }
     }
 
@@ -2609,13 +2622,49 @@ mod tests {
             })
             .collect();
         for b in &blobs {
-            s.keep_prefetched(b.clone());
-            s.keep_prefetched(b.clone());
+            s.keep_prefetched(b.clone(), &BTreeSet::new());
+            s.keep_prefetched(b.clone(), &BTreeSet::new());
         }
         assert_eq!(s.prefetched.len(), PREFETCHED_BLOBS, "once each, bounded");
         assert_eq!(s.offered_blob(&blobs[0].hash()), None, "oldest dropped");
         let last = &blobs[PREFETCHED_BLOBS];
         assert_eq!(s.offered_blob(&last.hash()), Some(last));
+    }
+
+    #[test]
+    fn prefetched_side_states_still_on_offer_are_never_dropped() {
+        // A heal of more groups than the bound: every side state stays until the Merge, and the one no longer on
+        // offer goes first.
+        let blobs: Vec<SideState> = (0..PREFETCHED_BLOBS as u64 + 3)
+            .map(|i| SideState {
+                state: State {
+                    rules_version: i as u16,
+                    ..State::new()
+                },
+            })
+            .collect();
+        let stale = &blobs[0];
+        let on_offer: BTreeSet<[u8; 32]> = blobs[1..].iter().map(SideState::hash).collect();
+        let mut s = Split::default();
+        for b in &blobs {
+            s.keep_prefetched(b.clone(), &on_offer);
+        }
+        assert_eq!(s.offered_blob(&stale.hash()), None, "not on offer: dropped");
+        assert_eq!(s.prefetched.len(), blobs.len() - 1);
+        for b in &blobs[1..] {
+            assert_eq!(s.offered_blob(&b.hash()), Some(b), "on offer: kept");
+        }
+        // Once the heal is over, the next one brings them back to the bound, oldest first.
+        let next = SideState {
+            state: State {
+                rules_version: 100,
+                ..State::new()
+            },
+        };
+        s.keep_prefetched(next.clone(), &BTreeSet::from([next.hash()]));
+        assert_eq!(s.prefetched.len(), PREFETCHED_BLOBS);
+        assert_eq!(s.offered_blob(&next.hash()), Some(&next));
+        assert_eq!(s.offered_blob(&blobs[1].hash()), None, "oldest dropped");
     }
 
     fn chunk(request_id: u64, index: u32, total: u32, data: &[u8]) -> SnapshotChunk {
