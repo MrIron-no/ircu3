@@ -25,7 +25,7 @@ hub_url = "http://127.0.0.1:8080"
 hub_token_file = "/etc/ircu3-admin/hub.token"
 
 # The network admin key (`ircd network keygen`), mode 0600, owned by the ircu3-admin user: read for each "Sign and
-# apply". Without it the config editor works but cannot apply. It is never sent to the browser or to the hub.
+# apply". Without it (or when it cannot be read) ircu3-admin is read-only. It is never sent to the browser or the hub.
 # network_admin_key = "/etc/ircu3-admin/admin.key"
 
 # The audit log: one JSON object per line, appended (sign-ins, sign-outs, config drafts, signatures and applies).
