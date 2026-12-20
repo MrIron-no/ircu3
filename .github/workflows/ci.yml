@@ -32,7 +32,10 @@ jobs:
       # kTLS (hot reload): the platform and ircd kTLS tests run instead of skipping. The KeyUpdate rekey tests run
       # where the runner's kernel can rekey (Linux 6.14 or newer) and skip elsewhere (IRCU3_REQUIRE_KTLS_REKEY is not set).
       - name: Load the kernel tls module
-        run: sudo modprobe tls && uname -r
+        run: |
+          sudo modprobe tls
+          test -d /sys/module/tls || { echo "::error::no kernel tls module after modprobe"; exit 1; }
+          uname -r
       - run: cargo fmt --all -- --check
       - run: just lint
       - run: just test-full
@@ -63,8 +66,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-nextest
+      # modprobe needs -a for several modules: without it every name after the first is taken as a parameter of
+      # the first module, and only sch_netem is loaded. The ircd containers refuse to start with upgrade.enabled
+      # and no kTLS, so stop here, clearly, if the runner's kernel has no tls module.
       - name: Load kernel modules
-        run: sudo modprobe sch_netem iptable_filter nf_tables tls
+        run: |
+          sudo modprobe -a sch_netem iptable_filter nf_tables tls
+          test -d /sys/module/tls || { echo "::error::no kernel tls module after modprobe"; exit 1; }
       - run: just docker-build
       - run: just preflight
       - name: Docker tests (quick topology)

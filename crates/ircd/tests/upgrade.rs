@@ -13,13 +13,15 @@
     clippy::disallowed_methods
 )]
 
+use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream as StdTcpStream};
+use std::net::{SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream};
+use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -55,9 +57,41 @@ fn ktls_ok(test: &str) -> bool {
     false
 }
 
+/// Where the hubs' ports come from: below the kernel's ephemeral range (Linux 32768-60999, macOS 49152 and up).
+const PORTS: Range<u16> = 20000..32768;
+
+/// A port for a hub to listen on, free until this test process exits.
+///
+/// A port found by binding port 0 goes back to the kernel's pool when the probe closes, and until the hub binds it
+/// the kernel may give it to any other `bind(0)` or outgoing connection: a later call here, a test running beside
+/// this one, or the hubs themselves. The kernel hands out nothing below the ephemeral range by itself, and a lock
+/// file held until the process exits keeps parallel tests (and later calls in this one) off a port once claimed;
+/// the probe skips ports that something else listens on.
 fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+    static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
+    let dir = std::env::temp_dir().join("ircu3-test-ports");
+    std::fs::create_dir_all(&dir).unwrap();
+    let span = u32::from(PORTS.end - PORTS.start);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    // Parallel processes start their search in different places.
+    let start = std::process::id().wrapping_mul(2_654_435_761) ^ nanos;
+    for i in 0..span {
+        let port = PORTS.start + u16::try_from(start.wrapping_add(i) % span).unwrap();
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(format!("{port}.lock")))
+            .unwrap();
+        if lock.try_lock().is_ok() && StdTcpListener::bind(("127.0.0.1", port)).is_ok() {
+            HELD.lock().unwrap().push(lock);
+            return port;
+        }
+    }
+    panic!("no free port in {PORTS:?}");
 }
 
 struct Cert {

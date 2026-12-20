@@ -18,8 +18,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-nextest
+      # modprobe needs -a for several modules: without it every name after the first is taken as a parameter of
+      # the first module, and only sch_netem is loaded. The ircd containers refuse to start with upgrade.enabled
+      # and no kTLS, so stop here, clearly, if the runner's kernel has no tls module.
       - name: Load kernel modules
-        run: sudo modprobe sch_netem iptable_filter nf_tables tls
+        run: |
+          sudo modprobe -a sch_netem iptable_filter nf_tables tls
+          test -d /sys/module/tls || { echo "::error::no kernel tls module after modprobe"; exit 1; }
       - name: Simulator suites (SIM_SEEDS=10000, time-based seed base)
         run: just sim-nightly
       - run: just docker-build
