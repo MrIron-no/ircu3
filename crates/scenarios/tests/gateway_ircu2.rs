@@ -1455,6 +1455,8 @@ async fn order_suite(
         &[shape(&["MODE", chan, "-m"]), shape(&["MODE", chan, "+m"])],
     )
     .await;
+    // Moderated, an unvoiced member's message is refused and its part reason dropped (`m_part`, `ircd/m_part.c`).
+    s.mode(A, chan, "-m").await;
     s.in_order(
         "one write: MODE +o, MODE -o",
         A,
