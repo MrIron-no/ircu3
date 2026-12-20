@@ -346,7 +346,8 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   host of a logged-in user. Remote queries aimed at a P10 server or a P10 user's server (`WHOIS X X`, `WHOIS
   services.testnet X`, `VERSION`, `TIME`, `ADMIN`, `INFO`, `MOTD`, `LUSERS`, `STATS`, `LINKS`, `WHOWAS <server>`) go to
   it over the link from any member, and its numerics come back (a query it does not answer, as GNUWorld ignores
-  `ADMIN`, ends silently after 8 s). A numeric a P10 server sends a mesh user unasked reaches that user as on ircu2
+  `ADMIN`, ends silently after 8 s). A server mask (`STATS u services.*`) picks a P10 server when no mesh server matches
+  it. `TRACE` stops at the gateway: a mesh user's `TRACE` of a P10 server or user is not passed on. A numeric a P10 server sends a mesh user unasked reaches that user as on ircu2
   (`:services.testnet 401 nick …`, a numeric below 100 as 1xx, from the user's own server under `HIS_REWRITE` unless
   the user is an operator; a Hydra session's primary only): the gateway forwards it to the user's server. P10 users' queries of the mesh (`VERSION`, `TIME`, `ADMIN`, `INFO`, `MOTD`,
   `LUSERS`, `STATS`, `TRACE`, `WHOIS`) are answered as for another member's user. A P10 user's `WHOIS` of a mesh
