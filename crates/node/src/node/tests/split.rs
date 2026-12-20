@@ -4,7 +4,7 @@
 use ircu3_core::event::SideRef;
 use ircu3_core::merge::SideState;
 
-use crate::frame::{SnapshotChunk, SnapshotRequest};
+use crate::frame::{DigestEntry, SnapshotChunk, SnapshotRequest};
 
 use super::*;
 
@@ -824,4 +824,83 @@ fn own_events_a_merge_by_another_member_covers_are_confirmed() {
     assert!(!m.acks[3].contains_key(&(me, pre_seq)), "no peer acked it");
     let outcomes: Vec<_> = m.finals[3].iter().filter(|f| f.2 == pre_seq).collect();
     assert_eq!(outcomes, vec![&(true, Some(RequestId(1)), pre_seq)]);
+}
+
+/// hub2 alone, linked to hub1, hub3 and hub4, ticked every 500 ms up to `until_ms`. Before each tick at `ms`, the
+/// digests `feed(ms)` arrive: per link (link `k` is hub`k`'s) the beacons `(server, sent_ms)`, each the server's
+/// beacon number `sent_ms / 500`, stamped when it was sent.
+fn hub2_hearing(until_ms: u64, feed: impl Fn(u64) -> Vec<(u64, Vec<(u32, u64)>)>) -> Node {
+    let cfg = NodeConfig::with_defaults("hub2", ServerId(2), network(4));
+    let mut n = genesis(Node::new(cfg, Incarnation(102), t(0)).0);
+    for peer in [1, 3, 4] {
+        establish(&mut n, u64::from(peer), peer);
+    }
+    let mut ms = 500;
+    while ms <= until_ms {
+        for (link, beacons) in feed(ms) {
+            let entries = beacons
+                .into_iter()
+                .map(|(s, sent)| DigestEntry {
+                    beacon: Beacon {
+                        hlc: stamp_of(s, T0 + sent, 0),
+                        frontier: stamp_of(s, T0 + sent, 0),
+                        ..peer_beacon(s, sent / 500, 0)
+                    },
+                    report: None,
+                })
+                .collect();
+            n.handle(t(ms), bytes(link, &Frame::Digest(Digest { entries })));
+        }
+        tick(&mut n, ms);
+        ms += 500;
+    }
+    n
+}
+
+/// The side of each `Partition` `n` created.
+fn partition_sides(n: &Node) -> Vec<BTreeSet<ServerId>> {
+    partitions(n)
+        .iter()
+        .filter_map(|e| match &e.payload {
+            Payload::Partition { side, .. } => Some(side.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Up to 10 s every beacon arrives at once on its own link. Then hub2's links stall, and at 12.5 s a burst on hub3's
+/// link brings the beacons hub3 and hub4 sent at 10.5 s; hub1's latest here stays the one it sent at 10 s. By
+/// arrival hub3 and hub4 are reachable again and hub1 is not, though what hub2 knows of each is from within half a
+/// second. hub2 must not partition to {2, 3, 4} on that (hub3 and hub4 would follow such a `Partition` away from
+/// hub1); hearing nobody after the burst, it partitions itself off alone.
+#[test]
+fn a_stale_burst_does_not_split_off_a_server_no_staler_than_the_rest() {
+    let n = hub2_hearing(16_000, |ms| {
+        if ms <= 10_000 {
+            vec![(1, vec![(1, ms)]), (3, vec![(3, ms)]), (4, vec![(4, ms)])]
+        } else if ms == 12_500 {
+            vec![(3, vec![(3, 10_500), (4, 10_500)])]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(partition_sides(&n), vec![servers(&[2])]);
+}
+
+/// As above, but the burst at 12.5 s comes on hub1's link (it came up again just before): the beacons hub3 and hub4
+/// sent at 12 s, which hub1 relays at once, while its own next beacon, from its next tick, is held up behind a lost
+/// segment. hub1's own latest beacon here is the one of 10 s, but what it relayed shows it alive at 12 s, as late as
+/// anything hub2 knows of the others: hub2 must not partition to {2, 3, 4}.
+#[test]
+fn a_server_heard_of_through_what_it_relays_is_not_split_off() {
+    let n = hub2_hearing(16_000, |ms| {
+        if ms <= 10_000 {
+            vec![(1, vec![(1, ms)]), (3, vec![(3, ms)]), (4, vec![(4, ms)])]
+        } else if ms == 12_500 {
+            vec![(1, vec![(3, 12_000), (4, 12_000)])]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(partition_sides(&n), vec![servers(&[2])]);
 }

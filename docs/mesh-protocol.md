@@ -450,7 +450,13 @@ within the last 8 s; the second case catches a server that flickers. Once any se
 (its lowest server id) creates a `Partition` event naming the servers that remain: those that are visible now and
 have been steady. A hub and the leaf behind it that disappear a tick apart go in one `Partition`. A server that is
 itself losing packets and sees everyone else flicker partitions itself off alone rather than naming the healthy
-servers as gone. A server is *visible* here when it is reachable and caught up; this is different from *shown*, below.
+servers as gone. A server this node does not hear at all is due only once the rest of what it hears confirms the
+silence, by stamps rather than arrival times: some other server's beacon has arrived that was stamped at least the
+reachability timeout after the newest stamp the silent server vouches for here (its own latest beacon, or any beacon
+it sent on a direct link to this node, relayed ones included). A lossy server's stalled links deliver old beacons in
+bursts, and without this check one whose latest beacon just missed a burst looked gone while the others looked fine.
+An unconfirmed silence still lets a server partition itself off alone, which takes no one else along.
+A server is *visible* here when it is reachable and caught up; this is different from *shown*, below.
 
 **What the `Partition` does.**
 

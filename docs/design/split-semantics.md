@@ -618,6 +618,26 @@ notice a server was gone and take it back.
   stays together once the others are cut off. A leaf reading its only hub slowly still hears another leaf through
   that hub now and then, and that leaf may look stable from there; without the check the slow leaf took it onto its
   branch, cutting it off from the healthy part, and every heal then waited for the slow leaf as well.
+- **A silence the rest does not confirm.** The stability check judges the others by when their beacons arrive, and
+  a lossy node's view arrives in bursts: a stalled stream delivers old beacons late, all at once. The servers whose
+  latest beacon made it into a burst count as reachable and look stable; one whose latest beacon fell just before a
+  gap does not, though it is no staler. The lossy hub then named the burst's servers as its side and left the other
+  out, and they followed its `Partition` despite their clean links to it (the P10 gateway again: its other hub went
+  with the lossy one, and the gateway lost its hub lease). So a server this node does not hear is due only once the
+  rest of what it hears confirms the silence, judged by stamps rather than arrival times. The silent server was last
+  seen alive at the newest stamp it vouches for here: its latest beacon's, or that of any beacon it sent on a direct
+  link to this node, its own or one it relayed (a link that just came up carries what the peer relays at once, but
+  the peer's own beacons only from its next tick on). The silence is confirmed once some reachable server's latest
+  beacon here was stamped at least the reachability timeout (stretched by the silent server's announced idle
+  back-off) after that. Every server relays each beacon it accepts at once, ahead of its own later beacons on the
+  same link, so a beacon of a third server sent that much later shows the silence there too. A first version also
+  counted any bytes arriving on the silent server's direct link as a sign of life; under loss a stalled link keeps
+  delivering old duplicates, and a leaf with 40 % loss was then never split off. An unconfirmed silence still lets a
+  node partition itself off alone, which takes no one else along: a lossy node sees every other server's silence
+  unconfirmed (all it knows is equally stale) and must still be able to leave (a first version held that back too, and
+  a leaf with 40 % loss stayed in for minutes, its Hydra sessions never taken over). A node that hears no one at all has
+  nothing to compare with and partitions itself off as before. The stamps come from different clocks, but each
+  server's clock observes the stamps it receives: a clock running behind delays the onset by at most its lag.
 - **Activation and links.** Rules activation counts a peer with an established link as reachable only while the link
   is not silent, since a silent link now lives until the Ping timeout.
 - **An offer whose heal drops out of reach.** A side state on offer stands for its whole lifetime even when no
@@ -634,10 +654,12 @@ Tests: node `tests/stage2.rs` (the `Netsplit` from the leader only after twice `
 the server is heard again; at once after a goodbye, from any neighbour; not after a plain drop), `tests/acks.rs`
 (probe dials and their back-off, the Ping timeout, a new link superseding a silent one and not a talking one, flap
 damping counting Ping timeouts), `split.rs` units (each server's own onset timer, a flickering server not holding back
-a silent one's split, a server out most of the time split off, a side holding only linked servers, the heal damping
+a silent one's split, a server out most of the time split off, a side holding only linked servers, an unconfirmed
+silence not due but still counted, the heal damping
 schedule, a damped hold running on through checkpoints and restarting on a side change, the failed-heal hold and
-joining another side's attempt, `Netsplit` retries); sim
-`lag.rs` (no split `QUIT` for any impairment under 180 s: a 2.5 s stall, 5 % and 20-50 % loss, 0/5 s alternating
+joining another side's attempt, `Netsplit` retries), `tests/split.rs` (a stale burst of beacons does not split off
+a server no staler than the rest, nor one heard of only through what it relays); sim
+`lag.rs` (a hub with 50 % loss never splits off a server the rest hears; no split `QUIT` for any impairment under 180 s: a 2.5 s stall, 5 % and 20-50 % loss, 0/5 s alternating
 latency, 60 s and 120 s black holes, minutes of latency up to 120 s; exactly one netsplit and one netjoin per watcher
 for a 200 s or 300 s black hole; W and checkpoints moving throughout, also under a link flickering around the
 timeouts and a slow reader) and `p10_lag.rs` (the tree sees no `Q` in

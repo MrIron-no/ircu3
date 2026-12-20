@@ -22,7 +22,20 @@ impl Node {
                 return;
             };
             l.known.note(&entry);
-            if self.on_beacon(from, &entry) {
+            let accepted = self.on_beacon(from, &entry);
+            // What the peer vouches for having observed, a duplicate as well (`Node::unconfirmed_absent`); not a
+            // stamp too far ahead (`on_beacon` closed the link on it) nor a non-member's.
+            let wall_ms = entry.beacon.hlc.wall_ms;
+            if self
+                .network
+                .member_by_id(entry.beacon.origin.server)
+                .is_some()
+                && wall_ms <= self.now.wall_ms.saturating_add(MAX_FUTURE_SKEW_MS)
+                && let Some(l) = self.links.get_mut(&from)
+            {
+                l.relayed_wall_ms = l.relayed_wall_ms.max(wall_ms);
+            }
+            if accepted {
                 fresh.push(entry);
             }
         }

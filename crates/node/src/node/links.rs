@@ -49,6 +49,7 @@ impl Node {
                 known: LinkKnown::default(),
                 told_pruned: std::collections::BTreeMap::new(),
                 behind_since_mono_ns: None,
+                relayed_wall_ms: 0,
             },
         );
         // Both ends send their preamble first; the Hello follows once the peer's preamble settled the version.

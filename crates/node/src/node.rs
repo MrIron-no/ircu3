@@ -275,6 +275,10 @@ struct Link {
     /// the "peer not keeping up" timeout in `tick` (`close_idle_links`).
     #[serde(default)]
     behind_since_mono_ns: Option<u64>,
+    /// The newest stamp (wall ms) of a beacon the peer sent on this link, its own or one it relayed, duplicates
+    /// included: the peer had observed that stamp when it sent it (`Node::unconfirmed_absent`). 0: none yet.
+    #[serde(default)]
+    relayed_wall_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

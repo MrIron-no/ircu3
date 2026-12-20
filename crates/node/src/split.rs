@@ -515,6 +515,14 @@ impl Split {
     /// cannot: a leaf that reads its only hub slowly still hears another leaf's beacons now and then through that
     /// hub, and the other leaf may look stable from there; but a side is what stays together once the others are
     /// cut off, and the two leaves are linked only through the hubs it cuts off.
+    ///
+    /// A server of `unconfirmed` is not heard here, but the rest of what this node hears does not confirm the silence
+    /// (`Node::unconfirmed_absent`), so the silence may be this node's own. While only such servers are due, this
+    /// node partitions only to a side of itself alone, which takes no one else along, never to one naming other
+    /// servers. Such a server is still tracked as out: it counts as due as soon as it leaves `unconfirmed`, with its
+    /// time out already counted, and it is not stable, so it goes with a server that is due. The stability check
+    /// alone does not catch a lossy node whose stalled streams deliver the others' old beacons in bursts: the servers
+    /// whose latest beacon made it into a burst look stable, and one whose latest beacon just missed it looks gone.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn partition_due(
         &mut self,
@@ -525,6 +533,7 @@ impl Split {
         visible: &BTreeSet<ServerId>,
         side_now: &BTreeSet<ServerId>,
         links: Option<&BTreeMap<ServerId, BTreeSet<ServerId>>>,
+        unconfirmed: &BTreeSet<ServerId>,
     ) -> Option<BTreeSet<ServerId>> {
         let ms = 1_000_000u64;
         let budget_ns = reach_ms.saturating_add(settle_ms).saturating_mul(ms);
@@ -545,6 +554,10 @@ impl Split {
         if !self.out.values().any(due) {
             return None;
         }
+        let confirmed = self
+            .out
+            .iter()
+            .any(|(s, t)| !unconfirmed.contains(s) && due(t));
         let stable =
             |t: &OutTrack| t.since.is_none() && t.within_ns(now_ns, window_ns) < settle_ns / 2;
         let stable: BTreeSet<ServerId> = side_now
@@ -557,6 +570,11 @@ impl Split {
             None => stable,
         };
         if cand == *side_now || !cand.contains(&me) {
+            return None;
+        }
+        // Only an unconfirmed silence is due: this node may partition itself off alone, which takes no one else
+        // along, but not name others in its side.
+        if !confirmed && cand.len() > 1 {
             return None;
         }
         let leader = cand.first() == Some(&me);
@@ -1313,36 +1331,132 @@ mod tests {
         let mut s = Split::default();
         // Nothing missing: no candidate.
         assert_eq!(
-            s.partition_due(0, 2_000, 2_000, ServerId(1), &all, &all, None),
+            s.partition_due(
+                0,
+                2_000,
+                2_000,
+                ServerId(1),
+                &all,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
         let vis = ids(&[1, 2]);
         assert_eq!(
-            s.partition_due(0, 2_000, 2_000, ServerId(1), &vis, &all, None),
+            s.partition_due(
+                0,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
         assert_eq!(
-            s.partition_due(1_999 * MS, 2_000, 2_000, ServerId(1), &vis, &all, None),
+            s.partition_due(
+                1_999 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
         assert_eq!(
-            s.partition_due(2_000 * MS, 2_000, 2_000, ServerId(1), &vis, &all, None),
+            s.partition_due(
+                2_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             Some(vis.clone())
         );
         // Not the leader of its candidate.
         let mut t = Split::default();
-        t.partition_due(0, 2_000, 2_000, ServerId(2), &vis, &all, None);
+        t.partition_due(
+            0,
+            2_000,
+            2_000,
+            ServerId(2),
+            &vis,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
         assert_eq!(
-            t.partition_due(5_000 * MS, 2_000, 2_000, ServerId(2), &vis, &all, None),
+            t.partition_due(
+                5_000 * MS,
+                2_000,
+                2_000,
+                ServerId(2),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
+    }
+
+    #[test]
+    fn an_unconfirmed_silence_is_not_due_but_keeps_counting() {
+        let all = ids(&[1, 2, 3, 4]);
+        let vis = ids(&[2, 3, 4]);
+        let held = ids(&[1]);
+        let mut s = Split::default();
+        let due = |s: &mut Split, ms: u64, held: &BTreeSet<ServerId>| {
+            s.partition_due(ms * MS, 2_000, 2_000, ServerId(2), &vis, &all, None, held)
+        };
+        assert_eq!(due(&mut s, 0, &held), None);
+        assert_eq!(due(&mut s, 3_000, &held), None);
+        // Confirmed at last: due at once, its time out already counted.
+        assert_eq!(due(&mut s, 3_500, &BTreeSet::new()), Some(vis.clone()));
+        // A side of this node alone takes no one else along: an unconfirmed silence is enough for it.
+        let alone = ids(&[2]);
+        let mut a = Split::default();
+        let all_held = ids(&[1, 3, 4]);
+        let due_alone = |a: &mut Split, ms: u64| {
+            a.partition_due(
+                ms * MS,
+                2_000,
+                2_000,
+                ServerId(2),
+                &alone,
+                &all,
+                None,
+                &all_held,
+            )
+        };
+        assert_eq!(due_alone(&mut a, 0), None);
+        assert_eq!(due_alone(&mut a, 2_000), Some(alone.clone()));
     }
 
     #[test]
     fn each_server_has_its_own_settle_timer() {
         let all = ids(&[1, 2, 3, 4]);
         let mut s = Split::default();
-        s.partition_due(0, 2_000, 2_000, ServerId(1), &ids(&[1, 2, 3]), &all, None);
+        s.partition_due(
+            0,
+            2_000,
+            2_000,
+            ServerId(1),
+            &ids(&[1, 2, 3]),
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
         // 3 drops out too at 1.5 s: 4 is due at 2 s, its timer not restarted by 3, which goes with it (not stable).
         s.partition_due(
             1_500 * MS,
@@ -1352,6 +1466,7 @@ mod tests {
             &ids(&[1, 2]),
             &all,
             None,
+            &BTreeSet::new(),
         );
         assert_eq!(
             s.partition_due(
@@ -1361,7 +1476,8 @@ mod tests {
                 ServerId(1),
                 &ids(&[1, 2]),
                 &all,
-                None
+                None,
+                &BTreeSet::new()
             ),
             None
         );
@@ -1373,7 +1489,8 @@ mod tests {
                 ServerId(1),
                 &ids(&[1, 2]),
                 &all,
-                None
+                None,
+                &BTreeSet::new()
             ),
             Some(ids(&[1, 2]))
         );
@@ -1385,13 +1502,23 @@ mod tests {
                 ServerId(1),
                 &ids(&[1, 2]),
                 &all,
-                None
+                None,
+                &BTreeSet::new()
             ),
             Some(ids(&[1, 2]))
         );
         // Back to everything visible: no candidate at all.
         assert_eq!(
-            s.partition_due(4_000 * MS, 2_000, 2_000, ServerId(1), &all, &all, None),
+            s.partition_due(
+                4_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &all,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
     }
@@ -1409,7 +1536,16 @@ mod tests {
             } else {
                 ids(&[1, 2])
             };
-            due = s.partition_due(at, 2_000, 2_000, ServerId(1), &vis, &all, None);
+            due = s.partition_due(
+                at,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new(),
+            );
             if due.is_some() {
                 assert_eq!(at, 2_000 * MS, "at the settle time, as without the flicker");
                 break;
@@ -1435,7 +1571,16 @@ mod tests {
         let mut s = Split::default();
         let vis = ids(&[13, 14]);
         assert_eq!(
-            s.partition_due(0, 2_000, 2_000, ServerId(13), &vis, &all, Some(&links)),
+            s.partition_due(
+                0,
+                2_000,
+                2_000,
+                ServerId(13),
+                &vis,
+                &all,
+                Some(&links),
+                &BTreeSet::new()
+            ),
             None
         );
         assert_eq!(
@@ -1446,22 +1591,50 @@ mod tests {
                 ServerId(13),
                 &vis,
                 &all,
-                Some(&links)
+                Some(&links),
+                &BTreeSet::new()
             ),
             Some(ids(&[13])),
             "14 looks stable, but is linked to 13 only through the hubs"
         );
         let mut s = Split::default();
-        s.partition_due(0, 2_000, 2_000, ServerId(13), &vis, &all, None);
+        s.partition_due(
+            0,
+            2_000,
+            2_000,
+            ServerId(13),
+            &vis,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
         assert_eq!(
-            s.partition_due(2_000 * MS, 2_000, 2_000, ServerId(13), &vis, &all, None),
+            s.partition_due(
+                2_000 * MS,
+                2_000,
+                2_000,
+                ServerId(13),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             Some(ids(&[13, 14])),
             "unchecked, the stable servers make the side"
         );
         // The healthy side keeps what is linked through it: 14 through hub 1.
         let mut s = Split::default();
         let vis = ids(&[1, 2, 3, 14]);
-        s.partition_due(0, 2_000, 2_000, ServerId(1), &vis, &all, Some(&links));
+        s.partition_due(
+            0,
+            2_000,
+            2_000,
+            ServerId(1),
+            &vis,
+            &all,
+            Some(&links),
+            &BTreeSet::new(),
+        );
         assert_eq!(
             s.partition_due(
                 2_000 * MS,
@@ -1470,7 +1643,8 @@ mod tests {
                 ServerId(1),
                 &vis,
                 &all,
-                Some(&links)
+                Some(&links),
+                &BTreeSet::new()
             ),
             Some(ids(&[1, 2, 3, 14]))
         );
@@ -1491,7 +1665,16 @@ mod tests {
             } else {
                 ids(&[2])
             };
-            due = s.partition_due(at, 2_000, 2_000, ServerId(2), &vis, &all, None);
+            due = s.partition_due(
+                at,
+                2_000,
+                2_000,
+                ServerId(2),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new(),
+            );
             if due.is_some() {
                 break;
             }
@@ -1513,8 +1696,16 @@ mod tests {
             } else {
                 ids(&[1, 2, 3])
             };
-            if s.partition_due(at, 2_000, 2_000, ServerId(1), &vis, &all, None)
-                == Some(ids(&[1, 2, 3]))
+            if s.partition_due(
+                at,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new(),
+            ) == Some(ids(&[1, 2, 3]))
             {
                 first = Some(at);
                 break;
@@ -1530,18 +1721,63 @@ mod tests {
         let all = ids(&[1, 2, 3]);
         let vis = ids(&[1, 2]);
         let mut s = Split::default();
-        s.partition_due(0, 2_000, 2_000, ServerId(1), &vis, &all, None);
-        let side = s.partition_due(2_000 * MS, 2_000, 2_000, ServerId(1), &vis, &all, None);
+        s.partition_due(
+            0,
+            2_000,
+            2_000,
+            ServerId(1),
+            &vis,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
+        let side = s.partition_due(
+            2_000 * MS,
+            2_000,
+            2_000,
+            ServerId(1),
+            &vis,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
         s.partition_sent(side.expect("due"));
         assert_eq!(
-            s.partition_due(9_000 * MS, 2_000, 2_000, ServerId(1), &vis, &all, None),
+            s.partition_due(
+                9_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
         // On another branch the same side is a new decision.
         s.on_branch(Some((o(9), 1)));
-        s.partition_due(10_000 * MS, 2_000, 2_000, ServerId(1), &vis, &all, None);
+        s.partition_due(
+            10_000 * MS,
+            2_000,
+            2_000,
+            ServerId(1),
+            &vis,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
         assert_eq!(
-            s.partition_due(12_000 * MS, 2_000, 2_000, ServerId(1), &vis, &all, None),
+            s.partition_due(
+                12_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &vis,
+                &all,
+                None,
+                &BTreeSet::new()
+            ),
             Some(vis)
         );
     }
@@ -1618,24 +1854,69 @@ mod tests {
         let all = ids(&[1, 2, 3, 4, 5]);
         let mut s = Split::default();
         let first = ids(&[1, 2, 3, 5]);
-        s.partition_due(0, 2_000, 2_000, ServerId(1), &first, &all, None);
-        let side = s.partition_due(2_000 * MS, 2_000, 2_000, ServerId(1), &first, &all, None);
+        s.partition_due(
+            0,
+            2_000,
+            2_000,
+            ServerId(1),
+            &first,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
+        let side = s.partition_due(
+            2_000 * MS,
+            2_000,
+            2_000,
+            ServerId(1),
+            &first,
+            &all,
+            None,
+            &BTreeSet::new(),
+        );
         assert_eq!(side, Some(first.clone()));
         s.partition_sent(first.clone());
         // The Partition took effect: the branch side is now `first`, everything in it visible.
         s.on_branch(Some((o(1), 7)));
         assert_eq!(
-            s.partition_due(3_000 * MS, 2_000, 2_000, ServerId(1), &first, &first, None),
+            s.partition_due(
+                3_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &first,
+                &first,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
         // Second loss, 5: a new candidate on the new branch, emitted once it settled.
         let rest = ids(&[1, 2, 3]);
         assert_eq!(
-            s.partition_due(10_000 * MS, 2_000, 2_000, ServerId(1), &rest, &first, None),
+            s.partition_due(
+                10_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &rest,
+                &first,
+                None,
+                &BTreeSet::new()
+            ),
             None
         );
         assert_eq!(
-            s.partition_due(12_000 * MS, 2_000, 2_000, ServerId(1), &rest, &first, None),
+            s.partition_due(
+                12_000 * MS,
+                2_000,
+                2_000,
+                ServerId(1),
+                &rest,
+                &first,
+                None,
+                &BTreeSet::new()
+            ),
             Some(rest)
         );
     }

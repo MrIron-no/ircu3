@@ -1171,3 +1171,73 @@ fn beyond_the_replay_buffer() {
     }
     verdict(&failures);
 }
+
+/// Seeds of [`a_lossy_hub_never_splits_off_a_server_the_rest_hears`] when `SIM_SEEDS` is unset: a run takes a few
+/// ms, and the bursts that mislead a lossy hub are rare.
+const LOSSY_HUB_SEEDS: u64 = 50;
+
+/// Hubs a1-a4: a1 and a4 each linked to a2 and a3, and a2 to a3.
+const LOSSY_HUB_LINKS: [(&str, &str); 5] = [
+    ("a1", "a2"),
+    ("a1", "a3"),
+    ("a2", "a3"),
+    ("a2", "a4"),
+    ("a3", "a4"),
+];
+
+/// One hub (a2) loses half its packets, both ways on every link, for three minutes. Its view of the others comes in
+/// bursts: a stalled stream delivers old beacons late, so some servers look reachable from a2 and others, no staler,
+/// do not. a2 may split itself off, and the others may split it off, but a2 must never split off a server that the
+/// rest hears well: the links among a1, a3 and a4 are clean, so at every moment each of them has all three in its
+/// branch's side (or never partitioned). A `Partition` of a2 naming a3 and a4 but not a1 would take a3 and a4 away
+/// from a1, though their links to a1 are fine.
+#[test]
+fn a_lossy_hub_never_splits_off_a_server_the_rest_hears() {
+    let healthy = [("a1", 1u32), ("a3", 3), ("a4", 4)];
+    let rest: BTreeSet<ServerId> = healthy.iter().map(|(_, i)| ServerId(*i)).collect();
+    let mut failures = Vec::new();
+    for seed in seed_range_capped(LOSSY_HUB_SEEDS) {
+        let members: Vec<(String, ServerId)> = ["a1", "a2", "a3", "a4"]
+            .iter()
+            .zip(1u32..)
+            .map(|(n, i)| (n.to_string(), ServerId(i)))
+            .collect();
+        let links: Vec<(String, String)> = LOSSY_HUB_LINKS
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        let net = network_config(&members, &links);
+        let specs = members
+            .iter()
+            .map(|(name, id)| SimNodeSpec {
+                name: name.clone(),
+                config: NodeConfig::with_defaults(name, *id, net.clone()),
+            })
+            .collect();
+        let mut w = World::new(seed, specs, links);
+        w.run_for_ms(BOOT_MS + 4_000);
+        w.impair_node(
+            "a2",
+            Impairment {
+                delay_ms: 100,
+                loss_pct: 50,
+                ..Impairment::default()
+            },
+        );
+        let mut t = 0;
+        'run: while t < 180_000 {
+            w.run_for_ms(50);
+            t += 50;
+            for (n, _) in healthy {
+                let side = w.node(n).expect("alive").branch_side();
+                if side.is_some_and(|s| !rest.is_subset(s)) {
+                    failures.push(format!(
+                        "seed {seed}: {t} ms into the loss {n}'s side is {side:?}"
+                    ));
+                    break 'run;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

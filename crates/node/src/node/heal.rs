@@ -304,6 +304,7 @@ impl Node {
         }
         let side_now = self.side_now();
         let links = self.mesh_links(&side_now);
+        let unconfirmed = self.unconfirmed_absent(&side_now);
         let due = self.split.partition_due(
             self.now.mono_ns,
             self.cfg.reachability_timeout_ms,
@@ -312,10 +313,70 @@ impl Node {
             &self.visible,
             &side_now,
             Some(&links),
+            &unconfirmed,
         );
         if let Some(side) = due {
             self.create_partition(side);
         }
+    }
+
+    /// The servers of `servers` that this node does not hear, but whose silence the rest of what it hears does not
+    /// confirm. None of them is due for a `Partition` ([`Split::partition_due`]).
+    ///
+    /// The silence is judged by stamps, not by arrival times. A silent server was last seen alive at the newest stamp
+    /// it vouches for here: that of its latest beacon, or of any beacon it sent on a direct link to this node, its
+    /// own or one it relayed (it had observed that stamp when it sent it). Its silence is confirmed once a reachable
+    /// server's latest beacon here was stamped at least its reachability timeout (stretched by its announced idle
+    /// back-off) after that. Every server relays each beacon it accepts to its other links at once, ahead of its own
+    /// later beacons on the same link, so a beacon of a third server sent that much later shows the silence there
+    /// too. Without one the silence may be this node's own: on a lossy link a stalled stream delivers a burst of old
+    /// beacons late, and the servers whose latest beacon made it into the burst count as reachable, while one whose
+    /// latest beacon fell just before a gap does not, though it is no staler. A link that just came up carries what
+    /// the peer relays at once, but the peer's own beacons only from its next tick on, so a peer may be heard of
+    /// through what it relays before it is heard itself.
+    ///
+    /// A node that judged by arrival times alone would name the servers of such a burst as its side and leave the
+    /// other out, and those servers would follow its `Partition` even with a clean link to the one it left out. An
+    /// unconfirmed silence still lets this node partition itself off alone ([`Split::partition_due`]). A node that
+    /// hears no other server at all has nothing to compare with: the silence counts as before. The stamps come from different clocks, but each server's
+    /// clock observes the stamps it receives, so a clock that runs behind delays the onset by at most its lag, and
+    /// one that runs ahead pulls the others along.
+    ///
+    /// [`Split::partition_due`]: crate::split::Split::partition_due
+    fn unconfirmed_absent(&self, servers: &BTreeSet<ServerId>) -> BTreeSet<ServerId> {
+        let reachable = self.liveness.reachable();
+        let sent_ms = |s: ServerId| {
+            self.liveness
+                .current_origin(s)
+                .and_then(|o| self.mesh.latest(o))
+                .map(|e| e.beacon.hlc.wall_ms)
+        };
+        let Some(freshest) = reachable
+            .iter()
+            .filter(|&&s| s != self.me.server)
+            .filter_map(|&s| sent_ms(s))
+            .max()
+        else {
+            return BTreeSet::new();
+        };
+        servers
+            .iter()
+            .filter(|&&s| s != self.me.server && !reachable.contains(&s))
+            .filter(|&&s| {
+                let relayed = self
+                    .links
+                    .values()
+                    .filter(|l| l.peer == s && l.hello.is_some())
+                    .map(|l| l.relayed_wall_ms)
+                    .max()
+                    .unwrap_or(0);
+                let alive_ms = sent_ms(s).unwrap_or(0).max(relayed);
+                let stretch = self.liveness.heard(s).map_or(1, |h| h.stretch.max(1));
+                let timeout_ms = self.cfg.reachability_timeout_ms.saturating_mul(stretch);
+                alive_ms > 0 && freshest < alive_ms.saturating_add(timeout_ms)
+            })
+            .copied()
+            .collect()
     }
 
     /// The established direct links of each server of `servers`: this node's own, the others' as their current
