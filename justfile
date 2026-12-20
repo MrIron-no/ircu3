@@ -1,6 +1,21 @@
-# Build the release binaries: target/release/ircd and target/release/ircu3-gateway.
-build:
-    cargo build --release --locked -p ircd -p ircu3-gateway -p ircu3-admin
+# Build the release binaries into target/release: ircd always; --with-gateway adds ircu3-gateway (the P10 gateway),
+# --with-admin adds ircu3-admin (the network admin web UI), --all both. `just install` installs what was built.
+build *flags:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bins=(ircd)
+    for f in {{flags}}; do
+        case "$f" in
+            --with-gateway) bins+=(ircu3-gateway);;
+            --with-admin) bins+=(ircu3-admin);;
+            --all) bins+=(ircu3-gateway ircu3-admin);;
+            *) echo "just build: unknown flag $f (--with-gateway, --with-admin, --all)" >&2; exit 2;;
+        esac
+    done
+    pkgs=(); for b in $(printf '%s\n' "${bins[@]}" | sort -u); do pkgs+=(-p "$b"); done
+    cargo build --release --locked "${pkgs[@]}"
+    # What this build produced, for `just install`.
+    printf '%s\n' "${bins[@]}" | sort -u > target/release/ircu3-built
 
 # Install the release binaries into PREFIX/bin (default /usr/local) and, on Linux, the ircu3 user, /etc/ircu3,
 # /var/lib/ircu3, /var/log/ircu3, /run/ircu3 and the systemd units (INSTALL.md). Uses sudo; never overwrites your

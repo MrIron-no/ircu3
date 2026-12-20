@@ -54,10 +54,11 @@ The same requirements, with the reason for each, are in
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # once; then open a new shell
 git clone <repository URL> ircu3 && cd ircu3
-cargo build --release -p ircd -p ircu3-gateway -p ircu3-admin   # or: just build
+cargo build --release -p ircd       # or: just build (add --with-gateway, --with-admin or --all for the others)
 ```
 
-This produces `target/release/ircd` and `target/release/ircu3-gateway`. Build on the architecture you deploy to, or
+This produces `target/release/ircd`; `--with-gateway` adds `target/release/ircu3-gateway` (only a gateway member needs
+it) and `--with-admin` adds `target/release/ircu3-admin`. Build on the architecture you deploy to, or
 copy the binaries to servers of the same architecture and C library.
 
 ### Docker image
@@ -459,7 +460,7 @@ their state. Both lists should show every member you started.
 `ircu3-admin` is a web UI for the network's operators: a live map of the mesh (every member, every link with its state
 as both ends report it), an editor that signs and applies the network config with compare-and-swap, the config's
 history, sign-in with roles and an audit log. It runs on one hub's host and talks to that hub's admin
-API only. `just build` builds it and `just install` installs it with its own system user `ircu3-admin`,
+API only. `just build --with-admin` builds it and `just install` installs it with its own system user `ircu3-admin`,
 `/etc/ircu3-admin` and [`contrib/systemd/ircu3-admin.service`](contrib/systemd/ircu3-admin.service) (not enabled).
 Write `/etc/ircu3-admin/admin.toml` from [`examples/admin.toml`](examples/admin.toml), start it with
 `sudo systemctl enable --now ircu3-admin`, and reach it through an SSH tunnel; the steps and its security model are
