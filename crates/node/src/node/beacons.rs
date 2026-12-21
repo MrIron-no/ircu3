@@ -290,7 +290,7 @@ impl Node {
     pub(super) fn state_digest(&self) -> StateDigest {
         let state = self.log.state();
         let mut hash = [0; 8];
-        hash.copy_from_slice(&state.hash()[..8]);
+        hash.copy_from_slice(&self.log.hash()[..8]);
         StateDigest {
             hash,
             applied: self.log.applied_seq_vector().values().sum(),

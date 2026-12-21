@@ -5,7 +5,7 @@ use ircu3_core::netconfig::{NetConfig, NetLink, NetMember};
 use ircu3_core::state::User;
 use ircu3_node::config::{Member, NetworkConfig, NodeConfig, Role};
 use ircu3_node::frame::PeerLink;
-use ircu3_node::io::{LinkId, LinkInfo, MeshServer, SoftSplit};
+use ircu3_node::io::{LinkId, LinkInfo, MeshServer, NodeSnapshot, SoftSplit};
 use ircu3_node::node::Node;
 
 use super::*;
@@ -235,9 +235,9 @@ fn snapshot() -> NodeSnapshot {
     s
 }
 
-fn inputs(snapshot: &NodeSnapshot, profile: Profile) -> Inputs<'_> {
+fn inputs(snapshot: &NodeSnapshot, profile: Profile) -> Inputs {
     Inputs {
-        snapshot,
+        overview: Overview::of_snapshot(snapshot, false),
         lusers: Lusers {
             local_clients: 5,
             ..Lusers::default()
@@ -423,4 +423,37 @@ fn a_reported_link_outside_the_config_is_up_but_not_configured() {
         .filter(|s| s.starts_with("ircu3_link_configured"))
         .count();
     assert_eq!(configured, 3);
+}
+
+/// A scrape reads the overview the node builds in place; it renders as the overview of the node's snapshot does.
+#[test]
+fn the_live_overview_renders_as_the_snapshot_does() {
+    let network = NetworkConfig {
+        name: "testnet".into(),
+        casemapping: "rfc1459".into(),
+        members: vec![Member {
+            name: "hub1".into(),
+            id: ServerId(1),
+            role: Role::Hub,
+            address: Some("hub1:7000".into()),
+            cert_sha256: vec!["ab".repeat(32)],
+            key_sha256: Vec::new(),
+            votes: None,
+            client_address: None,
+        }],
+        links: vec![],
+    };
+    let cfg = NodeConfig::with_defaults("hub1", ServerId(1), network);
+    let now = Time {
+        wall_ms: 1_000,
+        mono_ns: 0,
+    };
+    let node = Node::new(cfg, Incarnation(1_000), now).0;
+    for profile in [Profile::Server, Profile::Gateway] {
+        let live = Inputs {
+            overview: node.overview(false),
+            ..inputs(&node.snapshot(), profile)
+        };
+        assert_eq!(render(&live), render(&inputs(&node.snapshot(), profile)));
+    }
 }

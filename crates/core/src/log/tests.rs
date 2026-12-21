@@ -149,6 +149,9 @@ fn check_invariants(log: &Log) {
     assert_eq!(fresh.inert, log.inert, "inert");
     assert_eq!(fresh.branch, log.branch, "branch resolution");
     assert_eq!(log.counters.resolution_drift, 0, "resolution drift");
+    assert_eq!(log.hash(), log.current.hash(), "memoised state hash");
+    let current = &log.current;
+    assert!(current.user_index.follows(&current.users), "user index");
     for (id, e) in &log.base_fences {
         assert!(
             e.is_fence() || e.is_branch_fence(),
@@ -1050,4 +1053,35 @@ fn archive_serializes_as_event_bytes_and_reads_the_old_map() {
         now - without,
         old.len()
     );
+}
+
+/// A log decoded from a handover blob: the hash is recomputed, the user index rebuilt by `sync_derived`.
+#[test]
+fn a_decoded_log_rebuilds_its_derived_data() {
+    let mut log = Log::new(State::new());
+    log.insert(connect(A, 1, 10, 1, "alice"));
+    log.insert(connect(X, 1, 20, 2, "bob"));
+    let before = log.hash();
+    let blob = rmp_serde::to_vec_named(&log).expect("msgpack");
+    let mut back: Log = rmp_serde::from_slice(&blob).expect("decoded");
+    assert_eq!(back.hash(), before);
+    assert_eq!(
+        back.current.user_index.users_by_owner(&back.current.users),
+        None
+    );
+    back.sync_derived();
+    let counts = back
+        .current
+        .user_index
+        .users_by_owner(&back.current.users)
+        .expect("in step");
+    assert_eq!(
+        counts.iter().map(|(o, n)| (*o, *n)).collect::<Vec<_>>(),
+        [(A, 1), (X, 1)]
+    );
+    // Later changes, a rewind among them, are hashed afresh.
+    back.insert(probe(A, 2, 30));
+    back.insert(connect(C, 1, 5, 3, "carol"));
+    assert_eq!(back.hash(), back.current.hash());
+    check_invariants(&back);
 }

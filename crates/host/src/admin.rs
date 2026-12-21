@@ -24,7 +24,8 @@
 //!   no state internals, chain, seq vectors, frontier or archive), cheap to poll every second. Per link end, as far as
 //!   this server knows it: its own hold-downs (`link_holds`: an operator `SQUIT` or flap damping, with the time left)
 //!   and the peers it dials and fails to reach (`dials`: failures in a row, the latest error, since when).
-//!   `?brief=true` leaves out the user and channel lists (`summary::summarize_brief`).
+//!   `?brief=true` leaves out the user and channel lists (`summary::summarize_brief`). Built in the node from its
+//!   live state (`Node::summary`), without the copy of the state `/state` makes.
 //! - `GET /lookup/users?q=<mask>`, `GET /lookup/channels?q=<mask>`, `GET /lookup/channel?name=<#chan>` (each with
 //!   `limit` and `cursor`): a page of the matching users or channels, or one channel and a page of its members, read
 //!   from the state in place with bounded work per request ([`lookup`]).
@@ -97,6 +98,7 @@ use axum::routing::{get, post};
 use ircu3_core::netconfig::{self, ChainEntry, EntryId, NetConfig};
 use ircu3_irc::conn::Lusers;
 use ircu3_node::io::{ExpectHead, NodeSnapshot};
+use ircu3_node::summary::Overview;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -125,6 +127,14 @@ pub const INJECT_GRACE: Duration = Duration::from_millis(500);
 /// What the admin API needs from a node; implemented by [`RuntimeHandle`] and by test stubs.
 pub trait NodeApi: Clone + Send + Sync + 'static {
     fn snapshot(&self) -> impl Future<Output = Result<NodeSnapshot, RuntimeStopped>> + Send;
+
+    /// The node's summary and overview (`/summary`, `/metrics`), without a copy of its state; with `lists`, the
+    /// summary carries the user and channel lists.
+    fn overview(
+        &self,
+        lists: bool,
+    ) -> impl Future<Output = Result<Overview, RuntimeStopped>> + Send;
+
     /// The peers this server dials and has failed to reach (`Summary::dials`); none by default.
     fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
         Vec::new()
@@ -192,6 +202,13 @@ pub trait NodeApi: Clone + Send + Sync + 'static {
 impl NodeApi for RuntimeHandle {
     fn snapshot(&self) -> impl Future<Output = Result<NodeSnapshot, RuntimeStopped>> + Send {
         RuntimeHandle::snapshot(self)
+    }
+
+    fn overview(
+        &self,
+        lists: bool,
+    ) -> impl Future<Output = Result<Overview, RuntimeStopped>> + Send {
+        RuntimeHandle::overview(self, lists)
     }
 
     fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
@@ -562,13 +579,9 @@ async fn summary<N: NodeApi>(
         Ok(axum::extract::Query(p)) => p.brief,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
     };
-    match app.node.snapshot().await {
-        Ok(snapshot) => {
-            let mut summary = if brief {
-                ircu3_node::summary::summarize_brief(&snapshot)
-            } else {
-                ircu3_node::summary::summarize(&snapshot)
-            };
+    match app.node.overview(!brief).await {
+        Ok(overview) => {
+            let mut summary = overview.summary;
             summary.dials = app.node.dial_failures();
             axum::Json(summary).into_response()
         }
@@ -906,6 +919,14 @@ impl NodeApi for LiveNode {
     fn snapshot(&self) -> impl Future<Output = Result<NodeSnapshot, RuntimeStopped>> + Send {
         let h = self.get();
         async move { h.snapshot().await }
+    }
+
+    fn overview(
+        &self,
+        lists: bool,
+    ) -> impl Future<Output = Result<Overview, RuntimeStopped>> + Send {
+        let h = self.get();
+        async move { h.overview(lists).await }
     }
 
     fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {
@@ -1246,6 +1267,11 @@ mod tests {
     impl NodeApi for Stub {
         async fn snapshot(&self) -> Result<NodeSnapshot, RuntimeStopped> {
             self.snapshot.clone().ok_or(RuntimeStopped)
+        }
+
+        async fn overview(&self, lists: bool) -> Result<Overview, RuntimeStopped> {
+            let snap = self.snapshot.as_ref().ok_or(RuntimeStopped)?;
+            Ok(Overview::of_snapshot(snap, lists))
         }
 
         fn dial_failures(&self) -> Vec<ircu3_node::summary::SummaryDial> {

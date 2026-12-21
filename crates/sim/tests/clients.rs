@@ -564,6 +564,7 @@ impl Run {
         let now_ms = (self.world.now().mono_ns - self.t0_ns) / 1_000_000;
         self.run_polled(now_ms + SETTLE_MS);
         self.poll();
+        self.world.assert_summaries_match();
         let conns: Vec<ConnId> = self.clients.keys().copied().collect();
         for conn in conns {
             if self.world.client_closed(conn).is_some() {

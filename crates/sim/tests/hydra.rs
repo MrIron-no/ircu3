@@ -188,6 +188,7 @@ fn session_on(w: &mut World, seed: u64, owner: &str, on: &str) -> AttachId {
 }
 
 fn assert_converged(w: &World, seed: u64) {
+    w.assert_summaries_match();
     let first = w.snapshot("a").expect("alive");
     for n in NODES {
         let snap = w.snapshot(n).expect("alive");

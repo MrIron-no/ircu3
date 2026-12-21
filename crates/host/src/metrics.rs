@@ -7,9 +7,10 @@
 //! the admin API behind `admin_token` ([`routes`]). Both may be set.
 //!
 //! **What is exported.** Labels are kept low-cardinality: member names and fixed reason or outcome words only. No
-//! user, channel, address or key pin is ever a label. Everything comes from the same snapshot `GET /summary` is built
-//! from (the mesh section learnt from beacon digests for the links), plus the server's `LUSERS` counts and the
-//! upgrade control. See [`render`] for the families.
+//! user, channel, address or key pin is ever a label. Everything comes from the node's overview
+//! (`ircu3_node::summary::Overview`: the brief `GET /summary`, with the mesh section learnt from beacon digests for
+//! the links, plus the counters), built in the node without a copy of its state, plus the server's `LUSERS` counts and
+//! the upgrade control. See [`render`] for the families.
 //!
 //! **Exposure.** The member list and the mesh's links are not public. The own listener refuses to start on a
 //! non-loopback address without `token` (config loading); without a token it applies the admin API's browser guard
@@ -29,10 +30,11 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ircu3_core::ids::ServerId;
-use ircu3_core::netconfig::{NetMember, NetRole};
+use ircu3_core::netconfig::NetRole;
 use ircu3_irc::conn::Lusers;
-use ircu3_node::io::{Counters, NodeSnapshot};
+use ircu3_node::io::Counters;
 use ircu3_node::node::P10LinkGate;
+use ircu3_node::summary::{LinkState, Overview, SummaryMember, SummaryMeshServer};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 
@@ -182,9 +184,10 @@ pub fn escape_help(v: &str) -> String {
 }
 
 /// What one exposition is rendered from.
-#[derive(Debug, Clone, Copy)]
-pub struct Inputs<'a> {
-    pub snapshot: &'a NodeSnapshot,
+#[derive(Debug, Clone)]
+pub struct Inputs {
+    /// The node's overview, without the user and channel lists.
+    pub overview: Overview,
     /// The server's `LUSERS` counts.
     pub lusers: Lusers,
     pub upgrades: UpgradeOutcomes,
@@ -332,13 +335,14 @@ const EVENTS_DROPPED: &[ReasonField] = &[
 /// `ircu3_messages_dropped_total{reason}`, `ircu3_events_dropped_total{reason}`, `ircu3_upgrades_total{outcome}`,
 /// `ircu3_upgrade_freeze_seconds`, and on `ircu3-gateway` `ircu3_p10_link_open`, `ircu3_p10_link_up`,
 /// `ircu3_p10_servers`, `ircu3_p10_users`.
-pub fn render(i: &Inputs<'_>) -> String {
-    let snap = i.snapshot;
-    let state = &snap.state;
-    let net = state.network.as_ref();
-    let members = net.map(|n| n.members.as_slice()).unwrap_or_default();
+pub fn render(i: &Inputs) -> String {
+    let overview = &i.overview;
+    let snap = &overview.summary;
+    let members = snap.net_members.as_slice();
     let name_of = |id: ServerId| -> String {
-        net.and_then(|n| n.member(id))
+        members
+            .iter()
+            .find(|m| m.id == id)
             .map(|m| m.name.clone())
             .or_else(|| (id == snap.server_id).then(|| snap.server_name.clone()))
             .unwrap_or_else(|| id.0.to_string())
@@ -397,12 +401,12 @@ pub fn render(i: &Inputs<'_>) -> String {
         "1 while the votes this node reaches are a strict majority of all votes.",
         snap.majority,
     );
-    if let Some(n) = net {
+    if let Some(version) = snap.net_version {
         e.single(
             "ircu3_network_config_version",
             Kind::Gauge,
             "Version of the network config this node runs.",
-            n.version,
+            version,
         );
     }
 
@@ -413,7 +417,7 @@ pub fn render(i: &Inputs<'_>) -> String {
         .copied()
         .chain([snap.server_id])
         .collect();
-    let on_side = |id: ServerId| state.side.as_ref().is_none_or(|side| side.contains(&id));
+    let on_side = |id: ServerId| overview.side.as_ref().is_none_or(|side| side.contains(&id));
     e.family(
         "ircu3_member_info",
         Kind::Gauge,
@@ -431,7 +435,7 @@ pub fn render(i: &Inputs<'_>) -> String {
         );
     }
     let per_member =
-        |e: &mut Exposition, name: &str, help: &str, f: &dyn Fn(&NetMember) -> Value| {
+        |e: &mut Exposition, name: &str, help: &str, f: &dyn Fn(&SummaryMember) -> Value| {
             e.family(name, Kind::Gauge, help);
             for m in members {
                 e.sample(name, &[("member", &m.name)], f(m));
@@ -458,14 +462,11 @@ pub fn render(i: &Inputs<'_>) -> String {
 
     // Links.
     let pair = |x: String, y: String| if x <= y { (x, y) } else { (y, x) };
-    let configured: BTreeSet<(String, String)> = net
-        .map(|n| {
-            n.links
-                .iter()
-                .map(|l| pair(l.a.clone(), l.b.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let configured: BTreeSet<(String, String)> = snap
+        .net_links
+        .iter()
+        .map(|(a, b)| pair(a.clone(), b.clone()))
+        .collect();
     e.family(
         "ircu3_link_configured",
         Kind::Gauge,
@@ -480,7 +481,7 @@ pub fn render(i: &Inputs<'_>) -> String {
         "1 if both ends of the link are reachable and report it established (from beacon digests); every \
          configured or reported link.",
     );
-    for ((a, b), up) in links_up(snap, &configured, &name_of) {
+    for ((a, b), up) in links_up(&snap.mesh, &configured, &name_of) {
         e.sample("ircu3_link_up", &[("a", &a), ("b", &b)], up);
     }
     e.single(
@@ -491,10 +492,7 @@ pub fn render(i: &Inputs<'_>) -> String {
     );
 
     // Users and channels.
-    let mut users: BTreeMap<ServerId, u64> = BTreeMap::new();
-    for u in state.users.values() {
-        *users.entry(u.owner.server).or_default() += 1;
-    }
+    let users: BTreeMap<ServerId, usize> = snap.servers.iter().map(|s| (s.id, s.users)).collect();
     per_member(
         &mut e,
         "ircu3_users",
@@ -505,13 +503,13 @@ pub fn render(i: &Inputs<'_>) -> String {
         "ircu3_users_total",
         Kind::Gauge,
         "Users in this node's state.",
-        state.users.len(),
+        snap.user_count,
     );
     e.single(
         "ircu3_channels_total",
         Kind::Gauge,
         "Channels in this node's state.",
-        state.channels.len(),
+        snap.channel_count,
     );
     e.single(
         "ircu3_local_clients",
@@ -522,7 +520,7 @@ pub fn render(i: &Inputs<'_>) -> String {
     let established: BTreeSet<ServerId> = snap
         .links
         .iter()
-        .filter(|l| l.established)
+        .filter(|l| l.state == LinkState::Established)
         .map(|l| l.peer)
         .collect();
     e.single(
@@ -533,7 +531,7 @@ pub fn render(i: &Inputs<'_>) -> String {
     );
 
     // Counters.
-    let c = &snap.counters;
+    let c = &overview.counters;
     for (name, help, field) in COUNTERS {
         e.single(name, Kind::Counter, help, field(c));
     }
@@ -596,9 +594,8 @@ pub fn render(i: &Inputs<'_>) -> String {
             "1 while this gateway may hold the P10 link (its link gate is open).",
             snap.p10_link == P10LinkGate::Open,
         );
-        let holds = state
-            .p10
-            .owner
+        let holds = overview
+            .p10_owner
             .is_some_and(|o| o.server == snap.server_id && o.incarnation == snap.incarnation);
         e.single(
             "ircu3_p10_link_up",
@@ -610,13 +607,13 @@ pub fn render(i: &Inputs<'_>) -> String {
             "ircu3_p10_servers",
             Kind::Gauge,
             "P10 servers behind the gateway.",
-            state.p10.servers.len(),
+            overview.p10_servers,
         );
         e.single(
             "ircu3_p10_users",
             Kind::Gauge,
             "Users of the P10 side.",
-            state.p10.users.len(),
+            overview.p10_users,
         );
     }
     e.finish()
@@ -633,10 +630,10 @@ fn role(r: NetRole) -> &'static str {
 }
 
 /// Every configured or reported link, by name (`a < b`), and whether it is up: both ends reachable and reporting it
-/// established, from the mesh section of the snapshot (the servers' latest beacon digests), as the mesh dashboard
+/// established, from the mesh section of the summary (the servers' latest beacon digests), as the mesh dashboard
 /// draws it.
 fn links_up(
-    snap: &NodeSnapshot,
+    mesh: &[SummaryMeshServer],
     configured: &BTreeSet<(String, String)>,
     name_of: &dyn Fn(ServerId) -> String,
 ) -> BTreeMap<(String, String), bool> {
@@ -645,12 +642,12 @@ fn links_up(
         configured.iter().map(|k| (k.clone(), false)).collect();
     // Per link, which of its ends (by name) report it established while reachable.
     let mut ends: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-    for m in &snap.mesh {
-        let me = name_of(m.server);
+    for m in mesh {
+        let me = name_of(m.id);
         for l in m.links.iter().flatten() {
             let key = pair(me.clone(), name_of(l.peer));
             out.entry(key.clone()).or_insert(false);
-            if m.reachable && l.established {
+            if m.reachable && l.state == LinkState::Established {
                 ends.entry(key).or_default().insert(me.clone());
             }
         }
@@ -693,8 +690,8 @@ pub fn listener_router<N: NodeApi>(source: Source<N>, token: Option<&AdminToken>
 }
 
 async fn metrics<N: NodeApi>(State(source): State<Source<N>>) -> Response {
-    let snapshot = match source.node.snapshot().await {
-        Ok(s) => s,
+    let overview = match source.node.overview(false).await {
+        Ok(o) => o,
         Err(e) => return admin::stopped(e),
     };
     let lusers = match source.node.lusers().await {
@@ -703,7 +700,7 @@ async fn metrics<N: NodeApi>(State(source): State<Source<N>>) -> Response {
     };
     let status = source.upgrades.status();
     let body = render(&Inputs {
-        snapshot: &snapshot,
+        overview,
         lusers,
         upgrades: source.upgrades.outcomes(),
         upgrade_freeze_ms: status.last_upgrade.map(|u| u.freeze_ms),

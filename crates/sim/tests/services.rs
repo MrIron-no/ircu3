@@ -334,6 +334,7 @@ fn ask(w: &mut World, conn: ConnId, command: &str) -> Vec<String> {
     w.client_take_lines(conn);
     w.client_send(conn, format!("{command}\r\n").as_bytes());
     w.run_for_ms(500);
+    w.assert_summaries_match();
     w.client_take_lines(conn)
 }
 

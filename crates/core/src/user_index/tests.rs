@@ -46,3 +46,92 @@ fn addresses_and_hosts_find_their_users() {
     assert_eq!(sorted(index.host_is("a.example")), vec![4]);
     assert_eq!(index.inner.of.len(), 5);
 }
+
+fn origin(server: u32, incarnation: u64) -> OriginId {
+    OriginId {
+        server: crate::ids::ServerId(server),
+        incarnation: crate::ids::Incarnation(incarnation),
+    }
+}
+
+fn user_owned_by(owner: OriginId) -> User {
+    User {
+        nick: "n".into(),
+        ident: "u".into(),
+        host: "h".into(),
+        owner,
+        generation: crate::ids::Generation(0),
+        realname: String::new(),
+        account: None,
+        away: None,
+        channels: Default::default(),
+        invisible: false,
+        nick_ts: crate::hlc::Stamp::ZERO,
+        hydra: None,
+        ip: String::new(),
+        umodes: Default::default(),
+        oper: None,
+        silence: Vec::new(),
+        resume: None,
+        bot: false,
+        account_meta: Default::default(),
+        connected_ms: 0,
+    }
+}
+
+fn counts(index: &UserIndex, users: &BTreeMap<SessionId, User>) -> Vec<(OriginId, usize)> {
+    index
+        .users_by_owner(users)
+        .expect("in step")
+        .iter()
+        .map(|(o, n)| (*o, *n))
+        .collect()
+}
+
+#[test]
+fn owners_are_counted_per_origin() {
+    let mut index = UserIndex::default();
+    let mut users = BTreeMap::new();
+    for (sid, owner) in [(1, origin(1, 5)), (2, origin(1, 5)), (3, origin(2, 7))] {
+        users.insert(SessionId(sid), user_owned_by(owner));
+        index.set(SessionId(sid), "", "h");
+        index.set_owner(SessionId(sid), owner);
+    }
+    assert_eq!(
+        counts(&index, &users),
+        [(origin(1, 5), 2), (origin(2, 7), 1)]
+    );
+    assert!(index.follows(&users));
+
+    // A promotion moves a user to another owner; a removal forgets it; no count is left at zero.
+    index.set_owner(SessionId(3), origin(1, 5));
+    users.get_mut(&SessionId(3)).expect("user").owner = origin(1, 5);
+    index.remove(SessionId(1));
+    users.remove(&SessionId(1));
+    assert_eq!(counts(&index, &users), [(origin(1, 5), 2)]);
+    assert!(index.follows(&users));
+}
+
+#[test]
+fn an_index_behind_its_users_gives_no_owner_counts_until_synced() {
+    let mut users = BTreeMap::new();
+    users.insert(SessionId(1), user_owned_by(origin(3, 1)));
+    users.insert(SessionId(2), user_owned_by(origin(4, 1)));
+    // A decoded state: the index is empty.
+    let mut index = UserIndex::default();
+    assert_eq!(index.users_by_owner(&users), None);
+    assert!(!index.follows(&users));
+    index.sync(&users);
+    assert!(index.follows(&users));
+    assert_eq!(
+        counts(&index, &users),
+        [(origin(3, 1), 1), (origin(4, 1), 1)]
+    );
+    // Addresses alone do not make the owners known.
+    let mut partial = UserIndex::default();
+    partial.set(SessionId(1), "", "h");
+    partial.set(SessionId(2), "", "h");
+    assert_eq!(partial.users_by_owner(&users), None);
+    partial.sync(&users);
+    assert!(partial.follows(&users));
+}

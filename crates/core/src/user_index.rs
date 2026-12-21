@@ -1,15 +1,18 @@
-//! The users by IP address and by host ([`crate::state::State::user_index`]): derived from `State::users`, never
-//! encoded, so that a new G-line finds the users it matches without testing every user.
+//! The users by IP address and by host, and the number of users per owner ([`crate::state::State::user_index`]):
+//! derived from `State::users`, never encoded, so that a new G-line finds the users it matches without testing every
+//! user, and a status view counts the users of each server without walking them all.
 //!
-//! Apply keeps it in step where a user enters, leaves or changes address or host. Anything that sets the users some
-//! other way (a decoded state, a merge, a test) leaves it behind; [`UserIndex::sync`] rebuilds it when its size
-//! disagrees, and callers test every candidate against the user record, so an entry left over never causes a match.
+//! Apply keeps it in step where a user enters, leaves, changes address or host, or changes owner (a Hydra promotion,
+//! a resume). Anything that sets the users some other way (a decoded state, a merge, a test) leaves it behind;
+//! [`UserIndex::sync`] rebuilds it when its size disagrees, and callers test every candidate against the user record,
+//! so an entry left over never causes a match. An entry is only ever made for a user present and dropped with it, so
+//! an index that holds as many users as the state holds exactly those users.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::ids::SessionId;
+use crate::ids::{OriginId, SessionId};
 use crate::ipmask::{self, IpMask};
 use crate::rules;
 use crate::state::User;
@@ -29,6 +32,10 @@ struct Inner {
     by_host: BTreeSet<(Box<str>, SessionId)>,
     /// Every user's indexed address and reversed host.
     of: BTreeMap<SessionId, (Option<u128>, Box<str>)>,
+    /// Every user's owner (`User::owner`).
+    owner: BTreeMap<SessionId, OriginId>,
+    /// The number of users of each owner; an owner without users has no entry.
+    per_owner: BTreeMap<OriginId, usize>,
 }
 
 fn parse(ip: &str) -> Option<u128> {
@@ -50,9 +57,19 @@ impl UserIndex {
         Arc::make_mut(&mut self.inner).set(session, entry);
     }
 
+    /// Records `owner` as the owner of `session` (as `User::owner` holds it), replacing what it had.
+    pub(crate) fn set_owner(&mut self, session: SessionId, owner: OriginId) {
+        if self.inner.owner.get(&session) == Some(&owner) {
+            return;
+        }
+        Arc::make_mut(&mut self.inner).set_owner(session, owner);
+    }
+
     pub(crate) fn remove(&mut self, session: SessionId) {
-        if self.inner.of.contains_key(&session) {
-            Arc::make_mut(&mut self.inner).unset(session);
+        if self.inner.of.contains_key(&session) || self.inner.owner.contains_key(&session) {
+            let inner = Arc::make_mut(&mut self.inner);
+            inner.unset(session);
+            inner.unset_owner(session);
         }
     }
 
@@ -61,23 +78,36 @@ impl UserIndex {
         let mut inner = Inner::default();
         for (sid, u) in users {
             inner.set(*sid, (parse(&u.ip), reversed(&u.host)));
+            inner.set_owner(*sid, u.owner);
         }
         self.inner = Arc::new(inner);
     }
 
     /// Rebuilt from `users` unless it indexes as many users (see the module docs).
-    pub(crate) fn sync(&mut self, users: &BTreeMap<SessionId, User>) {
-        if self.inner.of.len() != users.len() {
+    pub fn sync(&mut self, users: &BTreeMap<SessionId, User>) {
+        if self.inner.of.len() != users.len() || self.inner.owner.len() != users.len() {
             self.rebuild(users);
         }
     }
 
-    /// Indexes exactly `users` at their addresses and hosts.
+    /// Indexes exactly `users` at their addresses, hosts and owners.
     pub(crate) fn follows(&self, users: &BTreeMap<SessionId, User>) -> bool {
         self.inner.of.len() == users.len()
-            && users
-                .iter()
-                .all(|(sid, u)| self.inner.of.get(sid) == Some(&(parse(&u.ip), reversed(&u.host))))
+            && self.inner.owner.len() == users.len()
+            && users.iter().all(|(sid, u)| {
+                self.inner.of.get(sid) == Some(&(parse(&u.ip), reversed(&u.host)))
+                    && self.inner.owner.get(sid) == Some(&u.owner)
+            })
+            && self.inner.per_owner.values().sum::<usize>() == users.len()
+    }
+
+    /// The number of users of each owner, by owner, if the index is in step with `users` (it records an owner for as
+    /// many users); `None` while it is behind (see the module docs), and the caller counts `users` itself.
+    pub fn users_by_owner(
+        &self,
+        users: &BTreeMap<SessionId, User>,
+    ) -> Option<&BTreeMap<OriginId, usize>> {
+        (self.inner.owner.len() == users.len()).then_some(&self.inner.per_owner)
     }
 
     /// The users whose address `mask` contains, in address order.
@@ -151,6 +181,24 @@ impl Inner {
             None => self.unknown.remove(&session),
         };
         self.by_host.remove(&(host, session));
+    }
+
+    fn set_owner(&mut self, session: SessionId, owner: OriginId) {
+        self.unset_owner(session);
+        self.owner.insert(session, owner);
+        *self.per_owner.entry(owner).or_default() += 1;
+    }
+
+    fn unset_owner(&mut self, session: SessionId) {
+        let Some(owner) = self.owner.remove(&session) else {
+            return;
+        };
+        if let Some(n) = self.per_owner.get_mut(&owner) {
+            *n -= 1;
+            if *n == 0 {
+                self.per_owner.remove(&owner);
+            }
+        }
     }
 }
 

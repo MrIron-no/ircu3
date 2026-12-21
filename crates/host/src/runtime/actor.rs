@@ -313,6 +313,9 @@ impl Actor {
             Command::Snapshot { reply } => {
                 let _ = reply.send(self.server.node().snapshot());
             }
+            Command::Overview { lists, reply } => {
+                let _ = reply.send(self.server.node().overview(lists));
+            }
             Command::Lookup { query, reply } => {
                 let node = self.server.node();
                 let cfg = node.config();

@@ -786,6 +786,26 @@ fn node_serde_roundtrip_preserves_behaviour() {
     assert_eq!(gap_retry(&mut n, 1_012, 2), gap_retry(&mut copy, 1_012, 2));
 }
 
+/// The summary and overview a node builds in place equal, field for field and byte for byte in JSON, those built
+/// from its snapshot; and its state's user index is in step with the users (the brief summary counts users per
+/// server from it).
+fn assert_summary_matches_snapshot(n: &Node) {
+    use crate::summary::{Overview, summarize, summarize_brief};
+    let snap = n.snapshot();
+    let json = |s: &crate::summary::Summary| serde_json::to_string(s).expect("json");
+    let (full, brief) = (n.summary(true), n.summary(false));
+    assert_eq!(full, summarize(&snap));
+    assert_eq!(json(&full), json(&summarize(&snap)));
+    assert_eq!(brief, summarize_brief(&snap));
+    assert_eq!(json(&brief), json(&summarize_brief(&snap)));
+    assert_eq!(n.overview(false), Overview::of_snapshot(&snap, false));
+    let state = n.state();
+    assert!(
+        state.user_index.users_by_owner(&state.users).is_some(),
+        "user index behind the users"
+    );
+}
+
 /// Hand-wired nodes: every Send is delivered (FIFO) to the node on the other end of its link.
 struct Mesh {
     nodes: Vec<Node>,
@@ -959,6 +979,9 @@ impl Mesh {
             }
             let out = self.nodes[to].handle(t(self.now_ms), Input::Bytes { link, data });
             self.absorb(to, out);
+        }
+        for n in &self.nodes {
+            assert_summary_matches_snapshot(n);
         }
     }
 
@@ -1634,6 +1657,8 @@ mod soft_split;
 mod stage2;
 
 mod p10;
+
+mod summary_cost;
 
 /// H1 (a): receivers refuse an origin whose incarnation is above its stamp, so a node's own
 /// stamps never go below its incarnation, even with a wall clock behind its start time.

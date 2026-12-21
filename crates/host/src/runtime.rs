@@ -419,6 +419,12 @@ enum Command {
     Snapshot {
         reply: oneshot::Sender<NodeSnapshot>,
     },
+    /// The node's summary and overview (`/summary`, `/metrics`), built from its state in place; with `lists`, the
+    /// summary carries the user and channel lists.
+    Overview {
+        lists: bool,
+        reply: oneshot::Sender<ircu3_node::summary::Overview>,
+    },
     /// An admin API lookup (`crate::admin::lookup`), answered from the state in place.
     Lookup {
         query: crate::admin::lookup::Lookup,
@@ -469,6 +475,7 @@ impl std::fmt::Debug for Command {
                 write!(f, "ProposeNetwork(v{})", config.version)
             }
             Command::Snapshot { .. } => write!(f, "Snapshot"),
+            Command::Overview { lists, .. } => write!(f, "Overview(lists: {lists})"),
             // The query may name a user; keep it out of logs.
             Command::Lookup { .. } => write!(f, "Lookup"),
             Command::NetworkChain { .. } => write!(f, "NetworkChain"),

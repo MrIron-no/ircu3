@@ -188,6 +188,7 @@ fn take(
     // A resume on another member moves an ordinary user to that member's P10 server (p10-border.md "Numnicks").
     let home = crate::numnick::NumnickHome::of(user);
     state.numnicks.sync(session, home);
+    state.user_index.set_owner(session, event.origin);
 }
 
 /// Holds `user` as an orphan at `stamp` (a `Partition` without its owner, or its owner's restart): an existing hold

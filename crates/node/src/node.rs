@@ -558,6 +558,9 @@ impl Node {
     pub fn handle(&mut self, now: Time, input: Input) -> Vec<Output> {
         self.now = now;
         self.changes = Changes::default();
+        // A log decoded from a handover blob carries no derived indexes: rebuilt at the first input (a size check
+        // per state after that).
+        self.log.sync_derived();
         let phase_before = self.phase;
         // Addendum B: what ends the idle back-off (ingested and created events are checked below).
         let active = matches!(

@@ -214,6 +214,7 @@ fn converge(w: &mut World, seed: u64, what: &str) -> State {
     loop {
         w.run_for_ms(1_000);
         waited += 1_000;
+        w.assert_summaries_match();
         let hashes: BTreeSet<String> = w
             .node_names()
             .iter()

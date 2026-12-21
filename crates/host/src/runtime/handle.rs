@@ -171,6 +171,17 @@ impl RuntimeHandle {
         rx.await.map_err(|_| RuntimeStopped)
     }
 
+    /// The node's summary and overview (`Node::overview`), built from its state without copying it; with `lists`,
+    /// the summary carries the user and channel lists.
+    pub async fn overview(
+        &self,
+        lists: bool,
+    ) -> Result<ircu3_node::summary::Overview, RuntimeStopped> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Command::Overview { lists, reply }).await?;
+        rx.await.map_err(|_| RuntimeStopped)
+    }
+
     /// Answers an admin API lookup from the node's state, without copying it.
     pub async fn lookup(
         &self,

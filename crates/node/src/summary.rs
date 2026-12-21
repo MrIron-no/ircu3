@@ -8,18 +8,22 @@
 //! Adds the mesh as this node hears it through beacon digests (`mesh`): every server's direct links,
 //! whom it hears, its branch, rules version, state digest and how long ago it was heard. One node's summary is
 //! enough to draw the whole mesh and to see whether every server's state agrees.
+//!
+//! A running node builds it in place ([`Node::summary`], [`Node::overview`]) from its live state, without the copy
+//! of the whole state a snapshot makes; [`summarize`] builds the same summary from a snapshot.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use ircu3_core::ids::{Incarnation, ServerId};
+use ircu3_core::ids::{Incarnation, OriginId, ServerId};
 use ircu3_core::netconfig::NetRole;
 use ircu3_core::rules::casefold_rfc1459;
-use ircu3_core::state::{Channel, ChannelModes};
+use ircu3_core::state::{Channel, ChannelModes, State};
 use serde::{Deserialize, Serialize};
 
 use crate::frame::{DialReport, HoldReport};
-use crate::io::{LinkHold, MeshServer, NodeSnapshot, Phase, SoftSplit};
-use crate::node::P10LinkGate;
+use crate::io::{Counters, LinkHold, LinkInfo, MeshServer, NodeSnapshot, Phase, SoftSplit};
+use crate::node::{Node, P10LinkGate};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
@@ -224,31 +228,173 @@ pub struct SummaryChannel {
     pub topic: Option<String>,
 }
 
-/// The `/summary` view of `snap`.
-///
 /// `visible_to_network` of a summary from a node that did not report it: nothing known against it.
 fn default_true() -> bool {
     true
 }
 
+/// A summary with what a metrics scrape needs beyond it: the node's counters, the state's side and the P10 side.
+/// Built by [`Node::overview`] straight from the live node, or from a snapshot ([`Overview::of_snapshot`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overview {
+    pub summary: Summary,
+    pub counters: Counters,
+    /// `State::side`: the servers on this node's side of the last split; `None` while the state never partitioned.
+    pub side: Option<BTreeSet<ServerId>>,
+    /// `P10State::owner`: the origin holding the P10 side, if any.
+    pub p10_owner: Option<OriginId>,
+    /// Servers of the P10 side.
+    pub p10_servers: usize,
+    /// Users of the P10 side.
+    pub p10_users: usize,
+}
+
+impl Overview {
+    /// The overview of `snap`; with `lists`, its summary carries the user and channel lists.
+    pub fn of_snapshot(snap: &NodeSnapshot, lists: bool) -> Overview {
+        Overview::of(&Source::of_snapshot(snap), snap.counters, lists)
+    }
+
+    fn of(src: &Source<'_>, counters: Counters, lists: bool) -> Overview {
+        let state = src.state;
+        Overview {
+            summary: build(src, lists),
+            counters,
+            side: state.side.clone(),
+            p10_owner: state.p10.owner,
+            p10_servers: state.p10.servers.len(),
+            p10_users: state.p10.users.len(),
+        }
+    }
+}
+
+/// What a summary is built from, borrowed from a [`NodeSnapshot`] or straight from a live node, so both give the
+/// same summary.
+struct Source<'a> {
+    server_name: &'a str,
+    server_id: ServerId,
+    incarnation: Incarnation,
+    ready: bool,
+    halted: Option<&'a str>,
+    stalled: bool,
+    phase: Phase,
+    rules_version: u16,
+    majority: bool,
+    state_hash: Cow<'a, str>,
+    log_len: u64,
+    /// The state, read in place: only the parts a summary shows are copied.
+    state: &'a State,
+    links: Cow<'a, [LinkInfo]>,
+    reachable: Cow<'a, [ServerId]>,
+    visible: Cow<'a, [ServerId]>,
+    unseen_by: Cow<'a, [ServerId]>,
+    soft_split: Cow<'a, [SoftSplit]>,
+    mesh: Cow<'a, [MeshServer]>,
+    p10_link: P10LinkGate,
+    link_holds: Cow<'a, [LinkHold]>,
+}
+
+impl<'a> Source<'a> {
+    fn of_snapshot(snap: &'a NodeSnapshot) -> Source<'a> {
+        Source {
+            server_name: &snap.server_name,
+            server_id: snap.server_id,
+            incarnation: snap.incarnation,
+            ready: snap.ready,
+            halted: snap.halted.as_deref(),
+            stalled: snap.stalled,
+            phase: snap.phase,
+            rules_version: snap.rules_version,
+            majority: snap.majority,
+            state_hash: Cow::Borrowed(&snap.state_hash),
+            log_len: snap.log_len,
+            state: &snap.state,
+            links: Cow::Borrowed(&snap.links),
+            reachable: Cow::Borrowed(&snap.reachable),
+            visible: Cow::Borrowed(&snap.visible),
+            unseen_by: Cow::Borrowed(&snap.unseen_by),
+            soft_split: Cow::Borrowed(&snap.soft_split),
+            mesh: Cow::Borrowed(&snap.mesh),
+            p10_link: snap.p10_link,
+            link_holds: Cow::Borrowed(&snap.link_holds),
+        }
+    }
+
+    /// `node` as [`Node::snapshot`] would describe it, without copying its state.
+    fn of_node(node: &'a Node) -> Source<'a> {
+        let view = node.status_view();
+        Source {
+            server_name: &node.config().server_name,
+            server_id: view.server_id,
+            incarnation: view.incarnation,
+            ready: view.ready,
+            halted: view.halted,
+            stalled: view.stalled,
+            phase: view.phase,
+            rules_version: node.state().rules_version,
+            majority: view.majority,
+            state_hash: Cow::Owned(view.state_hash),
+            log_len: view.log_len,
+            state: node.state(),
+            links: Cow::Owned(view.links),
+            reachable: Cow::Owned(view.reachable),
+            visible: Cow::Owned(view.visible),
+            unseen_by: Cow::Owned(view.unseen_by),
+            soft_split: Cow::Owned(view.soft_split),
+            mesh: Cow::Owned(view.mesh),
+            p10_link: view.p10_link,
+            link_holds: Cow::Owned(view.link_holds),
+        }
+    }
+}
+
+impl Node {
+    /// The `/summary` view of this node, built from its live state without copying it: [`summarize`] of
+    /// [`Node::snapshot`], at a fraction of the cost. Without `lists`, as [`summarize_brief`]: its cost then does not
+    /// grow with the number of users or channels (the users per server come from `State::user_index`).
+    pub fn summary(&self, lists: bool) -> Summary {
+        build(&Source::of_node(self), lists)
+    }
+
+    /// [`Node::summary`] with the counters, the side and the P10 side: what a metrics scrape reads.
+    pub fn overview(&self, lists: bool) -> Overview {
+        Overview::of(&Source::of_node(self), self.counters(), lists)
+    }
+}
+
+/// The `/summary` view of `snap`.
+///
 /// Known servers: the network config's members, this node, link peers, reachable and visible
 /// servers, owners of users and excluded or restarted servers. A server's incarnation is the
 /// highest one seen in any of those (this node's own is exact).
 pub fn summarize(snap: &NodeSnapshot) -> Summary {
-    summarize_with(snap, true)
+    build(&Source::of_snapshot(snap), true)
 }
 
 /// [`summarize`] without the `users` and `channels` lists (their counts, and the users per server, are kept): what a
-/// poller that draws the mesh needs every second, at a cost that does not grow with the number of users.
+/// poller that draws the mesh needs every second. A running node builds it in place ([`Node::summary`] without the
+/// lists), at a cost that does not grow with the number of users.
 pub fn summarize_brief(snap: &NodeSnapshot) -> Summary {
-    summarize_with(snap, false)
+    build(&Source::of_snapshot(snap), false)
 }
 
-fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
-    let state = &snap.state;
+/// The number of users of each owner: from the state's user index while it is in step with the users, else counted.
+fn users_by_owner(state: &State) -> Cow<'_, BTreeMap<OriginId, usize>> {
+    if let Some(counts) = state.user_index.users_by_owner(&state.users) {
+        return Cow::Borrowed(counts);
+    }
+    let mut counts: BTreeMap<OriginId, usize> = BTreeMap::new();
+    for u in state.users.values() {
+        *counts.entry(u.owner).or_default() += 1;
+    }
+    Cow::Owned(counts)
+}
+
+fn build(src: &Source<'_>, lists: bool) -> Summary {
+    let state = src.state;
     let net = state.network.as_ref();
-    let reachable: BTreeSet<ServerId> = snap.reachable.iter().copied().collect();
-    let visible: BTreeSet<ServerId> = snap.visible.iter().copied().collect();
+    let reachable: BTreeSet<ServerId> = src.reachable.iter().copied().collect();
+    let visible: BTreeSet<ServerId> = src.visible.iter().copied().collect();
 
     let mut incarnations: BTreeMap<ServerId, Option<Incarnation>> = BTreeMap::new();
     let mut see = |s: ServerId, inc: Option<Incarnation>| {
@@ -261,13 +407,13 @@ fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
     for &s in reachable.iter().chain(&visible) {
         see(s, None);
     }
-    for l in &snap.links {
+    for l in src.links.iter() {
         see(l.peer, l.peer_incarnation);
     }
     let mut per_server: BTreeMap<ServerId, usize> = BTreeMap::new();
-    for u in state.users.values() {
-        see(u.owner.server, Some(u.owner.incarnation));
-        *per_server.entry(u.owner.server).or_default() += 1;
+    for (o, &n) in users_by_owner(state).iter() {
+        see(o.server, Some(o.incarnation));
+        *per_server.entry(o.server).or_default() += n;
     }
     for o in state.excluded.keys() {
         see(o.server, Some(o.incarnation));
@@ -275,7 +421,7 @@ fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
     for (&s, &inc) in &state.restarted {
         see(s, Some(inc));
     }
-    incarnations.insert(snap.server_id, Some(snap.incarnation));
+    incarnations.insert(src.server_id, Some(src.incarnation));
 
     let servers = incarnations
         .into_iter()
@@ -283,7 +429,7 @@ fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
             let member = net.and_then(|n| n.member(id));
             let name = member
                 .map(|m| m.name.clone())
-                .or_else(|| (id == snap.server_id).then(|| snap.server_name.clone()));
+                .or_else(|| (id == src.server_id).then(|| src.server_name.to_owned()));
             let excluded = incarnation.is_some_and(|incarnation| {
                 state
                     .excluded
@@ -303,38 +449,23 @@ fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
         })
         .collect();
 
-    let mut users: Vec<SummaryUser> = state
-        .users
-        .values()
-        .filter(|_| lists)
-        .map(|u| SummaryUser {
-            nick: u.nick.clone(),
-            server: u.owner.server,
-            account: u.account.clone(),
-            standbys: u
-                .hydra
-                .as_ref()
-                .map(|h| {
-                    let servers: BTreeSet<ServerId> =
-                        h.standbys.keys().map(|a| a.origin.server).collect();
-                    servers.into_iter().collect()
-                })
-                .unwrap_or_default(),
-            generation: u.generation.0,
-        })
-        .collect();
-    users.sort_by_cached_key(|u| casefold_rfc1459(&u.nick));
+    // Without the lists, the users and channels are not walked at all.
+    let (users, channels) = if lists {
+        (user_list(state), channel_list(state))
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     Summary {
-        server_name: snap.server_name.clone(),
-        server_id: snap.server_id,
-        incarnation: snap.incarnation,
-        ready: snap.ready,
-        halted: snap.halted.clone(),
-        stalled: snap.stalled,
-        phase: snap.phase,
-        rules_version: snap.rules_version,
-        majority: snap.majority,
+        server_name: src.server_name.to_owned(),
+        server_id: src.server_id,
+        incarnation: src.incarnation,
+        ready: src.ready,
+        halted: src.halted.map(str::to_owned),
+        stalled: src.stalled,
+        phase: src.phase,
+        rules_version: src.rules_version,
+        majority: src.majority,
         net_version: net.map(|n| n.version),
         net_members: net
             .map(|n| {
@@ -352,9 +483,9 @@ fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
         net_links: net
             .map(|n| n.links.iter().map(|l| (l.a.clone(), l.b.clone())).collect())
             .unwrap_or_default(),
-        state_hash: snap.state_hash.clone(),
-        log_len: snap.log_len,
-        links: snap
+        state_hash: src.state_hash.clone().into_owned(),
+        log_len: src.log_len,
+        links: src
             .links
             .iter()
             .map(|l| SummaryLink {
@@ -369,39 +500,63 @@ fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
                 },
             })
             .collect(),
-        visible_to_network: snap.unseen_by.is_empty(),
-        unseen_by: snap.unseen_by.clone(),
+        visible_to_network: src.unseen_by.is_empty(),
+        unseen_by: src.unseen_by.to_vec(),
         hidden_reachable: reachable.difference(&visible).copied().collect(),
-        soft_split: snap.soft_split.clone(),
+        soft_split: src.soft_split.to_vec(),
         reachable: reachable.into_iter().collect(),
         visible: visible.into_iter().collect(),
         user_count: state.users.len(),
         channel_count: state.channels.len(),
         servers,
         users,
-        // `channels` is keyed by casefolded name already.
-        channels: state
-            .channels
-            .values()
-            .filter(|_| lists)
-            .map(|c| channel(snap, c))
-            .collect(),
-        mesh: snap.mesh.iter().map(|m| mesh_server(snap, m)).collect(),
-        p10_link: snap.p10_link,
-        link_holds: snap.link_holds.clone(),
+        channels,
+        mesh: src.mesh.iter().map(|m| mesh_server(src, m)).collect(),
+        p10_link: src.p10_link,
+        link_holds: src.link_holds.to_vec(),
         dials: Vec::new(),
     }
 }
 
-fn mesh_server(snap: &NodeSnapshot, m: &MeshServer) -> SummaryMeshServer {
-    let name = snap
+/// Every user, by casefolded nick.
+fn user_list(state: &State) -> Vec<SummaryUser> {
+    let mut users: Vec<SummaryUser> = state
+        .users
+        .values()
+        .map(|u| SummaryUser {
+            nick: u.nick.clone(),
+            server: u.owner.server,
+            account: u.account.clone(),
+            standbys: u
+                .hydra
+                .as_ref()
+                .map(|h| {
+                    let servers: BTreeSet<ServerId> =
+                        h.standbys.keys().map(|a| a.origin.server).collect();
+                    servers.into_iter().collect()
+                })
+                .unwrap_or_default(),
+            generation: u.generation.0,
+        })
+        .collect();
+    users.sort_by_cached_key(|u| casefold_rfc1459(&u.nick));
+    users
+}
+
+/// Every channel, by casefolded name (the state keys them so already).
+fn channel_list(state: &State) -> Vec<SummaryChannel> {
+    state.channels.values().map(|c| channel(state, c)).collect()
+}
+
+fn mesh_server(src: &Source<'_>, m: &MeshServer) -> SummaryMeshServer {
+    let name = src
         .state
         .network
         .as_ref()
         .and_then(|n| n.member(m.server))
         .map(|mb| mb.name.clone())
         .or_else(|| m.name.clone())
-        .or_else(|| (m.server == snap.server_id).then(|| snap.server_name.clone()));
+        .or_else(|| (m.server == src.server_id).then(|| src.server_name.to_owned()));
     SummaryMeshServer {
         id: m.server,
         name,
@@ -446,12 +601,12 @@ fn mesh_server(snap: &NodeSnapshot, m: &MeshServer) -> SummaryMeshServer {
     }
 }
 
-fn channel(snap: &NodeSnapshot, c: &Channel) -> SummaryChannel {
+fn channel(state: &State, c: &Channel) -> SummaryChannel {
     let mut members: Vec<(String, String)> = c
         .members
         .iter()
         .filter_map(|(sid, m)| {
-            let nick = &snap.state.users.get(sid)?.nick;
+            let nick = &state.users.get(sid)?.nick;
             let prefix = match (m.op, m.voice) {
                 (true, true) => "@+",
                 (true, false) => "@",

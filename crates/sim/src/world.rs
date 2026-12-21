@@ -1092,6 +1092,29 @@ impl World {
         self.nodes.get(name).is_some_and(|sn| sn.server.is_some())
     }
 
+    /// Panics unless every live node's `/summary` (full and brief) and metrics overview, built in place from its live
+    /// state, equal those built from its snapshot.
+    pub fn assert_summaries_match(&self) {
+        use ircu3_node::summary::{Overview, summarize, summarize_brief};
+        for name in self.nodes.keys() {
+            let Some(node) = self.node(name) else {
+                continue;
+            };
+            let snap = node.snapshot();
+            assert_eq!(node.summary(true), summarize(&snap), "{name}: full summary");
+            assert_eq!(
+                node.summary(false),
+                summarize_brief(&snap),
+                "{name}: brief summary"
+            );
+            assert_eq!(
+                node.overview(false),
+                Overview::of_snapshot(&snap, false),
+                "{name}: overview"
+            );
+        }
+    }
+
     /// All nodes, killed ones included, sorted.
     pub fn node_names(&self) -> Vec<String> {
         self.nodes.keys().cloned().collect()

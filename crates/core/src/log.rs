@@ -23,7 +23,9 @@ mod resolve;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::Bound;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +41,31 @@ use crate::ids::{OriginId, ServerId};
 use crate::merge::SideState;
 use crate::rules;
 use crate::state::{InvalidState, State};
+
+/// [`Log::hash`]'s memo of the current state's hash. Derived data: it compares equal to any other and is cloned
+/// with the log.
+#[derive(Clone, Default)]
+struct HashMemo(OnceLock<[u8; 32]>);
+
+impl HashMemo {
+    fn clear(&mut self) {
+        self.0 = OnceLock::new();
+    }
+}
+
+impl PartialEq for HashMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for HashMemo {}
+
+impl fmt::Debug for HashMemo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HashMemo")
+    }
+}
 
 /// At most one base checkpoint per this many applies.
 pub const CHECKPOINT_EVERY: u64 = 1024;
@@ -296,6 +323,9 @@ pub struct Log {
     #[serde(default)]
     history_pruned: bool,
     current: State,
+    /// The hash of `current`, once computed; cleared whenever `current` changes. Not encoded.
+    #[serde(skip)]
+    current_hash: HashMemo,
     applied_upto: Option<OrderKey>,
     /// State after applying that key. The base is the implicit checkpoint below all of them.
     checkpoints: BTreeMap<OrderKey, State>,
@@ -520,8 +550,12 @@ impl Log {
         ),
     ) -> Result<Log, LoadError> {
         let history_pruned = !base_seq.is_empty();
+        // A decoded base carries no derived indexes: rebuild them once, so every state folded from it has them.
+        let mut base = base;
+        base.user_index.sync(&base.users);
         let mut log = Log {
             current: base.clone(),
+            current_hash: HashMemo::default(),
             base,
             base_frontier,
             base_seq,
@@ -670,6 +704,7 @@ impl Log {
             return InsertOutcome::Duplicate;
         }
         // MUTATION: applied immediately, whatever its position in the total order.
+        self.current_hash.clear();
         apply(&mut self.current, &event);
         self.counters.events_applied += 1;
         let key = event.order_key();
@@ -1350,6 +1385,7 @@ impl Log {
             .next_back()
             .map(|(k, s)| (*k, s.clone()));
         self.checkpoints.split_off(&p);
+        self.current_hash.clear();
         match restored {
             Some((k, s)) => {
                 self.current = s;
@@ -1380,6 +1416,7 @@ impl Log {
             branch,
             blobs,
             current,
+            current_hash,
             applied_upto,
             checkpoints,
             since_checkpoint,
@@ -1390,6 +1427,7 @@ impl Log {
         let upper = stall_key.map_or(Bound::Unbounded, Bound::Excluded);
         let mut n = 0;
         for (k, e) in entries.range((from, upper)) {
+            current_hash.clear();
             let mut merged = false;
             if inert.contains(&e.id()) {
                 counters.inert_fences += 1;
@@ -1553,8 +1591,21 @@ impl Log {
         &self.current
     }
 
+    /// `state().hash()`, computed once per change of the state: repeated reads of an unchanged state (every beacon,
+    /// every status poll) cost nothing.
     pub fn hash(&self) -> [u8; 32] {
-        self.current.hash()
+        *self.current_hash.0.get_or_init(|| self.current.hash())
+    }
+
+    /// Brings the states' derived indexes (`State::user_index`) back in step with their users where they fell behind:
+    /// a log decoded from a handover blob carries none. Cheap when they are in step (a size check per state).
+    pub fn sync_derived(&mut self) {
+        let states = [&mut self.base, &mut self.current]
+            .into_iter()
+            .chain(self.checkpoints.values_mut());
+        for st in states {
+            st.user_index.sync(&st.users);
+        }
     }
 
     pub fn base_state(&self) -> &State {

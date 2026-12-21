@@ -673,6 +673,7 @@ impl Cx<'_> {
             },
         );
         state.user_index.set(*session, ip, host);
+        state.user_index.set_owner(*session, self.origin);
         state.p10.insert_user(
             *session,
             ForeignUser {

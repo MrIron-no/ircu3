@@ -280,6 +280,7 @@ fn settle(w: &mut World, seed: u64, what: &str) {
     let mut last = Vec::new();
     for _ in 0..120 {
         w.run_for_ms(500);
+        w.assert_summaries_match();
         let mut f: Vec<String> = w
             .p10_link_violations()
             .iter()

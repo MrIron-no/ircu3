@@ -76,6 +76,7 @@ pub(crate) fn user_connect(
         },
     );
     state.user_index.set(session, ip, host);
+    state.user_index.set_owner(session, event.origin);
     state.numnicks.sync(
         session,
         crate::numnick::NumnickHome::Member(event.origin.server),

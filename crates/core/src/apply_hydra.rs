@@ -242,6 +242,7 @@ pub(crate) fn promote(
 ) {
     if let Some(user) = state.users.get_mut(&session) {
         promote_user(user, to, keep_old.then_some(event.stamp), side);
+        state.user_index.set_owner(session, user.owner);
     }
 }
 

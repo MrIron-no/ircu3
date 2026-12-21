@@ -2,44 +2,94 @@
 
 use std::collections::BTreeSet;
 
-use ircu3_core::ids::ServerId;
+use ircu3_core::encoding::hex32;
+use ircu3_core::ids::{Incarnation, ServerId};
 use ircu3_core::log::LogCounters;
 
-use crate::io::{AuditPage, Counters, LinkInfo, MeshServer, NodeSnapshot, Phase};
+use crate::io::{
+    AuditPage, Counters, LinkHold, LinkInfo, MeshServer, NodeSnapshot, Phase, SoftSplit,
+};
 use crate::liveness::{self};
+use crate::node::P10LinkGate;
 
 use super::Node;
+
+/// The parts of [`Node::snapshot`] that do not copy the state or the log: what `/summary` and the metrics read
+/// (`summary::Source`). Its cost grows with the members, links and mesh reports, not with users or channels.
+pub(crate) struct StatusView<'a> {
+    pub server_id: ServerId,
+    pub incarnation: Incarnation,
+    pub ready: bool,
+    pub halted: Option<&'a str>,
+    pub stalled: bool,
+    pub phase: Phase,
+    pub majority: bool,
+    pub state_hash: String,
+    pub log_len: u64,
+    pub links: Vec<LinkInfo>,
+    pub reachable: Vec<ServerId>,
+    pub visible: Vec<ServerId>,
+    pub unseen_by: Vec<ServerId>,
+    pub soft_split: Vec<SoftSplit>,
+    pub mesh: Vec<MeshServer>,
+    pub p10_link: P10LinkGate,
+    pub link_holds: Vec<LinkHold>,
+}
 
 impl Node {
     /// Everything the admin API serves as `/state`.
     pub fn snapshot(&self) -> NodeSnapshot {
         let state = self.log.state();
-        let reachable = self.reachable();
-        let mesh = self.mesh_servers(&reachable);
+        let view = self.status_view();
         NodeSnapshot {
             server_name: self.cfg.server_name.clone(),
-            server_id: self.cfg.server_id,
-            incarnation: self.me.incarnation,
-            ready: self.phase == Phase::Ready,
-            halted: self.halted.clone(),
+            server_id: view.server_id,
+            incarnation: view.incarnation,
+            ready: view.ready,
+            halted: view.halted.map(str::to_owned),
             rules_version: state.rules_version,
             max_rules_version: self.cfg.max_rules_version,
-            state_hash: state.hash_hex(),
+            state_hash: view.state_hash,
             state: state.clone(),
             seq_vector: self.delivery.seq_vector().clone(),
             watermark: self.buffer.last_watermark,
             frontier: self.buffer.last_frontier,
-            reachable: reachable.iter().copied().collect(),
-            links: self.link_infos(),
+            reachable: view.reachable,
+            links: view.links,
             counters: self.counters(),
-            phase: self.phase,
+            phase: view.phase,
             base_frontier: self.log.base_frontier(),
-            stalled: self.log.stall().is_some(),
+            stalled: view.stalled,
             unplaced: self.log.unplaced_counts(),
-            log_len: self.log.uncompacted_len(),
+            log_len: view.log_len,
             archive_len: self.log.archive_len(),
             pruned: self.log.pruned(),
+            majority: view.majority,
+            visible: view.visible,
+            unseen_by: view.unseen_by,
+            soft_split: view.soft_split,
+            mesh: view.mesh,
+            p10_link: view.p10_link,
+            link_holds: view.link_holds,
+        }
+    }
+
+    /// [`StatusView`] of this node now.
+    pub(crate) fn status_view(&self) -> StatusView<'_> {
+        let reachable = self.reachable();
+        let mesh = self.mesh_servers(&reachable);
+        StatusView {
+            server_id: self.cfg.server_id,
+            incarnation: self.me.incarnation,
+            ready: self.phase == Phase::Ready,
+            halted: self.halted.as_deref(),
+            stalled: self.log.stall().is_some(),
+            phase: self.phase,
             majority: liveness::majority(&reachable, &self.network.votes()),
+            state_hash: hex32(&self.log.hash()),
+            log_len: self.log.uncompacted_len(),
+            links: self.link_infos(),
+            reachable: reachable.iter().copied().collect(),
             visible: self.visible.iter().copied().collect(),
             unseen_by: self.unseen_by().into_iter().collect(),
             soft_split: self.soft_split(),
@@ -149,7 +199,7 @@ impl Node {
     }
 
     /// `LogCounters` (cumulative over replaced logs) merged with `NodeCounters`.
-    fn counters(&self) -> Counters {
+    pub(crate) fn counters(&self) -> Counters {
         let log = sum_log_counters(self.carried, self.log.counters());
         let node = &self.counters;
         Counters {
