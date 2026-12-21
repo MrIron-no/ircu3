@@ -216,7 +216,7 @@ function sectionsCard(v) {
 function pasteCard() {
   const p = st.paste;
   const ta = h("textarea", {class: "paste-text mono", rows: 9, spellcheck: "false", "aria-label": "network.toml tables to merge",
-    placeholder: "[[service]]\nmember = \"uworld.example.net\"\nscopes = [\"pseudo\", \"gline\"]\n…\n\nor [[member]] with its [[link]]s, [oper_class.name], [settings], …",
+    placeholder: "[jupe]\nnick = [\"X\", \"W\", \"ChanServ\", \"NickServ\"]\n\nOnly the tables you paste change; everything else in the config stays as it is.",
     oninput: ev => { p.text = ev.target.value; p.preview = null; p.errors = null; }});
   ta.value = p.text;
   const replace = h("input", {type: "checkbox", id: "paste-replace", onchange: ev => { p.replace = ev.target.checked; p.preview = null; }});
@@ -260,7 +260,7 @@ function pasteCard() {
   }
   return h("section", {class: "card"},
     h("div", {class: "card-head"}, h("h2", {}, "Paste network.toml"),
-      h("span", {class: "card-sub"}, "Any tables: a rustworld grant, a [[member]] with its [[link]]s, an [oper_class], [settings]…")),
+      h("span", {class: "card-sub"}, "Merges only the tables you paste into the draft (a [jupe] list, a rustworld grant, a [[member]] with its [[link]]s, an [oper_class], [settings]…); nothing else changes. Check shows exactly what it adds or replaces.")),
     h("div", {class: "card-body paste-body"}, ta,
       h("div", {class: "paste-actions"},
         h("label", {class: "check", for: "paste-replace"}, replace, h("span", {}, "Replace existing members")),
