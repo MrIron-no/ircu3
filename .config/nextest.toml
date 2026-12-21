@@ -16,3 +16,9 @@ test-group = "docker"
 [[profile.default.overrides]]
 filter = "package(ircu3-scenarios) & binary(gateway_ircu2)"
 slow-timeout = { period = "60s", terminate-after = 240 }
+
+# The nightly sweep (`just sim-nightly`): SIM_SEEDS=10000 makes the largest sim suites run for longer than the
+# default ten-minute limit, and a failure should not hide the rest of the sweep.
+[profile.nightly]
+slow-timeout = { period = "60s", terminate-after = 90 }
+fail-fast = false
