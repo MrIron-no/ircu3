@@ -1,5 +1,6 @@
-//! Polls the hub: `GET /summary` every [`POLL_INTERVAL`], and `GET /network-config` when the summary's config
-//! version moves (or every [`CONFIG_REFRESH`]). Keeps the latest [`MapView`] and [`MeshView`] for the browser, which
+//! Polls the hub: `GET /summary?brief=true` every [`POLL_INTERVAL`] (without the user and channel lists, so the poll
+//! does not grow with the network), and `GET /network-config` when the summary's config version moves (or every
+//! [`CONFIG_REFRESH`]). Nothing else is fetched in the background. Keeps the latest [`MapView`] and [`MeshView`] for the browser, which
 //! asks the app, not the hub, so any number of open pages cost the hub one poll a second.
 
 use std::sync::{Arc, RwLock};

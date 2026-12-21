@@ -313,6 +313,17 @@ impl Actor {
             Command::Snapshot { reply } => {
                 let _ = reply.send(self.server.node().snapshot());
             }
+            Command::Lookup { query, reply } => {
+                let node = self.server.node();
+                let cfg = node.config();
+                let answer = crate::admin::lookup::answer(
+                    node.state(),
+                    cfg.server_id,
+                    &cfg.server_name,
+                    &query,
+                );
+                let _ = reply.send(answer);
+            }
             Command::NetworkChain { reply } => {
                 let _ = reply.send(self.server.node().state().network_chain.clone());
             }

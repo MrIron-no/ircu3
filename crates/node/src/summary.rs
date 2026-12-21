@@ -194,6 +194,9 @@ pub struct SummaryServer {
     /// That highest incarnation is excluded.
     pub excluded: bool,
     pub member: bool,
+    /// Users on the server. Absent from older nodes (0).
+    #[serde(default)]
+    pub users: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +235,16 @@ fn default_true() -> bool {
 /// servers, owners of users and excluded or restarted servers. A server's incarnation is the
 /// highest one seen in any of those (this node's own is exact).
 pub fn summarize(snap: &NodeSnapshot) -> Summary {
+    summarize_with(snap, true)
+}
+
+/// [`summarize`] without the `users` and `channels` lists (their counts, and the users per server, are kept): what a
+/// poller that draws the mesh needs every second, at a cost that does not grow with the number of users.
+pub fn summarize_brief(snap: &NodeSnapshot) -> Summary {
+    summarize_with(snap, false)
+}
+
+fn summarize_with(snap: &NodeSnapshot, lists: bool) -> Summary {
     let state = &snap.state;
     let net = state.network.as_ref();
     let reachable: BTreeSet<ServerId> = snap.reachable.iter().copied().collect();
@@ -251,8 +264,10 @@ pub fn summarize(snap: &NodeSnapshot) -> Summary {
     for l in &snap.links {
         see(l.peer, l.peer_incarnation);
     }
+    let mut per_server: BTreeMap<ServerId, usize> = BTreeMap::new();
     for u in state.users.values() {
         see(u.owner.server, Some(u.owner.incarnation));
+        *per_server.entry(u.owner.server).or_default() += 1;
     }
     for o in state.excluded.keys() {
         see(o.server, Some(o.incarnation));
@@ -283,6 +298,7 @@ pub fn summarize(snap: &NodeSnapshot) -> Summary {
                 visible: visible.contains(&id),
                 excluded,
                 member: member.is_some(),
+                users: per_server.get(&id).copied().unwrap_or_default(),
             }
         })
         .collect();
@@ -290,6 +306,7 @@ pub fn summarize(snap: &NodeSnapshot) -> Summary {
     let mut users: Vec<SummaryUser> = state
         .users
         .values()
+        .filter(|_| lists)
         .map(|u| SummaryUser {
             nick: u.nick.clone(),
             server: u.owner.server,
@@ -363,7 +380,12 @@ pub fn summarize(snap: &NodeSnapshot) -> Summary {
         servers,
         users,
         // `channels` is keyed by casefolded name already.
-        channels: state.channels.values().map(|c| channel(snap, c)).collect(),
+        channels: state
+            .channels
+            .values()
+            .filter(|_| lists)
+            .map(|c| channel(snap, c))
+            .collect(),
         mesh: snap.mesh.iter().map(|m| mesh_server(snap, m)).collect(),
         p10_link: snap.p10_link,
         link_holds: snap.link_holds.clone(),
@@ -822,6 +844,32 @@ mod tests {
                     generation: 0,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn brief_summary_keeps_counts_but_not_the_lists() {
+        let snap = rich();
+        let brief = summarize_brief(&snap);
+        assert!(brief.users.is_empty());
+        assert!(brief.channels.is_empty());
+        let full = summarize(&snap);
+        assert_eq!((brief.user_count, brief.channel_count), (3, 1));
+        assert_eq!(brief.servers, full.servers);
+        let per_server: Vec<(u32, usize)> =
+            full.servers.iter().map(|s| (s.id.0, s.users)).collect();
+        assert!(
+            per_server.contains(&(1, 1))
+                && per_server.contains(&(2, 1))
+                && per_server.contains(&(3, 1))
+        );
+        assert_eq!(
+            Summary {
+                users: full.users.clone(),
+                channels: full.channels.clone(),
+                ..brief
+            },
+            full
         );
     }
 

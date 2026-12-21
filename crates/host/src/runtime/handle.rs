@@ -171,6 +171,16 @@ impl RuntimeHandle {
         rx.await.map_err(|_| RuntimeStopped)
     }
 
+    /// Answers an admin API lookup from the node's state, without copying it.
+    pub async fn lookup(
+        &self,
+        query: crate::admin::lookup::Lookup,
+    ) -> Result<crate::admin::lookup::LookupAnswer, RuntimeStopped> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Command::Lookup { query, reply }).await?;
+        rx.await.map_err(|_| RuntimeStopped)
+    }
+
     /// The node's signed network config chain (`State::network_chain`).
     pub async fn network_chain(&self) -> Result<Vec<ChainEntry>, RuntimeStopped> {
         let (reply, rx) = oneshot::channel();

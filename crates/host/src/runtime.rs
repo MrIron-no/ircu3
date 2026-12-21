@@ -419,6 +419,11 @@ enum Command {
     Snapshot {
         reply: oneshot::Sender<NodeSnapshot>,
     },
+    /// An admin API lookup (`crate::admin::lookup`), answered from the state in place.
+    Lookup {
+        query: crate::admin::lookup::Lookup,
+        reply: oneshot::Sender<crate::admin::lookup::LookupAnswer>,
+    },
     /// The node's signed network config chain (`State::network_chain`): for a joiner bootstrapping from this node
     /// (`crate::bootstrap`) and the seed-mode cache.
     NetworkChain {
@@ -464,6 +469,8 @@ impl std::fmt::Debug for Command {
                 write!(f, "ProposeNetwork(v{})", config.version)
             }
             Command::Snapshot { .. } => write!(f, "Snapshot"),
+            // The query may name a user; keep it out of logs.
+            Command::Lookup { .. } => write!(f, "Lookup"),
             Command::NetworkChain { .. } => write!(f, "NetworkChain"),
             Command::NetworkHead { .. } => write!(f, "NetworkHead"),
             Command::Audit { since, .. } => write!(f, "Audit({since})"),

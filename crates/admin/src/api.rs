@@ -10,6 +10,7 @@
 //! | `GET /api/compare` | every node's own view, when the harness polls them all (else 404) |
 //! | `GET`/`POST /api/layout` | the user's map positions |
 //! | `GET /api/audit`, `GET /api/users` | the audit log's newest records, the users (admins only) |
+//! | `GET /api/lookup/*` | user and channel lookups through the hub ([`lookup`]) |
 //! | `/api/network/*` | the config editor and the history ([`network`]) |
 //!
 //! Every request passes [`session::check_request`] (`Host`, and for `POST` a same-origin `Origin` and
@@ -76,6 +77,7 @@ struct Inner {
     layouts: Layouts,
     audit: Audit,
     drafts: Drafts,
+    lookups: lookup::LookupLimiter,
     /// The CSRF token of the open mode (no logins): one for every browser.
     open_csrf: String,
 }
@@ -93,6 +95,7 @@ impl App {
                 layouts,
                 audit: Audit::new(cfg.audit_log.clone()),
                 drafts: Drafts::default(),
+                lookups: lookup::LookupLimiter::default(),
                 open_csrf: session::random_token(),
                 cfg,
             }),
@@ -137,6 +140,7 @@ impl App {
             .route("/api/audit", get(audit_tail))
             .route("/api/users", get(users))
             .merge(network::routes())
+            .merge(lookup::routes())
             .fallback(api_not_found)
             .route_layer(axum::middleware::from_fn_with_state(
                 self.clone(),
@@ -462,6 +466,7 @@ pub async fn run(serve: ServeConfig, cfg: AppConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+mod lookup;
 mod network;
 
 #[cfg(test)]

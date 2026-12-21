@@ -430,7 +430,13 @@ pub fn build(
                     && state != common_digest,
                 state,
                 branch: m.and_then(|m| m.branch.clone()),
-                users: summary.users.iter().filter(|u| u.server == id).count(),
+                // A brief summary counts them per server; an older hub's only lists them.
+                users: summary
+                    .servers
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or(0, |s| s.users)
+                    .max(summary.users.iter().filter(|u| u.server == id).count()),
                 links_up: 0,
                 links_total: 0,
             }
@@ -974,6 +980,23 @@ mod tests {
 
     fn member<'a>(v: &'a MapView, name: &str) -> &'a MapMember {
         v.members.iter().find(|m| m.name == name).expect("member")
+    }
+
+    #[test]
+    fn a_brief_summary_counts_users_per_server() {
+        let mut s = summary();
+        s.users.clear();
+        s.servers.push(ircu3_node::summary::SummaryServer {
+            id: ServerId(101),
+            name: Some("leaf1".into()),
+            incarnation: None,
+            reachable: true,
+            visible: true,
+            excluded: false,
+            member: true,
+            users: 2,
+        });
+        assert_eq!(member(&view(&s), "leaf1").users, 2);
     }
 
     #[test]

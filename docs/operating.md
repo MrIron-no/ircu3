@@ -596,7 +596,9 @@ servers, `visible_to_network` with `unseen_by` (reachable servers known not to s
 server with whether it is reachable or excluded, user and channel counts, users (nick, home server, account) and channels (name, members
 with `@`/`+` prefixes, mode letters, limit and topic; not the key). It leaves out the state
 internals, the network config chain, sequence vectors, frontiers and the archive, but still names
-every user and channel, so it gets the same protection. Per link end, as far as this server knows it, it also has
+every user and channel, so it gets the same protection. `GET /summary?brief=true` leaves the user and channel lists
+out (`users` and `channels` are empty; the counts stay, and `servers[].users` counts each server's users), so a poller
+that only draws the mesh does not fetch more as the network grows. Per link end, as far as this server knows it, it also has
 `link_holds` (its hold-downs: an operator `SQUIT` or flap damping, each with `peer`, `cause` `operator` or `flapping`,
 and `remaining_ms`) and `dials` (the configured link neighbours it dials and has not reached since its last link to
 them: `peer`, `failures` in a row, the latest `error`, `failing_since_ms` and `last_failure_ms`). Other servers'
@@ -631,6 +633,31 @@ The API is for tools, not browsers, and refuses what a web page could make a bro
 `curl`, `ircd upgrade` and the harness send what it needs; with `curl -X POST` add
 `-H 'Content-Type: application/json'`. At most 2 `/state` requests are served at once (others wait up
 to 5 s, then `503`), and a connection must send a request's headers within 10 s.
+
+**Lookups.** Three endpoints find users and channels without fetching the whole state. Each reads the node's state in
+place, in casefolded key order, and stops after `limit` matches (default 50, at most 200) or after 10,000 entries
+read, whichever comes first; `next` is then an opaque cursor to pass as `cursor` for the following page (`null` at the
+end), and `scanned` says how many entries this page read. A page may come back with fewer than `limit` matches, even
+none, and a cursor: the walk stopped at its budget and goes on from there. Masks match as in `WHO` and G-lines: `*`
+and `?` wildcards, `\` escapes, rfc1459 casefolding. A mask whose start has no wildcard (`alice*`) reads only the keys
+with that prefix. Queries longer than 512 bytes, a bad `limit` or cursor, or an unknown parameter get `400`.
+
+- `GET /lookup/users?q=<mask>&limit=<n>&cursor=<c>&real=<bool>`: users by casefolded nick. A mask without `!` or `@`
+  matches the nick; otherwise it is completed to `nick!user@host` (`user@host` → `*!user@host`, `nick!user` →
+  `nick!user@*`) and matched against the shown host and, unless `real=false`, the real host and the IP address. Each
+  user has `nick`, `user`, `host` (shown), `real_host`, `ip`, `realname`, `account`, `server` (id) and `server_name`,
+  `umodes`, `oper`, `channels` (`count` and the `first` five names), `connected_ms`, `away` and, for a Hydra session,
+  `hydra` (`generation`, `standbys`).
+- `GET /lookup/channels?q=<mask>&limit=<n>&cursor=<c>`: channels by casefolded name, each with `name`, `members`,
+  `ops`, `voices`, `modes` (as a non-member sees them: the key is `*`), `topic` (`text`, `set_by`, `set_at_ms`), `ts`
+  (seconds), `created_ms` and the number of `bans`.
+- `GET /lookup/channel?name=<#chan>&limit=<n>&cursor=<c>`: one channel (`channel`, as above) and a page of its
+  `members` by casefolded nick (`nick`, `prefixes` `@`/`+`, `delayed`, `user`, shown `host`, `account`); `404` if
+  there is no such channel.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/lookup/users?q=*!*@*.example.org&limit=20'
+```
 
 `GET /network-chain` returns the signed network config chain the node runs, `{"chain": [...]}`, exactly as the
 node holds it (the form a seed hands a joining member and the network cache keeps; `{"chain": []}` before any config
@@ -1367,8 +1394,8 @@ its hubs).
 ## Network admin UI (`ircu3-admin`)
 
 `ircu3-admin` is an optional web UI for the people who run the network. It runs next to one hub and talks to that
-hub's admin API only (`GET /summary` every second, `GET /network-config` when the config changes, `GET /network-chain`
-and `POST /network-config` for the config editor): everything it knows about the other members comes over the mesh,
+hub's admin API only (`GET /summary?brief=true` every second, `GET /network-config` when the config changes, `GET
+/network-chain` and `POST /network-config` for the config editor, `GET /lookup/*` when someone searches): everything it knows about the other members comes over the mesh,
 through the beacon digests the hub hears. It never contacts another member. It shows the mesh, edits, signs and applies
 the signed network config, shows the config's history, and keeps an audit log. It is a separate binary: a network that
 does not install it does not run it.
@@ -1467,10 +1494,15 @@ configured links (up, broken, one end only, to down members, and links up that t
 (reachable votes against the votes needed), whether every reachable member holds the same state, and the P10 border
 (the gateway and whether it is reachable). The side panel shows the open problems, or the selected member (id, role,
 votes, address, users, last beacon, state, its links with their states and reasons) or link (both ends). Below are a
-members table and a links table. The Diagnostics page shows the disagreements between
-servers, every server's beacon report, channels and users.
+members table and a links table. The Diagnostics page looks up users (by nick or `nick!user@host` mask) and channels
+(by name or mask) a page at a time, shows a user's details or a channel and its members when clicked, and shows the
+disagreements between servers and every server's beacon report. It lists no users or channels until something is
+typed: a large network is never loaded whole. Admins see users' real hosts and IP addresses; viewers see the host
+other users see, and their masks match only that.
 
 The browser's JSON API: `GET /api/map` (the map and the poll status), `GET /api/mesh` (the diagnostics view),
+`GET /api/lookup/users`, `/api/lookup/channels` and `/api/lookup/channel` (the hub's lookups, at most 5 a second per
+session; `real_host` and `ip` only for admins),
 `GET`/`POST /api/layout`, `GET /api/session`, `POST /api/login`, `POST /api/logout`, for admins `GET /api/audit`
 and `GET /api/users`, and the editor's `/api/network/*` (below).
 

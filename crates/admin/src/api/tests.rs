@@ -539,3 +539,149 @@ async fn the_map_comes_from_the_hubs_summary() {
     );
     assert_eq!(v["map"]["hub"]["name"], "hub1");
 }
+
+/// A hub stub for the lookups: `/lookup/users` answers one user with every field and echoes the query it got,
+/// `/lookup/channel` answers 404; every request's path and query is recorded.
+async fn lookup_hub() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::extract::{OriginalUri, RawQuery};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let router = Router::new()
+        .route(
+            "/lookup/users",
+            get(|RawQuery(q): RawQuery| async move {
+                Json(json!({
+                    "users": [{"nick": "Bob", "user": "~bob", "host": "bob.users.example", "real_host": "real.example",
+                               "ip": "198.51.100.7", "account": "bob", "server": 1}],
+                    "next": null, "scanned": 1, "query": q,
+                }))
+            }),
+        )
+        .route(
+            "/lookup/channel",
+            get(|| async { (StatusCode::NOT_FOUND, Json(json!({"error": "no such channel"}))) }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))) })
+        .layer(axum::middleware::from_fn(
+            move |OriginalUri(uri): OriginalUri, req: Request, next: Next| {
+                record.lock().expect("lock").push(uri.to_string());
+                next.run(req)
+            },
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (format!("http://{addr}"), seen)
+}
+
+async fn get_json(url: &str, cookie: &str) -> (StatusCode, Value) {
+    let resp = http()
+        .get(url)
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .expect("get");
+    let status = resp.status();
+    (status, resp.json().await.expect("json"))
+}
+
+#[tokio::test]
+async fn lookups_show_real_hosts_to_admins_only() {
+    let (hub, seen) = lookup_hub().await;
+    let mut cfg = config_with_users();
+    cfg.hub_url = hub;
+    let (_app, url) = app_url(cfg).await;
+    let (admin, _) = login(&url, "alice", "alice-pw").await;
+    let (viewer, _) = login(&url, "victor", "victor-pw").await;
+
+    let (status, body) = get_json(&format!("{url}/api/lookup/users?q=b%2A&limit=10"), &admin).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["users"][0]["real_host"], "real.example");
+    assert_eq!(body["users"][0]["ip"], "198.51.100.7");
+    assert_eq!(body["query"], "q=b*&limit=10&real=true");
+
+    let (status, body) = get_json(&format!("{url}/api/lookup/users?q=b%2A"), &viewer).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let user = body["users"][0].as_object().expect("user");
+    assert!(
+        !user.contains_key("real_host") && !user.contains_key("ip"),
+        "{user:?}"
+    );
+    assert_eq!(user["host"], "bob.users.example");
+    assert_eq!(user["account"], "bob");
+    assert_eq!(body["query"], "q=b*&real=false");
+
+    let (status, body) = get_json(&format!("{url}/api/lookup/channel?name=%23x"), &viewer).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "no such channel");
+
+    let (status, _) = get_json(&format!("{url}/api/lookup/users?q=a&real=true"), &viewer).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "the role decides, not the browser"
+    );
+    assert!(
+        seen.lock()
+            .expect("lock")
+            .iter()
+            .filter(|u| u.contains("real=true"))
+            .count()
+            == 1,
+        "{seen:?}"
+    );
+
+    let resp = http()
+        .get(format!("{url}/api/lookup/users?q=a"))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn lookups_are_rate_limited_per_session() {
+    let (hub, _) = lookup_hub().await;
+    let mut cfg = config_with_users();
+    cfg.hub_url = hub;
+    let (_app, url) = app_url(cfg).await;
+    let (admin, _) = login(&url, "alice", "alice-pw").await;
+    let (viewer, _) = login(&url, "victor", "victor-pw").await;
+    let lookup = format!("{url}/api/lookup/users?q=a");
+    for _ in 0..super::lookup::LOOKUP_RATE as usize {
+        let (status, _) = get_json(&lookup, &admin).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = get_json(&lookup, &admin).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let (status, _) = get_json(&lookup, &viewer).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "another session has its own allowance"
+    );
+}
+
+#[tokio::test]
+async fn a_lookup_without_a_hub_is_a_bad_gateway() {
+    let (_app, url) = app_url(config_with_users()).await;
+    let (admin, _) = login(&url, "alice", "alice-pw").await;
+    let (status, body) = get_json(&format!("{url}/api/lookup/channels?q=%23a"), &admin).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body["error"].is_string());
+}
+
+#[tokio::test]
+async fn the_poller_asks_for_the_brief_summary_and_never_the_state() {
+    let (hub, seen) = lookup_hub().await;
+    let app = App::new(AppConfig::local(&hub, None)).expect("app");
+    app.poll_once().await;
+    let seen = seen.lock().expect("lock").clone();
+    assert!(
+        seen.contains(&"/summary?brief=true".to_string()),
+        "{seen:?}"
+    );
+    assert!(seen.iter().all(|u| !u.starts_with("/state")), "{seen:?}");
+}

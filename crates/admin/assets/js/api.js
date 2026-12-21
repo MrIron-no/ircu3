@@ -70,6 +70,15 @@ export const saveLayout = positions => call("POST", "/api/layout", {positions});
 export const audit = () => call("GET", "/api/audit");
 export const users = () => call("GET", "/api/users");
 
+// User and channel lookups (the diagnostics page); `cursor` is the previous page's `next`.
+const query = params => Object.entries(params)
+  .filter(([, v]) => v != null && v !== "")
+  .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+export const lookupUsers = (q, cursor, limit) => call("GET", `/api/lookup/users?${query({q, cursor, limit})}`);
+export const lookupChannels = (q, cursor, limit) => call("GET", `/api/lookup/channels?${query({q, cursor, limit})}`);
+export const lookupChannel = (name, cursor, limit) =>
+  call("GET", `/api/lookup/channel?${query({name, cursor, limit})}`);
+
 // The network config editor and the history.
 export const editor = () => call("GET", "/api/network/editor");
 export const draftStart = (body = {}) => call("POST", "/api/network/draft/start", body);

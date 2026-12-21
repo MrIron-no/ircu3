@@ -73,15 +73,39 @@ impl HubClient {
         Ok((status, body))
     }
 
-    /// `GET /summary`.
+    /// `GET /summary?brief=true`: the summary without the user and channel lists, which grow with the network
+    /// (users and channels are looked up on demand: [`HubClient::lookup`]).
     pub async fn summary(&self) -> anyhow::Result<Summary> {
-        let (status, body) = self.get("/summary").await?;
+        let (status, body) = self.get("/summary?brief=true").await?;
         anyhow::ensure!(
             status.is_success(),
             "GET /summary: {status}: {}",
             body.trim()
         );
         serde_json::from_str(&body).context("parsing /summary")
+    }
+
+    /// `GET <path>?<query>` of a `/lookup/*` endpoint: the status and the JSON answer (`{"error"}` when the hub sent
+    /// none).
+    pub async fn lookup(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> anyhow::Result<(reqwest::StatusCode, serde_json::Value)> {
+        let url = format!("{}{path}", self.base());
+        let mut req = self.http.get(&url).query(query);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        let resp = req.send().await.with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .with_context(|| format!("reading {url}"))?;
+        let json = serde_json::from_str(&body)
+            .unwrap_or_else(|_| serde_json::json!({ "error": body.trim() }));
+        Ok((status, json))
     }
 
     /// `GET /network-config`; `None` before the network's first signed config.

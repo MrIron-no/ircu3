@@ -65,6 +65,11 @@ pub static ASSETS: &[Asset] = &[
         "text/javascript; charset=utf-8"
     ),
     asset!(
+        "/assets/js/lookup.js",
+        "js/lookup.js",
+        "text/javascript; charset=utf-8"
+    ),
+    asset!(
         "/assets/js/pages.js",
         "js/pages.js",
         "text/javascript; charset=utf-8"

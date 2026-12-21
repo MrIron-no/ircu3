@@ -5,6 +5,7 @@ import {h, icon, mount, $, duration, clock} from "./dom.js";
 import {MeshMap} from "./mesh.js";
 import {alerts, tiles, sidePanel, membersTable, linksTable} from "./panels.js";
 import {diagnostics} from "./diag.js";
+import {lookupPanel} from "./lookup.js";
 import {adminsOnly, auditPage, usersPage} from "./pages.js";
 import {editPage} from "./editor.js";
 import {historyPage} from "./history.js";
@@ -304,8 +305,10 @@ async function diagPage(fresh) {
   const page = $("#page");
   if (fresh) {
     mount(page, h("div", {class: "page-head"}, h("div", {}, h("h1", {}, "Diagnostics"),
-      h("p", {}, "What the servers report about each other: disagreements, beacons, channels and users."))),
-    h("div", {id: "diag", class: "page-stack"}, h("p", {class: "muted"}, "Loading…")));
+      h("p", {}, "Look up users and channels, and see what the servers report about each other: disagreements and beacons."))),
+    h("div", {class: "page-stack"},
+      lookupPanel({lost: sessionLost}),
+      h("div", {id: "diag", class: "page-stack"}, h("p", {class: "muted"}, "Loading…"))));
   }
   try {
     state.mesh = await api.mesh();

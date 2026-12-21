@@ -3,8 +3,7 @@
 //!
 //! - **One server** ([`build_one`], the default): one node's `/summary` is enough. Its mesh section,
 //!   learnt from the beacon digests, holds every server's direct links, whom it hears, its branch, rules version,
-//!   state digest and when it was last heard; the rows, the graph and the disagreements come from there, users and
-//!   channels from that node's own state.
+//!   state digest and when it was last heard; the rows, the graph and the disagreements come from there.
 //! - **All servers** ([`build`]): merges every node's `/summary` (or why it could not be fetched), to compare the
 //!   nodes' own views (e.g. during a split, when they differ). Only the test harness polls every node
 //!   ([`crate::App::set_compare`]); `ircu3-admin` itself talks to one hub.
@@ -36,6 +35,8 @@ pub struct MeshView {
     pub nodes: Vec<NodeRow>,
     pub edges: Vec<Edge>,
     pub disagreements: Vec<Disagreement>,
+    /// The channels and users of the summaries polled: empty from the brief summary `ircu3-admin` polls (the
+    /// diagnostics page looks them up on demand); every node's lists when the test harness compares them.
     pub channels: Vec<Merged<SummaryChannel>>,
     pub users: Vec<Merged<SummaryUser>>,
     /// The source's mesh section: every server as it hears it through beacon digests.
@@ -741,6 +742,7 @@ mod tests {
             visible: reachable,
             excluded: false,
             member: true,
+            users: 0,
         }
     }
 

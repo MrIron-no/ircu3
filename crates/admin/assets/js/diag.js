@@ -1,5 +1,5 @@
-// Diagnostics: disagreements between servers, every server as the hub hears it through beacons, channels and users
-// (the former harness dashboard), and the per-node comparison when the test harness polls every node.
+// Diagnostics: disagreements between servers, every server as the hub hears it through beacons, and the per-node
+// comparison when the test harness polls every node. Users and channels are looked up on demand (lookup.js).
 
 import {h, duration} from "./dom.js";
 
@@ -63,45 +63,6 @@ function beacons(view) {
     "No mesh section (an older hub, or nothing polled yet).");
 }
 
-function merged(items, render, empty) {
-  if (!items.length) return h("p", {class: "muted"}, empty);
-  const bad = items.filter(m => !m.consistent).length;
-  const rows = [];
-  for (const m of items) {
-    if (m.consistent) {
-      rows.push(h("tr", {}, h("td", {class: "wrap"}, render(m.variants[0].value)), h("td", {})));
-      continue;
-    }
-    for (const v of m.variants) {
-      rows.push(h("tr", {},
-        h("td", {class: "wrap"}, h("span", {class: "neq"}, "≠ "), v.value ? render(v.value) : h("span", {class: "muted"}, `${m.key}: absent`)),
-        h("td", {class: "muted"}, v.nodes.join(", "))));
-    }
-  }
-  return [bad ? h("p", {class: "form-error"}, `${bad} of ${items.length} not seen the same by every polled server`) : null,
-    h("div", {class: "table-wrap"}, h("table", {class: "table"}, h("tbody", {}, rows)))];
-}
-
-function hydra(view, u) {
-  const standbys = u.standbys || [];
-  if (!standbys.length && !u.generation) return null;
-  const plus = standbys.length ? ` (${standbys.map(id => "+" + nameOf(view, id)).join(" ")})` : "";
-  return h("span", {class: "muted"}, `${plus} g${u.generation || 0}`);
-}
-
-function channels(view) {
-  return merged(view.channels, c => [
-    h("b", {}, c.name), " ", h("span", {class: "mono"}, c.modes + (c.limit != null ? ` ${c.limit}` : "")),
-    c.topic ? h("span", {class: "muted"}, ` “${c.topic}”`) : null,
-    h("div", {class: "mono"}, c.members.join(" "))], "No channels.");
-}
-
-function users(view) {
-  return merged(view.users, u => [
-    h("b", {}, u.nick), h("span", {class: "muted"}, ` @${nameOf(view, u.server)}`), hydra(view, u),
-    u.account ? [" ", h("span", {class: "badge up"}, u.account)] : null], "No users.");
-}
-
 function nodesTable(view) {
   const online = view.nodes.filter(n => n.online).length;
   return table(["Node", "Id", "Incarnation", "Ready", "Phase", "Majority", "Rules", "Net config", "Log", "Users", "Reachable by", "State hash"],
@@ -139,8 +100,5 @@ export function diagnostics(view, compare) {
   }
   parts.push(card("Disagreements", `among the servers ${view.source ?? "the hub"} hears`, disagreements(view)));
   parts.push(card("Mesh through beacons", view.source ? `as ${view.source} hears it` : "", beacons(view)));
-  parts.push(h("div", {class: "grid-2"},
-    card("Channels", `${view.channels.length}`, channels(view)),
-    card("Users", `${view.users.length}`, users(view))));
   return parts;
 }

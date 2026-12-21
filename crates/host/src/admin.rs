@@ -1,4 +1,4 @@
-//! Admin HTTP/JSON API (`/state`, `/summary`, `/network-config`, `/network-chain`, `/upgrade`, `/metrics` when
+//! Admin HTTP/JSON API (`/state`, `/summary`, `/lookup/*`, `/network-config`, `/network-chain`, `/upgrade`, `/metrics` when
 //! `[metrics] on_admin` is set (`crate::metrics`), and under `test-control`: `/audit`, `/inject`, `/clock`,
 //! `/clients`, `/trace`, `/links/drop`).
 //!
@@ -24,6 +24,10 @@
 //!   no state internals, chain, seq vectors, frontier or archive), cheap to poll every second. Per link end, as far as
 //!   this server knows it: its own hold-downs (`link_holds`: an operator `SQUIT` or flap damping, with the time left)
 //!   and the peers it dials and fails to reach (`dials`: failures in a row, the latest error, since when).
+//!   `?brief=true` leaves out the user and channel lists (`summary::summarize_brief`).
+//! - `GET /lookup/users?q=<mask>`, `GET /lookup/channels?q=<mask>`, `GET /lookup/channel?name=<#chan>` (each with
+//!   `limit` and `cursor`): a page of the matching users or channels, or one channel and a page of its members, read
+//!   from the state in place with bounded work per request ([`lookup`]).
 //! - `GET /network-config` → `{"head": "<64 hex>", "version": <n>, "config": <NetConfig>}`: the running network
 //!   config (`State::network`) and the id of the chain entry it is the config of, the head of `GET /network-chain`;
 //!   the head is also the strong `ETag` (`"<64 hex>"`). `404 {"error":"no signed network config"}` before any config
@@ -106,11 +110,14 @@ use crate::runtime::{InjectOutcome, NetworkHead, RuntimeHandle, RuntimeStopped};
 use ircu3_irc::server::ClientInfo;
 #[cfg(feature = "test-control")]
 use ircu3_node::io::{AuditPage, InjectOp};
+use lookup::{Lookup, LookupAnswer};
 
 #[cfg(feature = "test-control")]
 use crate::runtime::DroppedLink;
 #[cfg(feature = "test-control")]
 use crate::trace::TraceSettings;
+
+pub mod lookup;
 
 /// Extra time `/inject` waits beyond `ack_timeout_ms` for the node's final word.
 pub const INJECT_GRACE: Duration = Duration::from_millis(500);
@@ -129,6 +136,12 @@ pub trait NodeApi: Clone + Send + Sync + 'static {
 
     /// The server's `LUSERS` counts (the metrics endpoint's local client count).
     fn lusers(&self) -> impl Future<Output = Result<Lusers, RuntimeStopped>> + Send;
+
+    /// Answers a `/lookup/*` request from the node's state ([`lookup`]).
+    fn lookup(
+        &self,
+        query: Lookup,
+    ) -> impl Future<Output = Result<LookupAnswer, RuntimeStopped>> + Send;
 
     /// The running network config and its chain head id; `None` before any config was signed.
     fn network_head(
@@ -199,6 +212,13 @@ impl NodeApi for RuntimeHandle {
 
     fn lusers(&self) -> impl Future<Output = Result<Lusers, RuntimeStopped>> + Send {
         RuntimeHandle::lusers(self)
+    }
+
+    fn lookup(
+        &self,
+        query: Lookup,
+    ) -> impl Future<Output = Result<LookupAnswer, RuntimeStopped>> + Send {
+        RuntimeHandle::lookup(self, query)
     }
 
     fn propose_network(
@@ -272,6 +292,9 @@ pub fn router<N: NodeApi>(node: N, ack_timeout_ms: u64) -> Router {
             )),
         )
         .route("/summary", get(summary::<N>))
+        .route("/lookup/users", get(lookup_users::<N>))
+        .route("/lookup/channels", get(lookup_channels::<N>))
+        .route("/lookup/channel", get(lookup_channel::<N>))
         .route(
             "/network-config",
             get(running_config::<N>).post(network_config::<N>),
@@ -523,10 +546,29 @@ async fn state<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
     }
 }
 
-async fn summary<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
+/// The query string of `GET /summary`.
+#[derive(serde::Deserialize)]
+struct SummaryParams {
+    /// Leave out the user and channel lists (`summary::summarize_brief`).
+    #[serde(default)]
+    brief: bool,
+}
+
+async fn summary<N: NodeApi>(
+    State(app): State<AppState<N>>,
+    params: Result<axum::extract::Query<SummaryParams>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let brief = match params {
+        Ok(axum::extract::Query(p)) => p.brief,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
+    };
     match app.node.snapshot().await {
         Ok(snapshot) => {
-            let mut summary = ircu3_node::summary::summarize(&snapshot);
+            let mut summary = if brief {
+                ircu3_node::summary::summarize_brief(&snapshot)
+            } else {
+                ircu3_node::summary::summarize(&snapshot)
+            };
             summary.dials = app.node.dial_failures();
             axum::Json(summary).into_response()
         }
@@ -542,6 +584,131 @@ async fn network_chain<N: NodeApi>(State(app): State<AppState<N>>) -> Response {
         ),
         Err(e) => stopped(e),
     }
+}
+
+/// The query string of the `/lookup/*` endpoints.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LookupParams {
+    q: Option<String>,
+    name: Option<String>,
+    limit: Option<usize>,
+    cursor: Option<String>,
+    /// `/lookup/users`: `false` matches a `nick!user@host` mask against the shown host only.
+    real: Option<bool>,
+}
+
+/// The validated parts of [`LookupParams`] every lookup has: the text, the limit and the decoded cursor.
+fn lookup_params(
+    params: Result<axum::extract::Query<LookupParams>, axum::extract::rejection::QueryRejection>,
+    text: fn(&LookupParams) -> Option<&String>,
+    what: &str,
+) -> Result<(LookupParams, String, usize, Option<String>), Response> {
+    let axum::extract::Query(p) =
+        params.map_err(|e| error(StatusCode::BAD_REQUEST, e.body_text()))?;
+    let t = text(&p).map(|t| t.trim()).unwrap_or_default().to_string();
+    if t.is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            format!("{what} is required"),
+        ));
+    }
+    if t.len() > lookup::MAX_QUERY {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            format!("{what} is longer than {} bytes", lookup::MAX_QUERY),
+        ));
+    }
+    let limit = match p.limit {
+        None => lookup::DEFAULT_LIMIT,
+        Some(n @ 1..=lookup::MAX_LIMIT) => n,
+        Some(_) => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                format!("limit must be 1 to {}", lookup::MAX_LIMIT),
+            ));
+        }
+    };
+    // The cursor is the hex of the casefolded key to resume after: opaque to clients, safe in any URL.
+    let after = match &p.cursor {
+        None => None,
+        Some(c) => Some(
+            hex::decode(c)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "bad cursor"))?,
+        ),
+    };
+    Ok((p, t, limit, after))
+}
+
+fn encode_cursor(next: &mut Option<String>) {
+    if let Some(n) = next {
+        *n = hex::encode(n.as_bytes());
+    }
+}
+
+async fn run_lookup<N: NodeApi>(app: &AppState<N>, query: Lookup) -> Response {
+    match app.node.lookup(query).await {
+        Ok(LookupAnswer::Users(mut page)) => {
+            encode_cursor(&mut page.next);
+            axum::Json(page).into_response()
+        }
+        Ok(LookupAnswer::Channels(mut page)) => {
+            encode_cursor(&mut page.next);
+            axum::Json(page).into_response()
+        }
+        Ok(LookupAnswer::Channel(Some(mut detail))) => {
+            encode_cursor(&mut detail.next);
+            axum::Json(detail).into_response()
+        }
+        Ok(LookupAnswer::Channel(None)) => error(StatusCode::NOT_FOUND, "no such channel"),
+        Err(e) => stopped(e),
+    }
+}
+
+/// `GET /lookup/users?q=<mask>&limit=<n>&cursor=<c>&real=<bool>`.
+async fn lookup_users<N: NodeApi>(
+    State(app): State<AppState<N>>,
+    params: Result<axum::extract::Query<LookupParams>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let (p, mask, limit, after) = match lookup_params(params, |p| p.q.as_ref(), "q") {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let query = lookup::UserQuery {
+        mask,
+        limit,
+        after,
+        match_real: p.real.unwrap_or(true),
+    };
+    run_lookup(&app, Lookup::Users(query)).await
+}
+
+/// `GET /lookup/channels?q=<mask>&limit=<n>&cursor=<c>`.
+async fn lookup_channels<N: NodeApi>(
+    State(app): State<AppState<N>>,
+    params: Result<axum::extract::Query<LookupParams>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let (_, mask, limit, after) = match lookup_params(params, |p| p.q.as_ref(), "q") {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let query = lookup::ChannelQuery { mask, limit, after };
+    run_lookup(&app, Lookup::Channels(query)).await
+}
+
+/// `GET /lookup/channel?name=<#chan>&limit=<n>&cursor=<c>`.
+async fn lookup_channel<N: NodeApi>(
+    State(app): State<AppState<N>>,
+    params: Result<axum::extract::Query<LookupParams>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let (_, name, limit, after) = match lookup_params(params, |p| p.name.as_ref(), "name") {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let query = lookup::MemberQuery { name, limit, after };
+    run_lookup(&app, Lookup::Channel(query)).await
 }
 
 /// `resp` with `ETag: "<head>"` when there is a head.
@@ -762,6 +929,14 @@ impl NodeApi for LiveNode {
     fn lusers(&self) -> impl Future<Output = Result<Lusers, RuntimeStopped>> + Send {
         let h = self.get();
         async move { h.lusers().await }
+    }
+
+    fn lookup(
+        &self,
+        query: Lookup,
+    ) -> impl Future<Output = Result<LookupAnswer, RuntimeStopped>> + Send {
+        let h = self.get();
+        async move { h.lookup(query).await }
     }
 
     fn propose_network(
@@ -1081,6 +1256,16 @@ mod tests {
             self.chain.clone().ok_or(RuntimeStopped)
         }
 
+        async fn lookup(&self, query: Lookup) -> Result<LookupAnswer, RuntimeStopped> {
+            let snap = self.snapshot.as_ref().ok_or(RuntimeStopped)?;
+            Ok(lookup::answer(
+                &snap.state,
+                snap.server_id,
+                &snap.server_name,
+                &query,
+            ))
+        }
+
         async fn lusers(&self) -> Result<Lusers, RuntimeStopped> {
             self.snapshot.as_ref().ok_or(RuntimeStopped)?;
             Ok(Lusers {
@@ -1309,6 +1494,9 @@ mod tests {
         for (method, uri) in [
             ("GET", "/state"),
             ("GET", "/summary"),
+            ("GET", "/lookup/users?q=a"),
+            ("GET", "/lookup/channels?q=*"),
+            ("GET", "/lookup/channel?name=%23chat"),
             ("POST", "/network-config"),
             ("GET", "/nope"),
             ("POST", "/state"),
@@ -1356,6 +1544,180 @@ mod tests {
     }
 
     /// `GET /network-chain` answers `{"chain": [..]}` with exactly the node's chain, entries as the node holds them.
+    /// A stub whose state holds the lookup module's test users and channels.
+    fn populated() -> Stub {
+        let mut stub = Stub::new();
+        if let Some(snap) = &mut stub.snapshot {
+            snap.state = lookup::tests::state();
+        }
+        stub
+    }
+
+    #[tokio::test]
+    async fn lookup_users_matches_masks_with_real_hosts_on_request() {
+        let app = || router(populated(), 2_000);
+        let (status, body) = call(app(), "GET", "/lookup/users?q=BOB", "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["users"][0]["nick"], "Bob");
+        assert_eq!(body["users"][0]["host"], "bob.users.undernet.org");
+        assert_eq!(body["users"][0]["real_host"], "real.example.net");
+        assert_eq!(body["users"][0]["ip"], "198.51.100.7");
+        assert_eq!(body["users"][0]["channels"]["first"][0], "#Chat");
+        assert_eq!(body["next"], Value::Null);
+        let (_, body) = call(app(), "GET", "/lookup/users?q=*%40198.51.100.*", "").await;
+        assert_eq!(body["users"][0]["nick"], "Bob");
+        let (_, body) = call(
+            app(),
+            "GET",
+            "/lookup/users?q=*%40198.51.100.*&real=false",
+            "",
+        )
+        .await;
+        assert_eq!(body["users"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn lookup_users_pages_with_an_opaque_cursor() {
+        let mut seen = Vec::new();
+        let mut uri = "/lookup/users?q=n1*&limit=4".to_string();
+        loop {
+            let (status, body) = call(router(populated(), 2_000), "GET", &uri, "").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let page = body["users"].as_array().expect("users");
+            assert!(page.len() <= 4);
+            seen.extend(
+                page.iter()
+                    .map(|u| u["nick"].as_str().expect("nick").to_string()),
+            );
+            match body["next"].as_str() {
+                Some(c) => {
+                    assert!(c.bytes().all(|b| b.is_ascii_hexdigit()), "{c}");
+                    uri = format!("/lookup/users?q=n1*&limit=4&cursor={c}");
+                }
+                None => break,
+            }
+        }
+        // n1, n10..n19, n100..n199.
+        assert_eq!(seen.len(), 111);
+        let unique: std::collections::BTreeSet<_> = seen.iter().collect();
+        assert_eq!(unique.len(), 111);
+    }
+
+    #[tokio::test]
+    async fn lookup_requests_are_validated() {
+        for uri in [
+            "/lookup/users",
+            "/lookup/users?q=",
+            "/lookup/users?q=a&limit=0",
+            "/lookup/users?q=a&limit=201",
+            "/lookup/users?q=a&limit=x",
+            "/lookup/users?q=a&cursor=zz",
+            "/lookup/users?q=a&nope=1",
+            "/lookup/channel?q=%23chat",
+        ] {
+            let (status, body) = call(router(populated(), 2_000), "GET", uri, "").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert!(body["error"].is_string(), "{uri}");
+        }
+        let long = format!("/lookup/users?q={}", "a".repeat(lookup::MAX_QUERY + 1));
+        let (status, _) = call(router(populated(), 2_000), "GET", &long, "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, body) = call(
+            router(populated(), 2_000),
+            "GET",
+            "/lookup/users?q=a&limit=200",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut stopped = Stub::new();
+        stopped.snapshot = None;
+        let (status, _) = call(router(stopped, 2_000), "GET", "/lookup/users?q=a", "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn lookup_channels_and_one_channel_with_members() {
+        let (status, body) = call(
+            router(populated(), 2_000),
+            "GET",
+            "/lookup/channels?q=%23*",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let names: Vec<_> = body["channels"]
+            .as_array()
+            .expect("channels")
+            .iter()
+            .map(|c| c["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(names, ["#Chat", "#other"]);
+        assert_eq!(body["channels"][0]["modes"], "+tnlk 10 *");
+        assert_eq!(
+            body["channels"][0]["topic"]["set_by"],
+            "alice!~alice@home.example.org"
+        );
+
+        let (status, body) = call(
+            router(populated(), 2_000),
+            "GET",
+            "/lookup/channel?name=%23CHAT&limit=1",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["channel"]["members"], 2);
+        assert_eq!(
+            body["members"],
+            json!([{"nick": "alice", "prefixes": "@", "delayed": false,
+                    "user": "~alice", "host": "home.example.org", "account": null}])
+        );
+        let cursor = body["next"].as_str().expect("next").to_string();
+        let (_, body) = call(
+            router(populated(), 2_000),
+            "GET",
+            &format!("/lookup/channel?name=%23chat&limit=1&cursor={cursor}"),
+            "",
+        )
+        .await;
+        assert_eq!(body["members"][0]["nick"], "Bob");
+        assert_eq!(body["members"][0]["prefixes"], "+");
+        assert_eq!(body["next"], Value::Null);
+
+        let (status, body) = call(
+            router(populated(), 2_000),
+            "GET",
+            "/lookup/channel?name=%23nope",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "no such channel");
+    }
+
+    #[tokio::test]
+    async fn brief_summary_leaves_out_users_and_channels() {
+        let (status, full) = call(router(populated(), 2_000), "GET", "/summary", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(full["users"].as_array().map(Vec::len), Some(303));
+        let (status, brief) =
+            call(router(populated(), 2_000), "GET", "/summary?brief=true", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(brief["users"], json!([]));
+        assert_eq!(brief["channels"], json!([]));
+        assert_eq!(brief["user_count"], 303);
+        assert_eq!(brief["channel_count"], 2);
+        let (status, _) = call(
+            router(populated(), 2_000),
+            "GET",
+            "/summary?brief=maybe",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
     #[tokio::test]
     async fn network_chain_serves_the_nodes_chain_verbatim() {
         let (status, body) = call(router(Stub::new(), 2_000), "GET", "/network-chain", "").await;
@@ -1401,6 +1763,9 @@ mod tests {
         for (method, uri) in [
             ("GET", "/state"),
             ("GET", "/summary"),
+            ("GET", "/lookup/users?q=a"),
+            ("GET", "/lookup/channels?q=*"),
+            ("GET", "/lookup/channel?name=%23chat"),
             ("POST", "/network-config"),
             ("GET", "/nope"),
             ("GET", "/network-chain/x"),
