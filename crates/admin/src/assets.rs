@@ -176,6 +176,32 @@ mod tests {
         }
     }
 
+    /// The Features form names and explains every switch of `[features]`, so a feature added to the config needs its
+    /// label and help in `forms.js` too.
+    #[test]
+    fn the_features_form_describes_every_feature() {
+        let forms = text("/assets/js/forms.js");
+        let start = forms
+            .find("\n  features: [")
+            .expect("a features entry in SPECS");
+        let spec = &forms[start..start + forms[start..].find("\n  ],").expect("end of the entry")];
+        let features = serde_json::to_value(ircu3_core::netconfig::NetFeatures::default())
+            .expect("features as JSON");
+        let names: Vec<&String> = features.as_object().expect("a table").keys().collect();
+        assert!(!names.is_empty());
+        for name in names {
+            let at = spec
+                .find(&format!("{{name: \"{name}\", label: \""))
+                .unwrap_or_else(|| panic!("features.{name} has no field in the form"));
+            let line = &spec[at..at + spec[at..].find('\n').unwrap_or(spec.len() - at)];
+            assert!(line.contains("type: \"bool\""), "{line}");
+            assert!(
+                line.contains("help: \""),
+                "features.{name} has no help: {line}"
+            );
+        }
+    }
+
     #[test]
     fn the_app_has_no_inline_code_and_no_outside_references() {
         for a in ASSETS {

@@ -60,6 +60,15 @@ const SPECS = {
     {name: "wait_for_sasl", label: "Wait for SASL", type: "bool"},
     {name: "on_unreachable", label: "When unreachable", type: "select", options: ["accept", "reject"]},
   ],
+  features: [
+    {name: "ban_exceptions", label: "Ban exceptions", type: "bool", help: "Channel mode +e (EXCEPTS=e); off, +e is an unknown mode."},
+    {name: "setname", label: "SETNAME", type: "bool", help: "IRCv3 setname: the capability and the SETNAME command."},
+    {name: "bot_mode", label: "Bot mode", type: "bool", help: "IRCv3 bot mode: user mode +B, BOT=B and 335 in WHOIS."},
+    {name: "monitor", label: "MONITOR", type: "bool", help: "IRCv3 MONITOR: the command and its 730-734 notifications."},
+    {name: "standard_replies", label: "Standard replies", type: "bool", help: "IRCv3 standard-replies: the capability is offered."},
+    {name: "sts", label: "STS", type: "bool", help: "IRCv3 sts: offered by servers whose node config has an [sts] policy."},
+    {name: "opmode", label: "OPMODE", type: "bool", help: "The operator command OPMODE, as in IRCu; off, it answers 421."},
+  ],
   settings: [
     {name: "host_hiding", label: "Host hiding", type: "bool", help: "IRCu HOST_HIDING."},
     {name: "hidden_host", label: "Hidden host", type: "text", help: "IRCu HIDDEN_HOST."},
@@ -79,6 +88,8 @@ const SPECS = {
     {name: "uworld", label: "U:lined servers", type: "list"},
     {name: "servers", label: "Allowed server masks", type: "list"},
     {name: "uplinks", label: "Uplinks", type: "list"},
+    {name: "network_features", label: "Network features", type: "bool", help: "ircu2 FEATURE NETWORK_FEATURES; must match GNUWorld's NEW_IRCU_FEATURES."},
+    {name: "network_time", label: "Network time", type: "bool", help: "ircu2 FEATURE NETWORK_TIME; only with network_features."},
   ],
   sline: [
     {name: "hold_timeout", label: "Hold timeout (s)", type: "number"},
@@ -166,9 +177,15 @@ function fieldsForm(sectionKey, value, doc) {
         input.value = v ?? "";
     }
     inputs.push([f, input]);
+    // A switch reads as its label and its network.toml key beside the box, with the help underneath.
+    if (f.type === "bool") {
+      return h("label", {class: "field check", for: id}, input,
+        h("span", {class: "check-text"},
+          h("span", {class: "check-name"}, f.label, h("code", {class: "check-key"}, f.name)),
+          f.help ? h("small", {class: "muted"}, f.help) : null));
+    }
     const wide = f.type === "list" || f.type === "json";
-    return h("label", {class: ["field", wide ? "wide" : "", f.type === "bool" ? "check" : ""], for: id},
-      f.type === "bool" ? [input, h("span", {}, f.label)] : [h("span", {}, f.label), input],
+    return h("label", {class: ["field", wide ? "wide" : ""], for: id}, h("span", {}, f.label), input,
       f.help ? h("small", {class: "muted"}, f.help) : null);
   });
   const read = () => {
