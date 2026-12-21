@@ -94,6 +94,8 @@ pub struct MapMember {
     pub member: bool,
     /// Its mesh address in the config.
     pub address: Option<String>,
+    /// Its public client address in the config: set, it takes clients.
+    pub client_address: Option<String>,
     pub reach: Reach,
     /// [`Reach::ThroughOthers`]: the reachable members it is linked to.
     pub via: Vec<String>,
@@ -415,6 +417,7 @@ pub fn build(
                 votes: cm.map(|c| c.votes).or(sm.map(|s| s.votes)).unwrap_or(0),
                 member: cm.is_some() || sm.is_some(),
                 address: cm.and_then(|c| c.address.clone()),
+                client_address: cm.and_then(|c| c.client_address.clone()),
                 reach,
                 via,
                 heard_by,
@@ -944,6 +947,22 @@ mod tests {
     fn view(s: &Summary) -> MapView {
         let c = config();
         build(s, Some((&c, "head")), &mut History::default(), NOW)
+    }
+
+    #[test]
+    fn members_carry_their_client_address() {
+        let mut c = config();
+        c.members
+            .iter_mut()
+            .find(|m| m.name == "leaf1")
+            .expect("leaf1")
+            .client_address = Some("irc.leaf1:6697".into());
+        let v = build(&summary(), Some((&c, "head")), &mut History::default(), NOW);
+        assert_eq!(
+            member(&v, "leaf1").client_address.as_deref(),
+            Some("irc.leaf1:6697")
+        );
+        assert_eq!(member(&v, "hub1").client_address, None);
     }
 
     fn link<'a>(v: &'a MapView, a: &str, b: &str) -> &'a MapLink {

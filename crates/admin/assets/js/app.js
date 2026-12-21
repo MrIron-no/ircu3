@@ -204,6 +204,21 @@ function select(sel) {
   renderPage(false);
 }
 
+// ---- map view ----
+
+const MAP_VIEW_KEY = "ircu3-admin-map-view";
+
+/** The map view the user picked last: `normal` or `heat`. */
+function savedMapView() {
+  try { return localStorage.getItem(MAP_VIEW_KEY) === "heat" ? "heat" : "normal"; } catch (e) { return "normal"; }
+}
+
+function setMapView(view, buttons) {
+  try { localStorage.setItem(MAP_VIEW_KEY, view); } catch (e) { /* private mode */ }
+  for (const [v, b] of Object.entries(buttons)) b.setAttribute("aria-pressed", String(v === view));
+  if (state.map) state.map.setMode(view);
+}
+
 // ---- pages ----
 
 /** The mesh page; `fresh` builds it, otherwise only the parts around the map are refreshed. */
@@ -214,7 +229,14 @@ function meshPage(fresh) {
     const legend = h("div", {class: "legend"},
       ["up", "broken", "asymmetric", "member_down"].map(s => h("span", {},
         svgLegend(s), {up: "up", broken: "broken (both ends up)", asymmetric: "one end only", member_down: "to a down member"}[s])));
+    const view = savedMapView();
+    const viewButtons = {};
+    viewButtons.normal = h("button", {class: "btn", type: "button", "aria-pressed": String(view === "normal"),
+      title: "Members coloured by their state", onclick: () => setMapView("normal", viewButtons)}, "Normal");
+    viewButtons.heat = h("button", {class: "btn", type: "button", "aria-pressed": String(view === "heat"),
+      title: "Members coloured by their user count", onclick: () => setMapView("heat", viewButtons)}, "Users (heat)");
     const tools = h("div", {class: "map-tools"},
+      h("div", {class: "btn-group segmented", role: "group", "aria-label": "Map view"}, viewButtons.normal, viewButtons.heat),
       h("div", {class: "btn-group"},
         h("button", {class: "btn", type: "button", title: "Zoom in", "aria-label": "Zoom in", onclick: () => state.map.zoom(1 / 1.25)}, icon("plus", "icon-sm")),
         h("button", {class: "btn", type: "button", title: "Zoom out", "aria-label": "Zoom out", onclick: () => state.map.zoom(1.25)}, icon("minus", "icon-sm")),
@@ -240,6 +262,7 @@ function meshPage(fresh) {
       onSelect: select,
       onLayout: positions => api.saveLayout(positions).catch(e => toast(`Layout not saved: ${e.message}`)),
     });
+    state.map.setMode(view);
     api.layout().then(l => { if (state.map) state.map.setLayout(l.positions); state.layoutLoaded = true; })
       .catch(() => { state.layoutLoaded = true; });
   }

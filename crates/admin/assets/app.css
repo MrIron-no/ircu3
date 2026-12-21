@@ -41,6 +41,15 @@
   --grid-dot: rgba(15, 23, 42, .09);
   --node-fill: #ffffff;
   --node-stroke: #cfd6e1;
+  /* Heat view: users per member, light to dark; each step's ink clears 4.5:1 on it. */
+  --heat-zero: #e2e8f0; --heat-ink-zero: #0f172a;
+  --heat-0: #cce3fd; --heat-ink-0: #0f172a;
+  --heat-1: #9dc8f7; --heat-ink-1: #0f172a;
+  --heat-2: #6aabf1; --heat-ink-2: #0f172a;
+  --heat-3: #338ced; --heat-ink-3: #0f172a;
+  --heat-4: #1757ac; --heat-ink-4: #ffffff;
+  --heat-5: #0e3d7e; --heat-ink-5: #ffffff;
+  --heat-hatch: rgba(100, 116, 139, .30);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -75,6 +84,15 @@
     --grid-dot: rgba(148, 163, 184, .10);
     --node-fill: #151b28;
     --node-stroke: rgba(148, 163, 184, .28);
+    /* Heat view: users per member, from the surface up to light; each step's ink clears 4.5:1 on it. */
+    --heat-zero: #273142; --heat-ink-zero: #e6e9f0;
+    --heat-0: #0f4a96; --heat-ink-0: #e6e9f0;
+    --heat-1: #1757ac; --heat-ink-1: #e6e9f0;
+    --heat-2: #338ced; --heat-ink-2: #0b0e17;
+    --heat-3: #6aabf1; --heat-ink-3: #0b0e17;
+    --heat-4: #9dc8f7; --heat-ink-4: #0b0e17;
+    --heat-5: #cce3fd; --heat-ink-5: #0b0e17;
+    --heat-hatch: rgba(148, 163, 184, .24);
   }
 }
 
@@ -109,6 +127,15 @@ html[data-theme="dark"] {
   --grid-dot: rgba(148, 163, 184, .10);
   --node-fill: #151b28;
   --node-stroke: rgba(148, 163, 184, .28);
+  /* Heat view: users per member, from the surface up to light; each step's ink clears 4.5:1 on it. */
+  --heat-zero: #273142; --heat-ink-zero: #e6e9f0;
+  --heat-0: #0f4a96; --heat-ink-0: #e6e9f0;
+  --heat-1: #1757ac; --heat-ink-1: #e6e9f0;
+  --heat-2: #338ced; --heat-ink-2: #0b0e17;
+  --heat-3: #6aabf1; --heat-ink-3: #0b0e17;
+  --heat-4: #9dc8f7; --heat-ink-4: #0b0e17;
+  --heat-5: #cce3fd; --heat-ink-5: #0b0e17;
+  --heat-hatch: rgba(148, 163, 184, .24);
 }
 
 * { box-sizing: border-box; }
@@ -438,6 +465,60 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .node.dragging .card-bg { stroke: var(--accent); }
 .node .you { font: 700 9px var(--font); fill: var(--accent-text); letter-spacing: .06em; }
 .node .you-bg { fill: var(--accent); }
+
+/* Heat view: the card's fill is its users' step; its text takes the step's ink, the role badge keeps a plain disc so
+   its colour still reads. Link colours are untouched. */
+.map.heat .node[class*="heat-"]:not(.heat-unknown) .badge-bg { fill: var(--node-fill); }
+.map.heat .node.heat-zero .card-bg { fill: var(--heat-zero); }
+.map.heat .node.heat-zero text.name, .map.heat .node.heat-zero text.sub { fill: var(--heat-ink-zero); }
+.map.heat .node.heat-off .card-bg { fill: url(#heat-off); }
+.map.heat .node.heat-off text.sub { fill: var(--text-2); }
+.map.heat .node.heat-0 .card-bg { fill: var(--heat-0); }
+.map.heat .node.heat-1 .card-bg { fill: var(--heat-1); }
+.map.heat .node.heat-2 .card-bg { fill: var(--heat-2); }
+.map.heat .node.heat-3 .card-bg { fill: var(--heat-3); }
+.map.heat .node.heat-4 .card-bg { fill: var(--heat-4); }
+.map.heat .node.heat-5 .card-bg { fill: var(--heat-5); }
+.map.heat .node.heat-0 text.name, .map.heat .node.heat-0 text.sub { fill: var(--heat-ink-0); }
+.map.heat .node.heat-1 text.name, .map.heat .node.heat-1 text.sub { fill: var(--heat-ink-1); }
+.map.heat .node.heat-2 text.name, .map.heat .node.heat-2 text.sub { fill: var(--heat-ink-2); }
+.map.heat .node.heat-3 text.name, .map.heat .node.heat-3 text.sub { fill: var(--heat-ink-3); }
+.map.heat .node.heat-4 text.name, .map.heat .node.heat-4 text.sub { fill: var(--heat-ink-4); }
+.map.heat .node.heat-5 text.name, .map.heat .node.heat-5 text.sub { fill: var(--heat-ink-5); }
+.map .hatch-bg { fill: var(--node-fill); }
+.map .hatch-line { stroke: var(--heat-hatch); stroke-width: 3; }
+
+.heat-legend {
+  position: absolute; right: 12px; bottom: 10px; display: grid; gap: 6px; padding: 8px 10px; font-size: 11.5px;
+  color: var(--text-2); background: color-mix(in srgb, var(--surface) 90%, transparent); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: var(--shadow); pointer-events: none;
+}
+.heat-legend[hidden] { display: none; }
+.heat-title { font-weight: 650; color: var(--text); }
+.heat-title .muted { font-weight: 500; }
+.heat-row { display: flex; align-items: center; gap: 6px; }
+/* Swatches over their ticks: 0 under the grey one, 1 and the busiest member's count at the ramp's ends. */
+.heat-scale { display: grid; grid-template-columns: auto auto; column-gap: 6px; row-gap: 2px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.heat-ends { display: flex; justify-content: space-between; }
+.heat-ends > :last-child { font-weight: 650; color: var(--text); }
+.heat-ramp { display: inline-flex; }
+.heat-sw { display: inline-block; width: 18px; height: 12px; border: 1px solid var(--border-strong); border-radius: 3px; }
+.heat-ramp .heat-sw { border-left-width: 0; border-radius: 0; }
+.heat-ramp .heat-sw:first-child { border-left-width: 1px; border-radius: 3px 0 0 3px; }
+.heat-ramp .heat-sw:last-child { border-radius: 0 3px 3px 0; }
+.heat-sw.heat-zero { background: var(--heat-zero); }
+.heat-sw.heat-0 { background: var(--heat-0); }
+.heat-sw.heat-1 { background: var(--heat-1); }
+.heat-sw.heat-2 { background: var(--heat-2); }
+.heat-sw.heat-3 { background: var(--heat-3); }
+.heat-sw.heat-4 { background: var(--heat-4); }
+.heat-sw.heat-5 { background: var(--heat-5); }
+.heat-sw.heat-off {
+  background: repeating-linear-gradient(45deg, var(--heat-hatch) 0 2px, transparent 2px 5px), var(--node-fill);
+}
+
+.btn-group.segmented .btn { width: auto; padding: 0 10px; font-size: 12.5px; }
+.btn-group.segmented .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
 /* ---------- side panel ---------- */
 

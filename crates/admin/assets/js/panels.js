@@ -2,7 +2,7 @@
 // the members and links tables.
 
 import {h, icon, duration, plural} from "./dom.js";
-import {linkKey, STATUS_TEXT} from "./mesh.js";
+import {linkKey, STATUS_TEXT, takesClients, userShare} from "./mesh.js";
 
 const REACH = {
   hub: ["accent", "this hub"],
@@ -148,6 +148,13 @@ function linkItem(l, from, now, onSelect) {
     notes);
 }
 
+/** A member's user count with its share of the network's users, or that it takes no clients. */
+function memberUsers(map, m) {
+  if (!takesClients(m)) return m.users ? `${m.users}` : h("span", {class: "muted"}, "takes no clients");
+  const share = userShare(m, map);
+  return share ? [`${m.users} `, h("span", {class: "muted"}, `(${share} of the network)`)] : `${m.users}`;
+}
+
 function memberPanel(map, m, now, onSelect) {
   const links = map.links.filter(l => l.a.name === m.name || l.b.name === m.name)
     .sort((x, y) => order(x) - order(y));
@@ -163,7 +170,7 @@ function memberPanel(map, m, now, onSelect) {
       h("dl", {class: "kv"},
         h("dt", {}, "Id"), h("dd", {class: "mono"}, m.id),
         h("dt", {}, "Address"), h("dd", {class: "mono"}, m.address || "—"),
-        h("dt", {}, "Users"), h("dd", {}, m.users),
+        h("dt", {}, "Users"), h("dd", {}, memberUsers(map, m)),
         h("dt", {}, "Last heard"), h("dd", {}, heard),
         m.reach === "through_others" ? [h("dt", {}, "Reached via"), h("dd", {}, m.via.join(", ") || "—")] : null,
         m.heard_by.length ? [h("dt", {}, "Still heard by"), h("dd", {}, m.heard_by.join(", "))] : null,

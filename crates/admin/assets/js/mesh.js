@@ -1,8 +1,12 @@
 // The mesh map: members as cards, links as lines coloured by their state, labels on links that are not up. Members
 // can be dragged (positions are saved per user), the view panned and zoomed. Elements are kept per member and per
 // link and updated in place on every poll, so a drag or a hover survives the refresh.
+//
+// The heat view colours each card by its user count instead: one hue in HEAT_STEPS bins on a square-root scale
+// relative to the busiest member (so small servers still show), grey for none, hatched for members that take no
+// clients. The colours and their text inks are per theme in app.css (--heat-N, --heat-ink-N).
 
-import {svg, duration} from "./dom.js";
+import {h, svg, duration} from "./dom.js";
 
 // Layout width of a card (cards themselves are as wide as their text, up to MAX_W).
 const NODE_W = 200;
@@ -20,17 +24,76 @@ const STATUS_TEXT = {
 
 const ROLE_GLYPH = {hub: "H", leaf: "L", gateway: "P10", service: "S"};
 
+/** Colour bins of the heat view; app.css defines --heat-0 … --heat-(HEAT_STEPS-1). */
+const HEAT_STEPS = 6;
+/** The busiest member's card is drawn this much larger; the others in between, by the same square-root scale. */
+const HEAT_GROW = 0.12;
+
 export const linkKey = l => `${l.a.name}↔${l.b.name}`;
 
-/** The text of a member's second line on the map. */
-function memberSub(m) {
+const usersText = n => `${n} ${n === 1 ? "user" : "users"}`;
+
+/**
+ * Whether member `m` takes clients. Services and gateways never do; a hub does if the config gives it a client
+ * address or users are on it. The admin does not see a node's listeners, so a hub without either counts as one that
+ * takes no clients.
+ */
+export function takesClients(m) {
+  if (m.role === "service" || m.role === "gateway") return false;
+  if (m.role === "hub") return m.users > 0 || !!m.client_address;
+  return true;
+}
+
+/** `m`'s share of the network's users as text ("40%", "<1%"); "" when the network has none. */
+export function userShare(m, map) {
+  const total = map.hub.user_count || map.members.reduce((s, x) => s + x.users, 0);
+  if (!total) return "";
+  const pct = (100 * m.users) / total;
+  return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`;
+}
+
+/**
+ * Where member `m` sits on the heat scale: kind `off` (takes no clients), `unknown` (not reachable, so its count is
+ * not current), `zero`, or `users` with `t` in (0, 1], the square root of its share of the busiest member's users,
+ * and its colour bin `step`.
+ */
+function heatOf(m, max) {
+  if (!takesClients(m)) return {kind: "off"};
+  if (m.reach === "down" || m.reach === "never_heard") return {kind: "unknown"};
+  if (!m.users || !max) return {kind: "zero"};
+  const t = Math.sqrt(m.users / max);
+  return {kind: "users", t, step: Math.min(HEAT_STEPS - 1, Math.floor(t * HEAT_STEPS))};
+}
+
+/** The text of a member's second line on the map; in the heat view it leads with the user count and share. */
+function memberSub(m, map, heat) {
   if (m.reach === "down") return m.heard_ms_ago != null ? `down · ${duration(m.heard_ms_ago)}` : "down";
   if (m.reach === "never_heard") return "never heard";
   const parts = [];
-  if (m.reach === "through_others") parts.push(`via ${m.via.join(", ") || "others"}`);
-  else parts.push(`${m.users} ${m.users === 1 ? "user" : "users"}`);
+  if (heat) {
+    if (!takesClients(m)) {
+      parts.push("no clients");
+    } else {
+      parts.push(usersText(m.users));
+      const share = userShare(m, map);
+      if (m.users && share) parts.push(share);
+    }
+    if (m.reach === "through_others") parts.push(`via ${m.via.join(", ") || "others"}`);
+  } else if (m.reach === "through_others") {
+    parts.push(`via ${m.via.join(", ") || "others"}`);
+  } else {
+    parts.push(usersText(m.users));
+  }
   if (m.links_total) parts.push(`${m.links_up}/${m.links_total} links`);
   return parts.join(" · ");
+}
+
+/** The tooltip of member `m`. */
+function memberTitle(m, map) {
+  const share = userShare(m, map);
+  const users = !takesClients(m) ? "takes no clients"
+    : `${usersText(m.users)}${share ? ` (${share} of the network)` : ""}`;
+  return `${m.name} (${m.role || "not in the config"}): ${memberSub(m, map, false)}\n${users}`;
 }
 
 function truncate(s, n) {
@@ -91,13 +154,32 @@ export class MeshMap {
     this.labels = new Map();
     this.drag = null;
     this.saveTimer = 0;
+    this.mode = "normal";
+    this.heatMax = 0;
 
     this.edgeLayer = svg("g", {class: "edges"});
     this.labelLayer = svg("g", {class: "labels"});
     this.nodeLayer = svg("g", {class: "nodes"});
+    // The heat view's fill for members that take no clients.
+    const hatch = svg("pattern", {id: "heat-off", width: 7, height: 7, patternUnits: "userSpaceOnUse",
+      patternTransform: "rotate(45)"},
+    svg("rect", {class: "hatch-bg", width: 7, height: 7}),
+    svg("line", {class: "hatch-line", x1: 0, y1: 0, x2: 0, y2: 7}));
     this.root = svg("svg", {class: "map", role: "img", "aria-label": "Mesh map", preserveAspectRatio: "xMidYMid meet"},
-      this.edgeLayer, this.labelLayer, this.nodeLayer);
-    container.append(this.root);
+      svg("defs", {}, hatch), this.edgeLayer, this.labelLayer, this.nodeLayer);
+    this.heatMaxText = h("span", {});
+    // Two columns: the grey "0" swatch over its tick, the ramp over "1 … busiest"; then the "no clients" swatch.
+    this.heatLegend = h("div", {class: "heat-legend", hidden: true},
+      h("div", {class: "heat-title", title: "Square-root scale, relative to the busiest member"},
+        "Users", h("span", {class: "muted"}, " · √ scale")),
+      h("div", {class: "heat-scale"},
+        h("span", {class: "heat-sw heat-zero"}),
+        h("span", {class: "heat-ramp"},
+          Array.from({length: HEAT_STEPS}, (_, i) => h("span", {class: `heat-sw heat-${i}`}))),
+        h("span", {}, "0"),
+        h("span", {class: "heat-ends"}, h("span", {}, "1"), this.heatMaxText)),
+      h("div", {class: "heat-row"}, h("span", {class: "heat-sw heat-off"}), "no clients"));
+    container.append(this.root, this.heatLegend);
     this.root.addEventListener("pointerdown", e => this.pointerDown(e));
     this.root.addEventListener("pointermove", e => this.pointerMove(e));
     this.root.addEventListener("pointerup", e => this.pointerUp(e));
@@ -139,6 +221,17 @@ export class MeshMap {
     if (first || !this.view) this.fit();
   }
 
+  /** Switches between the `normal` view and the `heat` view (cards coloured by their users). */
+  setMode(mode) {
+    this.mode = mode === "heat" ? "heat" : "normal";
+    this.root.classList.toggle("heat", this.mode === "heat");
+    this.heatLegend.hidden = this.mode !== "heat";
+    if (this.map) {
+      this.syncNodes();
+      this.place();
+    }
+  }
+
   select(selection) {
     this.selection = selection;
     if (this.map) {
@@ -152,6 +245,10 @@ export class MeshMap {
 
   syncNodes() {
     const live = new Set();
+    const heat = this.mode === "heat";
+    this.heatMax = Math.max(0, ...this.map.members
+      .filter(m => takesClients(m) && m.reach !== "down" && m.reach !== "never_heard").map(m => m.users));
+    this.heatMaxText.textContent = String(this.heatMax);
     for (const m of this.map.members) {
       live.add(m.name);
       let n = this.nodes.get(m.name);
@@ -162,16 +259,19 @@ export class MeshMap {
       }
       const sel = this.selection;
       const selected = sel && sel.kind === "member" && sel.name === m.name;
+      const hv = heatOf(m, this.heatMax);
+      n.scale = heat && hv.kind === "users" ? 1 + HEAT_GROW * hv.t : 1;
+      const heatClass = !heat ? null : hv.kind === "users" ? `heat-${hv.step}` : `heat-${hv.kind}`;
       n.g.setAttribute("class", ["node", m.reach, m.state_differs && "differs", selected && "selected",
-        this.drag && this.drag.name === m.name && this.drag.moved && "dragging"].filter(Boolean).join(" "));
+        this.drag && this.drag.name === m.name && this.drag.moved && "dragging", heatClass].filter(Boolean).join(" "));
       const name = truncate(m.name, 30);
-      const sub = truncate(memberSub(m), 38);
+      const sub = truncate(memberSub(m, this.map, heat), 38);
       n.name.textContent = name;
       n.sub.textContent = sub;
       this.size(n, Math.max(name.length * 7.6, sub.length * 6.1));
       n.role.textContent = ROLE_GLYPH[m.role] || "?";
       n.you.style.display = m.reach === "hub" ? "" : "none";
-      n.title.textContent = `${m.name} (${m.role || "not in the config"}): ${memberSub(m)}`;
+      n.title.textContent = memberTitle(m, this.map);
     }
     for (const [name, n] of this.nodes) {
       if (!live.has(name)) {
@@ -203,7 +303,7 @@ export class MeshMap {
         this.onSelect({kind: "member", name});
       }
     });
-    const n = {g, name: name_, sub, role, you, title, ring, shadow, bg, w: 0};
+    const n = {g, name: name_, sub, role, you, title, ring, shadow, bg, w: 0, scale: 1};
     this.size(n, 0);
     return n;
   }
@@ -294,7 +394,9 @@ export class MeshMap {
     if (!this.map) return;
     for (const [name, n] of this.nodes) {
       const [x, y] = this.pos[name] || [0, 0];
-      n.g.setAttribute("transform", `translate(${x - n.w / 2}, ${y - NODE_H / 2})`);
+      const k = n.scale;
+      n.g.setAttribute("transform", k === 1 ? `translate(${x - n.w / 2}, ${y - NODE_H / 2})`
+        : `translate(${x - (n.w * k) / 2}, ${y - (NODE_H * k) / 2}) scale(${k.toFixed(3)})`);
     }
     for (const l of this.map.links) {
       const key = linkKey(l);
@@ -321,7 +423,7 @@ export class MeshMap {
   }
 
   fit() {
-    const pts = [...this.nodes].filter(([n]) => this.pos[n]).map(([n, el]) => [...this.pos[n], el.w]);
+    const pts = [...this.nodes].filter(([n]) => this.pos[n]).map(([n, el]) => [...this.pos[n], el.w * el.scale]);
     if (!pts.length) {
       this.setView({x: -400, y: -300, w: 800, h: 600});
       return;
