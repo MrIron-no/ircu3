@@ -12,7 +12,7 @@
 use ircu3_core::event::{Event, Payload, ServiceAct};
 use ircu3_core::ids::SessionId;
 use ircu3_core::state::State;
-use ircu3_core::{rules, service};
+use ircu3_core::{chanlist, rules, service};
 
 use super::{Node, inject, p10, resume};
 use crate::io::{InjectOp, Output, RequestId};
@@ -69,7 +69,8 @@ impl Node {
         if invalid_account(self.log.state(), &op) {
             return refuse(self, INVALID_ACCOUNT_REFUSED.to_string());
         }
-        let (payload, session) = service_payload(op);
+        let (mut payload, session) = service_payload(op);
+        expand_lists(self.log.state(), &mut payload);
         let session = session.map(|sid| (sid, self.current_generation(sid)));
         let candidate = Event {
             origin: self.me,
@@ -117,6 +118,40 @@ fn invalid_account(state: &State, op: &InjectOp) -> bool {
         }
         _ => false,
     }
+}
+
+/// The ban and exception changes of a service member's channel `MODE` (its server's or a pseudo-user's, `OPMODE`
+/// too) made explicit against the channel's lists as they are now, as the irc layer makes a client's
+/// ([`chanlist::expand`]): a `-b` takes every ban its mask covers, a `+b` an active ban covers is dropped, and one
+/// that covers bans removes them. Apply takes each change literally, so a `-b *!*@*` would otherwise remove only an
+/// equal ban. Neither a server nor a remote user is held to the list limits a local user is (ircu2
+/// `mode_process_bans`, `MyUser`), so only apply's ceiling counts.
+fn expand_lists(state: &State, payload: &mut Payload) {
+    let (channel, changes) = match payload {
+        Payload::ChannelMode {
+            channel, changes, ..
+        }
+        | Payload::OperMode {
+            channel, changes, ..
+        }
+        | Payload::ServiceAct {
+            act: ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes },
+            ..
+        } => (channel, changes),
+        _ => return,
+    };
+    let chan = state.channels.get(&rules::casefold_rfc1459(channel));
+    let listed = |list| chanlist::listed(list).into_iter().map(|e| e.mask.as_str());
+    let limits = chanlist::Limits::unlimited(rules::LIST_CEILING);
+    *changes = match chan {
+        Some(c) => chanlist::expand(
+            listed(&c.bans),
+            listed(&c.excepts),
+            std::mem::take(changes),
+            limits,
+        ),
+        None => chanlist::expand([], [], std::mem::take(changes), limits),
+    };
 }
 
 /// The event of a service member's inject op, unchecked (apply decides): the ordinary mapping, and the parity ops'

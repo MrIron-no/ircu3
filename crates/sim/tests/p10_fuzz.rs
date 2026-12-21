@@ -835,6 +835,16 @@ struct Failure {
     report: Vec<String>,
 }
 
+/// The ban mask drawn by `arg`: three plain masks, one covering them all and one the first covers, so that `+b` and
+/// `-b` from either side (clients, the tree, the service) overlap entries, as ircu2's `apply_ban` handles them.
+fn ban_mask(arg: u8) -> String {
+    match arg % 5 {
+        3 => "*!*@ban*.example".into(),
+        4 => "nick!*@ban0.example".into(),
+        n => format!("*!*@ban{n}.example"),
+    }
+}
+
 fn pick<T: Copy>(v: &[T], i: u8) -> Option<T> {
     (!v.is_empty()).then(|| v[usize::from(i) % v.len()])
 }
@@ -966,7 +976,7 @@ impl Run {
                     Some(n) => Some(n.to_string()),
                     None => continue,
                 },
-                'b' => Some(format!("*!*@ban{}.example", m.arg % 3)),
+                'b' => Some(ban_mask(m.arg)),
                 'k' => Some(format!("key{}", m.arg % 3)),
                 'l' if m.add => Some(format!("{}", 5 + m.arg % 4)),
                 _ => None,
@@ -996,7 +1006,7 @@ impl Run {
                 let mode = match m.letter {
                     'o' => ChanMode::Op(pick(&members, m.arg)?, None),
                     'v' => ChanMode::Voice(pick(&members, m.arg)?),
-                    'b' => ChanMode::Ban(format!("*!*@ban{}.example", m.arg % 3)),
+                    'b' => ChanMode::Ban(ban_mask(m.arg)),
                     'k' => ChanMode::Key(format!("key{}", m.arg % 3)),
                     'l' => ChanMode::Limit(m.add.then_some(5 + u32::from(m.arg % 4))),
                     c => ChanMode::Flag(c),
@@ -1022,7 +1032,7 @@ impl Run {
                         on: m.add,
                     },
                     'b' => ModeChange::Ban {
-                        mask: format!("*!*@ban{}.example", m.arg % 3),
+                        mask: ban_mask(m.arg),
                         on: m.add,
                     },
                     'k' => ModeChange::Key(m.add.then(|| format!("key{}", m.arg % 3))),

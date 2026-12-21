@@ -13,6 +13,7 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+use crate::event::ModeChange;
 use crate::silence::{Work, apply_ban};
 use crate::state::ListEntry;
 
@@ -108,6 +109,50 @@ pub fn update<'a>(
             }
         }
     }
+    out
+}
+
+/// `changes`, one `MODE` on a channel whose ban and exception lists are `bans` and `excepts` (in IRCu's list order,
+/// [`listed`]), with its list changes (`Ban`, `Except`) replaced by their [`update`] outcome under `limits`: the ban
+/// changes, then the exception changes, at the place of the first list change; the other changes keep their order.
+/// Additions refused for a full list are left out. This is the event a source that names masks rather than entries
+/// (a service member, a P10 server) must carry to change the lists as IRCu does, since apply takes each change
+/// literally.
+pub fn expand<'a, 'b>(
+    bans: impl IntoIterator<Item = &'a str>,
+    excepts: impl IntoIterator<Item = &'b str>,
+    changes: Vec<ModeChange>,
+    limits: Limits,
+) -> Vec<ModeChange> {
+    let mut ban_ops = Vec::new();
+    let mut except_ops = Vec::new();
+    let mut at = None;
+    let mut out = Vec::with_capacity(changes.len());
+    for c in changes {
+        match c {
+            ModeChange::Ban { mask, on } => {
+                at.get_or_insert(out.len());
+                ban_ops.push((mask, on));
+            }
+            ModeChange::Except { mask, on } => {
+                at.get_or_insert(out.len());
+                except_ops.push((mask, on));
+            }
+            other => out.push(other),
+        }
+    }
+    let Some(at) = at else {
+        return out;
+    };
+    let bans = update(bans, &ban_ops, limits)
+        .changes
+        .into_iter()
+        .map(|(mask, on)| ModeChange::Ban { mask, on });
+    let excepts = update(excepts, &except_ops, limits)
+        .changes
+        .into_iter()
+        .map(|(mask, on)| ModeChange::Except { mask, on });
+    out.splice(at..at, bans.chain(excepts));
     out
 }
 
@@ -303,6 +348,65 @@ mod tests {
             masks(&list),
             ["new!*@*", "old!*@*", "b1!*@*", "b2!*@*", "later!*@*"]
         );
+    }
+
+    /// [`expand`]: the list changes of a `MODE` become their outcome, at the place of the first; the other changes
+    /// keep their order.
+    #[test]
+    fn expand_changes() {
+        use crate::event::{ChanFlag, ModeChange};
+        let ban = |m: &str, on| ModeChange::Ban {
+            mask: m.to_owned(),
+            on,
+        };
+        let except = |m: &str, on| ModeChange::Except {
+            mask: m.to_owned(),
+            on,
+        };
+        let flag = |on| ModeChange::Flag {
+            flag: ChanFlag::Moderated,
+            on,
+        };
+        let bans = ["*!*@a.example", "nick!*@*"];
+        let excepts = ["ok!*@*"];
+        let cap = Limits::unlimited(crate::rules::LIST_CEILING);
+        let out = expand(
+            bans,
+            excepts,
+            vec![
+                flag(true),
+                ban("*!*@*", false),
+                ModeChange::Limit(Some(5)),
+                except("*!*@*", false),
+                ban("x!*@a.example", true),
+            ],
+            cap,
+        );
+        assert_eq!(
+            out,
+            vec![
+                flag(true),
+                ban("*!*@a.example", false),
+                ban("nick!*@*", false),
+                ban("x!*@a.example", true),
+                except("ok!*@*", false),
+                ModeChange::Limit(Some(5)),
+            ]
+        );
+        // A covered addition is dropped; a covering one takes the entries it covers.
+        let out = expand(bans, [], vec![ban("x!*@a.example", true)], cap);
+        assert!(out.is_empty());
+        let out = expand(bans, [], vec![ban("*!*@*.example", true)], cap);
+        assert_eq!(
+            out,
+            vec![ban("*!*@a.example", false), ban("*!*@*.example", true)]
+        );
+        // Without list changes, nothing changes.
+        let out = expand(bans, excepts, vec![flag(false)], cap);
+        assert_eq!(out, vec![flag(false)]);
+        // Past the limit, an addition is left out.
+        let out = expand(bans, [], vec![ban("new!*@*", true)], Limits::unlimited(2));
+        assert!(out.is_empty());
     }
 
     /// `bmatch` on IP masks, as SILENCE: a CIDR covers an address only when its text does too.

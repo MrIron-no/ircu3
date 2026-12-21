@@ -1449,6 +1449,70 @@ fn uworld_mode_without_ts(seed: u64) -> [u8; 32] {
     w.trace_hash()
 }
 
+/// GNUWorld's `M #chan -b *!*@*` from its (uworld) server takes every ban the mask covers, as on an ircu2 server
+/// receiving it (`apply_ban`, for every source): the mesh removes both bans, members see them removed, and the tree,
+/// which applied the mask as written, is told which went and agrees. A `+b` an existing ban covers is dropped, and a
+/// `+b` covering bans replaces them.
+fn uworld_minus_b_takes_covered_bans(seed: u64) -> [u8; 32] {
+    let (mut w, alice, _bob, svc) = uworld_mode_world(seed);
+    let bans = |w: &World| -> Vec<String> {
+        let mut v: Vec<String> = chan(w, "h4", "#ddtestg")
+            .expect("#ddtestg")
+            .bans
+            .values()
+            .map(|e| e.mask.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    let tree_bans = |w: &World| -> Vec<String> {
+        let mut v = w
+            .p10_peer()
+            .expect("peer")
+            .mirror
+            .channel("#ddtestg")
+            .expect("#ddtestg")
+            .bans
+            .clone();
+        v.sort();
+        v
+    };
+    send(&mut w, alice, "MODE #ddtestg +bb *!*@spec.example nick!*@*");
+    settle(&mut w, seed, "uworld -b: bans set");
+    assert_eq!(bans(&w).len(), 2);
+    w.client_take_lines(alice);
+    w.with_p10_peer(|p, now| p.send_line(&format!("{svc} M #ddtestg -b *!*@*"), now));
+    settle(&mut w, seed, "uworld -b: -b *!*@*");
+    assert!(bans(&w).is_empty());
+    assert!(tree_bans(&w).is_empty());
+    let lines = w.client_take_lines(alice);
+    assert_eq!(
+        lines,
+        [":h2.simnet MODE #ddtestg -bb *!*@spec.example nick!*@*"],
+        "alice"
+    );
+
+    send(&mut w, alice, "MODE #ddtestg +b *!*@*.example");
+    settle(&mut w, seed, "uworld -b: wide ban");
+    w.client_take_lines(alice);
+    w.with_p10_peer(|p, now| p.send_line(&format!("{svc} M #ddtestg +b x!*@a.example"), now));
+    settle(&mut w, seed, "uworld -b: covered +b");
+    assert_eq!(bans(&w), ["*!*@*.example"]);
+    assert_eq!(tree_bans(&w), ["*!*@*.example"]);
+    assert!(w.client_take_lines(alice).is_empty(), "alice");
+    w.with_p10_peer(|p, now| p.send_line(&format!("{svc} M #ddtestg +b *!*@*"), now));
+    settle(&mut w, seed, "uworld -b: covering +b");
+    assert_eq!(bans(&w), ["*!*@*"]);
+    assert_eq!(tree_bans(&w), ["*!*@*"]);
+    let lines = w.client_take_lines(alice);
+    assert_eq!(
+        lines,
+        [":h2.simnet MODE #ddtestg -b+b *!*@*.example *!*@*"],
+        "alice"
+    );
+    w.trace_hash()
+}
+
 /// The same `CLEARMODE`, `M +m` and `KICK` on a channel that is already `+m`, their three events reaching alice's
 /// server in one read (one view flush): she still sees each change in turn, `-m` and `+m` as two lines before the
 /// `KICK`, as ircu2 sends them.
@@ -3000,6 +3064,11 @@ fn p10_uworld_mode_without_ts() {
 }
 
 #[test]
+fn p10_uworld_minus_b_takes_covered_bans() {
+    uworld_minus_b_takes_covered_bans(24);
+}
+
+#[test]
 fn p10_uworld_mode_coalesced() {
     uworld_mode_coalesced(24);
 }
@@ -3518,7 +3587,7 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 34] = [
+    let scenarios: [(&str, Scenario); 35] = [
         ("burst_both_ways", burst_both_ways),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
@@ -3552,6 +3621,10 @@ fn the_scenarios_are_deterministic() {
         ("config_moves_border", config_moves_border),
         ("gnuworld_flows", gnuworld_flows),
         ("uworld_mode_without_ts", uworld_mode_without_ts),
+        (
+            "uworld_minus_b_takes_covered_bans",
+            uworld_minus_b_takes_covered_bans,
+        ),
         ("in_order_coalesced", |seed| in_order_coalesced(seed, 0)),
         ("gnuworld_invites", gnuworld_invites),
         ("gnuworld_invite_checks", gnuworld_invite_checks),

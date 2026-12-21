@@ -1497,6 +1497,76 @@ fn a_uworld_clearmode_mode_and_kick_in_one_read_are_shown_in_turn() {
     );
 }
 
+/// A uworld server's `MODE #bans -b *!*@*` takes every ban it covers, as an ircu2 server receiving it does
+/// (`apply_ban` for every source): the mesh removes both, alice sees them removed, and GNUWorld, which removes only
+/// a ban equal to the mask it sent, is told which went. A `+b` an existing ban covers is dropped (and GNUWorld told);
+/// one covering bans replaces them, also when the `-b` and `+b` come in one read.
+#[test]
+fn a_uworld_mode_minus_b_takes_the_bans_it_covers() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.cmd(alice, "JOIN #bans");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.cmd(alice, "MODE #bans +bb *!*@spec.example nick!*@*");
+    b.take_link();
+    let bans = |b: &B| -> Vec<String> {
+        b.hub.state().channels["#bans"]
+            .bans
+            .values()
+            .map(|e| e.mask.clone())
+            .collect()
+    };
+    assert_eq!(bans(&b).len(), 2);
+    b.peer("Az M #bans -b *!*@*");
+    assert!(bans(&b).is_empty());
+    let lines = b.take(alice);
+    let line = lines
+        .iter()
+        .find(|l| l.contains(" MODE #bans -bb "))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        line.contains("*!*@spec.example") && line.contains("nick!*@*"),
+        "{line}"
+    );
+    let link = b.take_link();
+    let told = link
+        .iter()
+        .find(|l| l.contains(" M #bans -bb "))
+        .unwrap_or_else(|| panic!("{link:?}"));
+    assert!(
+        told.contains("*!*@spec.example") && told.contains("nick!*@*"),
+        "{told}"
+    );
+
+    // Covered: dropped, and GNUWorld told; covering: replaces.
+    b.cmd(alice, "MODE #bans +b *!*@*.example");
+    b.take_link();
+    b.peer("Az M #bans +b x!*@a.example");
+    assert_eq!(bans(&b), ["*!*@*.example"]);
+    assert!(!has(&b.take(alice), " MODE "));
+    let link = b.take_link();
+    assert!(has(&link, " M #bans -b x!*@a.example"), "{link:?}");
+    b.peer_read(&[
+        "Az M #bans -b *!*@*.example",
+        "Az M #bans +bb y!*@b.example *!*@*.example",
+    ]);
+    assert_eq!(bans(&b), ["*!*@*.example"]);
+    b.take(alice);
+    b.take_link();
+    b.cmd(alice, "MODE #bans +b z!*@*");
+    b.peer("Az M #bans +b *!*@*");
+    assert_eq!(bans(&b), ["*!*@*"]);
+    let lines = b.take(alice);
+    assert!(
+        lines.iter().any(|l| l.contains(" MODE #bans -bb+b ")
+            && l.contains("*!*@*.example")
+            && l.contains("z!*@*")
+            && l.ends_with(" *!*@*")),
+        "{lines:?}"
+    );
+}
+
 /// A P10 user's channel messages around a P10 `KICK` of a mesh user in one read: bob, kicked, reads the message sent
 /// before the `KICK`, ahead of it, and not the one sent after it; alice, still in the channel, reads all in order.
 #[test]

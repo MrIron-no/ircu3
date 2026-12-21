@@ -132,6 +132,19 @@ fn world_configured(
     sline: Option<SlineConfig>,
     config: fn(&str, u32) -> NodeConfig,
 ) -> World {
+    world_tweaked(seed, options, checks, grants, sline, config, |_| {})
+}
+
+/// [`world_configured`] with the signed network config changed by `tweak` before it is proposed.
+fn world_tweaked(
+    seed: u64,
+    options: WorldOptions,
+    checks: Vec<RegCheck>,
+    grants: Vec<ServiceGrant>,
+    sline: Option<SlineConfig>,
+    config: fn(&str, u32) -> NodeConfig,
+    tweak: fn(&mut NetConfig),
+) -> World {
     let specs = ids()
         .iter()
         .map(|(n, id)| SimNodeSpec {
@@ -155,6 +168,7 @@ fn world_configured(
     c.services = grants;
     c.registration_checks = checks;
     c.sline = sline;
+    tweak(&mut c);
     assert_eq!(c.check(), Ok(()));
     let request = RequestId(1 << 40);
     w.input(
@@ -1919,6 +1933,161 @@ fn a_pseudo_user_acts_for_its_service() {
             refused(&w, r).as_deref(),
             Some("service: not an own pseudo-user"),
             "seed {seed}"
+        );
+    }
+}
+
+/// The casefolded masks of `#chan`'s bans (`excepts`: its exceptions) on every hub, which agree.
+fn chan_list(w: &World, excepts: bool) -> Vec<String> {
+    let lists: Vec<Vec<String>> = HUBS
+        .iter()
+        .map(|n| {
+            let st = w.server(n).expect("hub").state();
+            let chan = &st.channels["#chan"];
+            let list = if excepts { &chan.excepts } else { &chan.bans };
+            list.keys().cloned().collect()
+        })
+        .collect();
+    assert!(lists.windows(2).all(|p| p[0] == p[1]), "{lists:?}");
+    lists.into_iter().next().unwrap_or_default()
+}
+
+/// A service member's `MODE` names masks, as a channel operator's does, and changes the ban and exception lists as
+/// IRCu's `apply_ban` would: `-b *!*@*` from x's server, its `OPMODE`, its pseudo-user X (as a service act and as
+/// X's own `MODE`) removes every ban it covers, and members see each one removed (`-bb …`); a `+b` an existing ban
+/// covers is dropped; a `+b` covering bans replaces them; `-e` likewise for exceptions.
+#[test]
+fn a_service_mode_changes_the_lists_as_ircu_does() {
+    for seed in seed_range_capped(3) {
+        let grants = vec![
+            wide_x_grant(),
+            ServiceGrant {
+                nicks: vec!["Y".into()],
+                ..ServiceGrant::new("y", &[Scope::Pseudo])
+            },
+        ];
+        let mut w = world_tweaked(
+            seed,
+            WorldOptions::default(),
+            Vec::new(),
+            grants,
+            None,
+            node_config,
+            |c| c.features.ban_exceptions = true,
+        );
+        w.attach_fake_service("x", FakeService::default());
+        let r = introduce_x(&mut w);
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}");
+        let (a, _) = client(&mut w, "h2", "alice", "10.2.2.2");
+        ask(&mut w, a, "JOIN #chan");
+        let ban = |mask: &str, on| ModeChange::Ban {
+            mask: mask.into(),
+            on,
+        };
+        let mode = |changes| ServiceAct::Mode {
+            channel: "#chan".into(),
+            changes,
+        };
+
+        // x's server: `-b *!*@*` takes both bans.
+        ask(&mut w, a, "MODE #chan +bb *!*@spec.example nick!*@*");
+        assert_eq!(chan_list(&w, false).len(), 2, "seed {seed}");
+        let r = server_act(&mut w, "x", mode(vec![ban("*!*@*", false)]));
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert!(chan_list(&w, false).is_empty(), "seed {seed}");
+        let lines = w.client_take_lines(a);
+        let line = from_a_server(&lines, " MODE #chan -bb ")
+            .unwrap_or_else(|| panic!("seed {seed}: {lines:?}"));
+        assert!(
+            line.contains("*!*@spec.example") && line.contains("nick!*@*"),
+            "seed {seed}: {line}"
+        );
+
+        // A `+b` an existing ban covers is dropped; one that covers bans replaces them (here by `OPMODE`).
+        ask(&mut w, a, "MODE #chan +b *!*@*.example");
+        let r = server_act(&mut w, "x", mode(vec![ban("x!*@a.example", true)]));
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert_eq!(chan_list(&w, false), ["*!*@*.example"], "seed {seed}");
+        assert!(!has(&w.client_take_lines(a), " MODE "), "seed {seed}");
+        let r = server_act(
+            &mut w,
+            "x",
+            ServiceAct::OpMode {
+                channel: "#chan".into(),
+                changes: vec![ban("*!*@*", true)],
+            },
+        );
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert_eq!(chan_list(&w, false), ["*!*@*"], "seed {seed}");
+        let lines = w.client_take_lines(a);
+        assert!(
+            from_a_server(&lines, " MODE #chan -b+b *!*@*.example *!*@*").is_some(),
+            "seed {seed}: {lines:?}"
+        );
+
+        // X, as a service act: `-e *!*@*` takes both exceptions.
+        ask(&mut w, a, "MODE #chan +ee a!*@* b!*@*");
+        assert_eq!(chan_list(&w, true).len(), 2, "seed {seed}");
+        let r = w
+            .inject(
+                "x",
+                InjectOp::ServiceAct {
+                    act: mode(vec![ModeChange::Except {
+                        mask: "*!*@*".into(),
+                        on: false,
+                    }]),
+                    by: Some(X),
+                },
+            )
+            .expect("x");
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert!(chan_list(&w, true).is_empty(), "seed {seed}");
+        let lines = w.client_take_lines(a);
+        assert!(
+            has(
+                &lines,
+                ":X!cservice@undernet.org MODE #chan -ee a!*@* b!*@*"
+            ),
+            "seed {seed}: {lines:?}"
+        );
+
+        // X's own `MODE`: a mask covering no ban changes nothing; `-b *!*@*` takes every ban it covers.
+        let x_mode = |w: &mut World, mask: &str| {
+            w.inject(
+                "x",
+                InjectOp::Mode {
+                    session: X,
+                    channel: "#chan".into(),
+                    changes: vec![ban(mask, false)],
+                },
+            )
+            .expect("x")
+        };
+        let r = x_mode(&mut w, "*!*@*.example");
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert_eq!(chan_list(&w, false), ["*!*@*"], "seed {seed}");
+        let r = x_mode(&mut w, "*!*@*");
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert!(chan_list(&w, false).is_empty(), "seed {seed}");
+        ask(&mut w, a, "MODE #chan +bb c!*@* d!*@*");
+        let r = x_mode(&mut w, "*!*@*");
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        assert!(chan_list(&w, false).is_empty(), "seed {seed}");
+        let lines = w.client_take_lines(a);
+        assert!(
+            has(
+                &lines,
+                ":X!cservice@undernet.org MODE #chan -bb c!*@* d!*@*"
+            ),
+            "seed {seed}: {lines:?}"
         );
     }
 }

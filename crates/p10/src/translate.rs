@@ -25,6 +25,7 @@
 
 use std::collections::BTreeMap;
 
+use ircu3_core::chanlist;
 use ircu3_core::event::{ChanFlag, ModeChange, UserModeChange};
 use ircu3_core::ids::SessionId;
 use ircu3_core::oper::OperGrant;
@@ -484,6 +485,24 @@ impl Translator {
             Body::Squit { server, .. } => mirror.find_server(server),
             _ => None,
         };
+        // The channel's bans as the peer holds them before a `MODE`: its `+b`/`-b` name masks, which ircu2 turns into
+        // explicit changes against the list it receives them on (`apply_ban`, for every source), as the event must
+        // carry them ([`expand_bans`]). The mirror takes the link's lines in order, so a `MODE` read in one batch
+        // after another that changed the list sees that change. Only a line with bans needs it.
+        let bans_before: Vec<String> = match &m.body {
+            Body::Mode {
+                channel, changes, ..
+            }
+            | Body::Opmode { channel, changes }
+                if changes.iter().any(|c| matches!(c.mode, ChanMode::Ban(_))) =>
+            {
+                mirror
+                    .channel(channel)
+                    .map(|c| c.bans.clone())
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         // A kicked member of ours: its server acknowledges the kick with the member's `PART` towards the kicker's
         // side (`make_zombie`, `ircd/channel.c`), which takes the zombie off the peer's channel.
         let kicked_ours = match &m.body {
@@ -802,8 +821,12 @@ impl Translator {
                 changes,
                 ts,
             } => {
+                // A line whose bans all came to nothing is still an op: the channel's diff then tells the peer, which
+                // took the line literally, the bans the mesh did not take.
                 let changes = self.mode_changes(numnicks, changes);
-                if !changes.is_empty() || ts.is_some() {
+                let any = !changes.is_empty();
+                let changes = expand_bans(&bans_before, changes);
+                if any || ts.is_some() {
                     out.ops.push(P10Op::Mode {
                         by,
                         channel: channel.clone(),
@@ -814,7 +837,9 @@ impl Translator {
             }
             Body::Opmode { channel, changes } => {
                 let changes = self.mode_changes(numnicks, changes);
-                if !changes.is_empty() {
+                let any = !changes.is_empty();
+                let changes = expand_bans(&bans_before, changes);
+                if any {
                     out.ops.push(P10Op::OpMode {
                         by,
                         channel: channel.clone(),
@@ -1143,6 +1168,18 @@ impl Translator {
             .and_then(|n| self.session(numnicks, n))
             .map(MsgTarget::User)
     }
+}
+
+/// `changes` with their bans made explicit against `bans` ([`chanlist::expand`]): a `-b` takes every ban its mask
+/// covers, a `+b` a ban covers is dropped, one covering bans removes them. A server, or a user of another server, is
+/// held to no list limit by ircu2 (`mode_process_bans` limits `MyUser` only), so only core's ceiling counts.
+fn expand_bans(bans: &[String], changes: Vec<ModeChange>) -> Vec<ModeChange> {
+    chanlist::expand(
+        bans.iter().map(String::as_str),
+        [],
+        changes,
+        chanlist::Limits::unlimited(ircu3_core::rules::LIST_CEILING),
+    )
 }
 
 /// The nick collision `body` (a `NICK` introduction or nick change from `source`) runs into, before the mirror
