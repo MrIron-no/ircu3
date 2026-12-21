@@ -23,6 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use toml::Value;
 
+mod lists;
+pub use lists::{NickJupes, normalize_edit, parse_list, parse_nick_jupes};
+
 /// A config as its `network.toml` tables.
 pub type Doc = toml::Table;
 
@@ -498,8 +501,11 @@ pub enum Edit {
 }
 
 /// `edit` applied to `doc` (`base`: the document of the draft's base, for [`Edit::Revert`]): the new document and
-/// a one-line description. The result is not read back yet: the caller does that ([`from_doc`]).
+/// a one-line description. List fields given as text are read first ([`normalize_edit`]). The result is not read
+/// back yet: the caller does that ([`from_doc`]).
 pub fn apply_edit(base: &Doc, doc: &Doc, edit: &Edit) -> Result<(Doc, String), String> {
+    let (edit, _) = normalize_edit(edit)?;
+    let edit = &edit;
     let mut out = doc.clone();
     match edit {
         Edit::Set {

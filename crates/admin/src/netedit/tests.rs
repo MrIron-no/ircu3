@@ -575,3 +575,171 @@ fn history_lists_entries_newest_first_and_gives_each_config() {
     assert_eq!(config_at(&chain, &h[1].id).expect("v1"), v1);
     assert!(config_at(&chain, "00").is_err());
 }
+
+/// ircu2's `doc/example.conf` Jupe block: the 57 nicks CFV-0095 and CFV-0255 have every Undernet server jupe.
+const IRCU2_JUPE_BLOCK: &str = r#"# As of ircu2.10.05 is it possible to Jupe nicks. As per CFV-0095 and
+# CFV-0255, the following nicks must be juped, it is not allowed to
+# jupe others as well.
+Jupe {
+ nick = "A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,{,|,},~,-,_,`";
+ nick = "EuWorld,UWorld,UWorld2";
+ nick = "login,undernet,protocol,pass,newpass,org";
+ nick = "StatServ,NoteServ";
+ nick = "ChanSvr,ChanSaver,ChanServ";
+ nick = "NickSvr,NickSaver,NickServ";
+ nick = "LPT1,LPT2,COM1,COM2,COM3,COM4,AUX";
+};
+"#;
+
+fn ircu2_jupes() -> Vec<String> {
+    let mut out: Vec<String> = ('A'..='Z').map(String::from).collect();
+    out.extend(["{", "|", "}", "~", "-", "_", "`"].map(String::from));
+    out.extend(
+        "EuWorld UWorld UWorld2 login undernet protocol pass newpass org StatServ NoteServ ChanSvr ChanSaver \
+         ChanServ NickSvr NickSaver NickServ LPT1 LPT2 COM1 COM2 COM3 COM4 AUX"
+            .split_whitespace()
+            .map(String::from),
+    );
+    out
+}
+
+#[test]
+fn free_text_lists_take_lines_separators_toml_arrays_and_whole_tables() {
+    let want = ["Alpha", "b{1}", "C|D", "e`"];
+    for text in [
+        // One per line, with blank lines and surrounding spaces.
+        "Alpha\n\n  b{1}\nC|D\r\ne`\n",
+        // Comma- or whitespace-separated.
+        "Alpha, b{1},C|D e`",
+        "Alpha\tb{1}  C|D,\n,e`",
+        // A TOML array over several lines, with comments.
+        "[\n  \"Alpha\",  # the first\n  \"b{1}\", 'C|D',\n  \"e`\", # last\n]",
+        // The whole [jupe] table.
+        "[jupe]\nnick = [\"Alpha\", \"b{1}\", \"C|D\", \"e`\"]  # juped\n",
+        // A TOML string holding IRCu's comma-separated list.
+        "nick = \"Alpha,b{1},C|D,e`\"",
+    ] {
+        assert_eq!(parse_list(text).expect("list"), want, "{text:?}");
+    }
+    // Duplicates are dropped, the first kept; TOML escapes are undone.
+    assert_eq!(parse_list("x y x").expect("list"), ["x", "y"]);
+    assert_eq!(
+        parse_list("\"a\\\\b\", \"x\", \"a\\\\b\", \"q\\\"\"").expect("list"),
+        ["a\\b", "x", "q\""]
+    );
+    assert!(
+        parse_list(" \n# only a comment\n")
+            .expect("list")
+            .is_empty()
+    );
+    // With quoted entries, an unquoted one is not silently dropped.
+    let e = parse_list("\"a\", b, \"c\"").expect_err("mixed");
+    assert!(e.contains('b') && e.contains("quote every entry"), "{e}");
+}
+
+#[test]
+fn ircu2s_jupe_block_gives_its_57_nicks() {
+    let jupes = parse_nick_jupes(IRCU2_JUPE_BLOCK).expect("jupes");
+    assert_eq!(jupes.nicks, ircu2_jupes());
+    assert_eq!(jupes.nicks.len(), 57);
+    assert!(jupes.dropped.is_empty());
+    // The same list one per line, and as the [jupe] table ircu3 writes, give the same.
+    assert_eq!(
+        parse_nick_jupes(&ircu2_jupes().join("\n"))
+            .expect("lines")
+            .nicks,
+        ircu2_jupes()
+    );
+    let mut jupe = Doc::new();
+    jupe.insert(
+        "nick".into(),
+        Value::Array(ircu2_jupes().into_iter().map(Value::String).collect()),
+    );
+    let mut table = Doc::new();
+    table.insert("jupe".into(), Value::Table(jupe));
+    let text = toml::to_string(&table).expect("toml");
+    assert_eq!(parse_nick_jupes(&text).expect("table").nicks, ircu2_jupes());
+}
+
+#[test]
+fn nick_jupes_are_checked_as_the_signer_checks_them() {
+    // Duplicates under rfc1459 casemapping are dropped and reported.
+    let j = parse_nick_jupes("Nick[1] nick{1} X x").expect("jupes");
+    assert_eq!(j.nicks, ["Nick[1]", "X"]);
+    assert_eq!(j.dropped, ["nick{1}", "x"]);
+    // At most 64.
+    let many: Vec<String> = (0..65).map(|i| format!("n{i}")).collect();
+    let e = parse_nick_jupes(&many.join(",")).expect_err("65");
+    assert!(e.contains("65") && e.contains("at most 64"), "{e}");
+    assert!(parse_nick_jupes(&many[..64].join(",")).is_ok());
+    // Each a nick of at most 15 bytes: the refused ones are named.
+    let e = parse_nick_jupes("[\"ok\", \"has space\",\n\"TooLongANickName\"]").expect_err("bad");
+    assert!(e.contains("\"has space\""), "{e}");
+    assert!(
+        e.contains("\"TooLongANickName\"") && e.contains("15"),
+        "{e}"
+    );
+    assert!(!e.contains("\"ok\""), "{e}");
+}
+
+#[test]
+fn form_edits_take_list_fields_as_free_text() {
+    let c = base_config();
+    let doc = to_doc(&c).expect("doc");
+    // The ircu2 block pasted into the jupe form.
+    let (_, label, config) = edit(
+        &c,
+        &doc,
+        json!({"op": "set", "section": "jupe", "value": {"nick": IRCU2_JUPE_BLOCK}}),
+    )
+    .expect("jupes");
+    assert_eq!(label, "Nick jupes: set");
+    assert_eq!(config.nick_jupes, ircu2_jupes());
+    assert!(problems(&config).is_empty(), "{:?}", problems(&config));
+    // A bad nick is refused by the edit itself, naming the nick.
+    let e = edit(
+        &c,
+        &doc,
+        json!({"op": "set", "section": "jupe", "value": {"nick": "\"fine\", \"not fine\""}}),
+    )
+    .expect_err("bad nick");
+    assert!(
+        e.starts_with("Nick jupes: ") && e.contains("\"not fine\""),
+        "{e}"
+    );
+    // Too many, from a JSON list too.
+    let many: Vec<String> = (0..65).map(|i| format!("n{i}")).collect();
+    let e = edit(
+        &c,
+        &doc,
+        json!({"op": "set", "section": "jupe", "value": {"nick": many}}),
+    )
+    .expect_err("65");
+    assert!(e.contains("at most 64"), "{e}");
+    // Any list field of an entry: a member's pins, as a TOML array with comments.
+    let (_, _, config) = edit(
+        &c,
+        &doc,
+        json!({"op": "put", "section": "member", "key": "101", "value": {
+            "name": "leaf1", "id": 101, "role": "leaf", "address": "leaf1:7000",
+            "cert_sha256": format!("[\"{}\",  # old\n \"{}\"]", "c".repeat(64), "e".repeat(64)),
+        }}),
+    )
+    .expect("pins");
+    let leaf = config
+        .members
+        .iter()
+        .find(|m| m.name == "leaf1")
+        .expect("leaf1");
+    assert_eq!(leaf.cert_sha256.len(), 2);
+    // The normalised edit carries the lists, and notes what was dropped.
+    let (e, notes) = normalize_edit(
+        &serde_json::from_value(
+            json!({"op": "set", "section": "jupe", "value": {"nick": "a b A"}}),
+        )
+        .expect("edit"),
+    )
+    .expect("normalized");
+    assert_eq!(e.value(), Some(&json!({"nick": ["a", "b"]})));
+    assert_eq!(notes, ["Nick jupes: dropped 1 duplicate: A"]);
+}

@@ -72,6 +72,12 @@ async function boot() {
   $("#login-form").addEventListener("submit", submitLogin);
   window.addEventListener("hashchange", route);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+  // Nothing fails silently: an exception or a rejected promise no handler took is shown as an error toast.
+  window.addEventListener("error", ev => toast(`Unexpected error: ${ev.message || ev.error || "unknown"}`, "bad"));
+  window.addEventListener("unhandledrejection", ev => {
+    const r = ev.reason;
+    toast(`Unexpected error: ${(r && r.message) || r || "unknown"}`, "bad");
+  });
   try {
     const s = await api.session();
     if (s) start(s);
@@ -349,10 +355,20 @@ async function tick() {
   if (!document.hidden) state.timer = setTimeout(tick, POLL_MS);
 }
 
-function toast(text) {
-  const t = h("div", {class: "toast", role: "status"}, text);
-  document.body.append(t);
-  setTimeout(() => t.remove(), 4000);
+/** A short message in the corner; `kind` "bad" (an error: shown longer, announced at once), "ok" or "info". Click to
+ *  dismiss. */
+function toast(text, kind = "info") {
+  let box = document.getElementById("toasts");
+  if (!box) {
+    box = h("div", {id: "toasts", class: "toasts"});
+    document.body.append(box);
+  }
+  const bad = kind === "bad";
+  const t = h("div", {class: ["toast", kind], role: bad ? "alert" : "status", title: "Dismiss", onclick: () => t.remove()},
+    icon(bad ? "alert" : kind === "ok" ? "check" : "shield", "icon-sm"), h("span", {}, text));
+  box.append(t);
+  while (box.children.length > 4) box.firstChild.remove();
+  setTimeout(() => t.remove(), bad ? 10000 : 4000);
 }
 
 boot();

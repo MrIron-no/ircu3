@@ -8,7 +8,7 @@ import {sectionView} from "./forms.js";
 import {changeList, warningList, tomlBlock, short} from "./diffview.js";
 
 const st = {
-  env: null,           // {session, lost(), toast(text)}
+  env: null,           // {session, lost(), toast(text, kind)}
   root: null,
   view: null,          // GET /api/network/editor
   review: null,        // GET /api/network/review
@@ -39,29 +39,48 @@ async function load() {
     st.review = st.view.draft ? await api.review() : null;
   } catch (e) {
     if (e.status === 401) return st.env.lost();
-    st.notice = {text: e.message, bad: true};
+    fail(e.message);
   }
   render();
+}
+
+/** Shows `text` as the page's error notice and as a toast. */
+function fail(text, {notice = true} = {}) {
+  if (notice) st.notice = {text, bad: true};
+  st.env.toast(text, "bad");
 }
 
 /** Takes an editor answer (or a rebase's {editor, conflicts}) as the new state. */
 async function take(answer) {
   st.view = answer.editor || answer;
-  st.review = st.view.draft ? await api.review().catch(() => null) : null;
+  st.review = null;
+  if (st.view.draft) {
+    try {
+      st.review = await api.review();
+    } catch (e) {
+      st.env.toast(`The review could not be loaded: ${e.message}`, "bad");
+    }
+  }
   if (!st.view.draft || !st.review || !st.review.danger) st.confirm = false;
 }
 
-/** Runs one draft action; returns null, or the error message (`quiet`: not shown as a notice). */
+/** Runs one draft action; returns null, or the error message, which is shown as a toast and (unless `quiet`, when the
+ *  caller shows it by its form) as the page's notice. */
 async function act(call, {quiet = false} = {}) {
   st.busy = true;
   try {
-    await take(await call());
+    const answer = await call();
+    await take(answer);
     st.notice = null;
     st.result = null;
+    const done = (answer.editor || answer).edit;
+    if (done) {
+      st.env.toast(done.changed ? `Saved to the draft: ${done.label}` : `No change: the draft has this already (${done.label})`, done.changed ? "ok" : "info");
+    }
     return null;
   } catch (e) {
     if (e.status === 401) { st.env.lost(); return e.message; }
-    if (!quiet) st.notice = {text: e.message, bad: true};
+    fail(e.message, {notice: !quiet});
     return e.message;
   } finally {
     st.busy = false;
@@ -179,7 +198,10 @@ function sectionsCard(v) {
     form: st.form,
     openForm: f => { st.form = f; render(); },
     edit: (edit, opts) => act(() => api.draftEdit(edit), opts),
-    notify: (text, bad) => { st.notice = {text, bad}; render(); },
+    check: edit => api.draftEdit(edit, true),
+    lost: () => st.env.lost(),
+    toast: (text, kind) => st.env.toast(text, kind),
+    notify: (text, bad) => { st.notice = {text, bad}; if (bad) st.env.toast(text, "bad"); render(); },
   };
   const hint = !d && v.can_edit && v.running
     ? h("p", {class: "muted section-hint"}, "Start a draft to change the config; until then this is the running config, read-only.")
@@ -217,6 +239,7 @@ function pasteCard() {
       if (e.status === 401) return st.env.lost();
       p.preview = null;
       p.errors = (e.data && e.data.errors) || [{line: null, message: e.message}];
+      st.env.toast(merge ? `Not merged: ${e.message}` : e.message, "bad");
     } finally {
       st.busy = false;
       render();
@@ -259,7 +282,7 @@ async function rebase() {
     st.notice = null;
   } catch (e) {
     if (e.status === 401) return st.env.lost();
-    st.notice = {text: e.message, bad: true};
+    fail(e.message);
   } finally {
     st.busy = false;
     render();
@@ -277,6 +300,7 @@ async function signAndApply() {
   } catch (e) {
     if (e.status === 401) return st.env.lost();
     st.result = e.data && e.data.outcome ? e.data : {outcome: "error", error: e.message};
+    st.env.toast(`Not applied: ${e.message}`, "bad");
   }
   st.busy = false;
   const result = st.result;

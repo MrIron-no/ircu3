@@ -4,7 +4,7 @@
 //! | --- | --- |
 //! | `GET /api/network/editor` | the running config, the user's draft (document, per-section TOML, change status, undo list, problems) and whether apply is possible |
 //! | `POST /api/network/draft/start` | `{discard?, from?}`: a new draft from the running head (with `from`, an entry id: that version's config) |
-//! | `POST /api/network/draft/edit` | `{edit}`: one [`netedit::Edit`] |
+//! | `POST /api/network/draft/edit` | `{edit, check?}`: one [`netedit::Edit`]; with `check`, only what it would do |
 //! | `POST /api/network/draft/undo`, `.../discard` | undo the latest change; drop the draft |
 //! | `POST /api/network/draft/paste` | `{text, replace, merge}`: what the pasted tables do (`merge: false`) or merge them |
 //! | `POST /api/network/draft/rebase` | the draft's changes re-applied onto the running head |
@@ -359,6 +359,9 @@ fn no_draft() -> Response {
 #[derive(Deserialize)]
 struct EditBody {
     edit: netedit::Edit,
+    /// Only say what the edit would do.
+    #[serde(default)]
+    check: bool,
 }
 
 async fn edit(
@@ -370,7 +373,8 @@ async fn edit(
     if let Err(r) = require_edit(&app, &s) {
         return r;
     }
-    let EditBody { edit } = match parse_body(&body, "{\"edit\": {\"op\": ...}}") {
+    let EditBody { edit, check } = match parse_body(&body, "{\"edit\": {\"op\": ...}, \"check\"?}")
+    {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -378,17 +382,30 @@ async fn edit(
         return no_draft();
     };
     let result = (|| {
+        let (edit, notes) = netedit::normalize_edit(&edit)?;
         let base = netedit::to_doc(&d.base).map_err(|e| format!("{e:#}"))?;
         let doc = netedit::to_doc(&d.config).map_err(|e| format!("{e:#}"))?;
         let (doc, label) = netedit::apply_edit(&base, &doc, &edit)?;
         let config = netedit::from_doc(&doc, d.config.version, d.config.admin_key)?;
-        Ok::<_, String>((label, config))
+        Ok::<_, String>((edit, notes, label, config))
     })();
-    let (label, config) = match result {
+    let (edit, notes, label, config) = match result {
         Ok(r) => r,
         Err(e) => return error(StatusCode::UNPROCESSABLE_ENTITY, e),
     };
     let changed = config != d.config;
+    if check {
+        // The value as read (list fields as lists), what it changes in the draft and what a signature would refuse.
+        return Json(json!({
+            "label": label,
+            "value": edit.value(),
+            "notes": notes,
+            "changed": changed,
+            "diff": netdiff::diff(&d.config, &config),
+            "problems": netedit::problems(&config),
+        }))
+        .into_response();
+    }
     if changed {
         app.inner.drafts.with(&s.user, |draft| {
             draft.change(
@@ -405,13 +422,19 @@ async fn edit(
             Record {
                 action: "draft_edit",
                 result: "ok",
-                detail: Some(label),
+                detail: Some(label.clone()),
                 base_head: Some(&d.base_head),
                 new_head: None,
             },
         );
     }
-    editor(State(app), Extension(s)).await
+    match editor_json(&app, &s).await {
+        Ok(mut v) => {
+            v["edit"] = json!({ "label": label, "changed": changed });
+            Json(v).into_response()
+        }
+        Err(r) => r,
+    }
 }
 
 async fn undo(State(app): State<App>, Extension(s): Extension<Session>, addr: Addr) -> Response {

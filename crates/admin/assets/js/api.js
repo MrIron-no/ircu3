@@ -24,13 +24,18 @@ async function call(method, path, body) {
   } catch (e) {
     throw new ApiError(0, "ircu3-admin is not reachable");
   }
+  // Errors are JSON ({error}) from ircu3-admin, but a proxy or the framework may answer in plain text: keep its words.
+  const text = await resp.text().catch(() => "");
   let data = null;
   try {
-    data = await resp.json();
+    data = text ? JSON.parse(text) : null;
   } catch (e) {
     data = null;
   }
-  if (!resp.ok) throw new ApiError(resp.status, (data && data.error) || `${resp.status} ${resp.statusText}`, data);
+  if (!resp.ok) {
+    const reason = (data && data.error) || `${text.trim().slice(0, 300) || resp.statusText} (HTTP ${resp.status})`.trim();
+    throw new ApiError(resp.status, reason, data);
+  }
   return data;
 }
 
@@ -68,7 +73,8 @@ export const users = () => call("GET", "/api/users");
 // The network config editor and the history.
 export const editor = () => call("GET", "/api/network/editor");
 export const draftStart = (body = {}) => call("POST", "/api/network/draft/start", body);
-export const draftEdit = edit => call("POST", "/api/network/draft/edit", {edit});
+/** One edit of the draft; with `check`, only what it would do (nothing changes). */
+export const draftEdit = (edit, check = false) => call("POST", "/api/network/draft/edit", check ? {edit, check} : {edit});
 export const draftUndo = () => call("POST", "/api/network/draft/undo", {});
 export const draftDiscard = () => call("POST", "/api/network/draft/discard", {});
 export const draftPaste = (text, replace, merge) => call("POST", "/api/network/draft/paste", {text, replace, merge});

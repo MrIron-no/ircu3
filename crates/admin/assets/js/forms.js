@@ -1,9 +1,12 @@
 // The config editor's section views: the entry tables of keyed sections (members, links, operator classes, service
 // grants, registration checks) and the forms of every section. Forms edit the section's network.toml table as JSON;
-// ircu3-admin checks every change with the parser of `ircd network sign`, so the browser validates nothing itself.
+// ircu3-admin checks every change with the parser of `ircd network sign`, so the browser validates nothing itself: a
+// form asks the server to check its edit (as you type, and with Check) and shows what it would change or why not.
+// List fields are sent as the text typed or pasted; the server reads it leniently (one per line, comma- or
+// whitespace-separated, or a TOML array) and the check shows the list it read.
 
-import {h, icon} from "./dom.js";
-import {tomlBlock} from "./diffview.js";
+import {h, icon, mount, plural} from "./dom.js";
+import {tomlBlock, changeList, warningList} from "./diffview.js";
 import {linkGraph, linkKey} from "./linkgraph.js";
 
 /** The entries of a keyed section of a network.toml document, as [key, value] pairs. */
@@ -81,7 +84,8 @@ const SPECS = {
     {name: "hold_timeout", label: "Hold timeout (s)", type: "number"},
     {name: "hold_timeout_block", label: "Block on timeout", type: "bool"},
   ],
-  jupe: [{name: "nick", label: "Juped nicks", type: "list", help: "One per line: nicks no client may take."}],
+  jupe: [{name: "nick", label: "Juped nicks", type: "list", rows: 12,
+    help: "Nicks no client may take, at most 64 of up to 15 characters. One per line, comma-separated, or paste a TOML array, the [jupe] table or ircu2's Jupe block."}],
   network: [
     {name: "name", label: "Network name", type: "text", help: "Changing it makes every member refuse the config."},
     {name: "casemapping", label: "Case mapping", type: "readonly"},
@@ -115,7 +119,7 @@ function fieldsForm(sectionKey, value, doc) {
   const spec = SPECS[sectionKey] || [];
   const fields = spec.slice();
   for (const k of Object.keys(value)) {
-    if (!fields.some(f => f.name === k)) fields.push({name: k, label: label(k), type: inferType(value[k])});
+    if (!fields.some(f => f.name === k)) fields.push({name: k, label: label(k), type: inferType(value[k]), inferred: true});
   }
   const inputs = [];
   const rows = fields.map(f => {
@@ -142,10 +146,14 @@ function fieldsForm(sectionKey, value, doc) {
         input.value = v ?? "";
         break;
       }
-      case "list":
-        input = h("textarea", {id, rows: Math.min(8, Math.max(2, (Array.isArray(v) ? v.length : 1) + 1)), spellcheck: "false"});
-        input.value = (Array.isArray(v) ? v : v ? [v] : []).join("\n");
+      case "list": {
+        const text = Array.isArray(v) ? v.join("\n") : v ?? "";
+        const lines = text ? text.split("\n").length : 0;
+        input = h("textarea", {id, class: "list-input", rows: Math.min(16, Math.max(f.rows || 5, lines + 1)), spellcheck: "false",
+          autocomplete: "off", autocapitalize: "off", placeholder: "One per line, comma-separated, or a TOML array"});
+        input.value = text;
         break;
+      }
       case "json":
         input = h("textarea", {id, rows: 4, spellcheck: "false", class: "mono"});
         input.value = v === undefined ? "" : JSON.stringify(v, null, 2);
@@ -176,7 +184,8 @@ function fieldsForm(sectionKey, value, doc) {
           out[f.name] = n;
           break;
         }
-        case "list": out[f.name] = input.value.split("\n").map(s => s.trim()).filter(Boolean); break;
+        // Lists of the known fields go as text, read by the server; any other one line by line.
+        case "list": out[f.name] = f.inferred ? input.value.split("\n").map(s => s.trim()).filter(Boolean) : input.value; break;
         case "json":
           try { out[f.name] = input.value.trim() === "" ? null : JSON.parse(input.value); }
           catch (e) { throw new Error(`${f.label}: not JSON`); }
@@ -190,7 +199,8 @@ function fieldsForm(sectionKey, value, doc) {
     }
     return out;
   };
-  return {el: h("div", {class: "form-grid"}, rows), read};
+  const lists = fields.filter(f => f.type === "list").map(f => [f.name, f.label]);
+  return {el: h("div", {class: "form-grid"}, rows), read, lists};
 }
 
 /** The operator class form: name, scope (network or member names), privileges as a grid of checkboxes. */
@@ -228,7 +238,7 @@ function operClassForm(value, doc, privileges) {
     privs: privChecks.map(l => l.querySelector("input")).filter(c => c.checked).map(c => c.value),
     scope: network.checked ? "network" : memberChecks.map(l => l.querySelector("input")).filter(c => c.checked).map(c => c.value),
   });
-  return {el, read};
+  return {el, read, lists: []};
 }
 
 // ---- tables ----
@@ -308,19 +318,46 @@ function openFormView(ctx, section) {
       return h("label", {class: "check"}, c, h("span", {}, n));
     });
   }
-  const error = f.error ? h("p", {class: "form-error", role: "alert"}, f.error) : null;
+  const error = h("p", {class: "form-error", role: "alert", hidden: !f.error}, f.error || "");
+  const preview = h("div", {class: "form-check", "aria-live": "polite"});
+  const edit = () => {
+    const value = body.read();
+    return {value, edit: kind ? {op: "put", section: section.key, key: f.key ?? null, value} : {op: "set", section: section.key, value}};
+  };
+
+  // The server's check of the edit, shown below the fields. Answers to older checks are dropped.
+  let seq = 0;
+  const check = async () => {
+    const mine = ++seq;
+    let answer;
+    try {
+      answer = {ok: await ctx.check(edit().edit)};
+    } catch (e) {
+      if (e.status === 401) return ctx.lost();
+      answer = {error: e.message};
+    }
+    if (mine !== seq) return;
+    error.hidden = true;
+    mount(preview, checkView(answer, body.lists));
+  };
+  let timer = null;
+  const later = () => { clearTimeout(timer); timer = setTimeout(check, 500); };
+  const stop = () => { clearTimeout(timer); seq++; };
+
   const save = async ev => {
     ev.preventDefault();
-    let value;
+    stop();
+    let built;
     try {
-      value = body.read();
+      built = edit();
     } catch (e) {
       ctx.openForm({...f, error: e.message});
+      ctx.toast(e.message, "bad");
       return;
     }
+    const {value} = built;
     const links = linkChecks.map(l => l.querySelector("input")).filter(c => c.checked).map(c => c.value);
-    const edit = kind ? {op: "put", section: section.key, key: f.key ?? null, value} : {op: "set", section: section.key, value};
-    const err = await ctx.edit(edit, {quiet: true});
+    const err = await ctx.edit(built.edit, {quiet: true});
     if (err) {
       ctx.openForm({...f, value: {...f.value, ...value}, links, error: err});
       return;
@@ -338,22 +375,46 @@ function openFormView(ctx, section) {
   const title = kind
     ? (isNew ? `Add ${section.key === "member" ? "a member" : section.key === "oper_class" ? "an operator class" : section.key === "service" ? "a service grant" : "a registration check"}` : `Edit ${f.key}`)
     : `Edit ${section.title}`;
-  return h("form", {class: "edit-form", onsubmit: save},
+  return h("form", {class: "edit-form", onsubmit: save, oninput: later, onchange: later},
     h("div", {class: "edit-form-head"}, h("h3", {}, title)),
     body.el,
     linkChecks.length ? h("div", {class: "field wide"}, h("span", {}, "Links to"), h("div", {class: "check-grid"}, linkChecks)) : null,
+    preview,
     error,
     h("div", {class: "form-actions"},
       h("button", {class: "btn btn-primary", type: "submit"}, kind && isNew ? "Add to draft" : "Save to draft"),
-      h("button", {class: "btn", type: "button", onclick: () => ctx.openForm(null)}, "Cancel")));
+      h("button", {class: "btn", type: "button", onclick: () => { clearTimeout(timer); check(); }}, "Check"),
+      h("button", {class: "btn", type: "button", onclick: () => { stop(); ctx.openForm(null); }}, "Cancel")));
 }
 
-/** A plain section: its current values as a read-only summary, with Edit (or Set up, when absent). */
+/** What the server's check of a form's edit says: the lists as it read them, notes, what a signature would refuse and
+ *  the changes to the draft; or why it refuses the edit. */
+function checkView(answer, lists) {
+  if (answer.error) {
+    return h("div", {class: "paste-result bad"}, h("b", {}, "Refused: "), answer.error);
+  }
+  const r = answer.ok;
+  const value = r.value || {};
+  return h("div", {class: "paste-result"},
+    h("b", {}, r.changed ? `Checked: ${r.label}.` : "Checked: no change to the draft."),
+    lists.filter(([name]) => Array.isArray(value[name])).map(([name, title]) => h("div", {class: "list-read"},
+      h("span", {class: "muted"}, `${title}, as read: ${plural(value[name].length, "entry", "entries")}`),
+      value[name].length ? h("div", {class: "chip-list"}, value[name].map(x => h("span", {class: "chip chip-mono"}, x))) : null)),
+    r.notes && r.notes.length ? h("ul", {class: "paste-items"}, r.notes.map(n => h("li", {}, n))) : null,
+    r.problems.length ? h("div", {class: "alert bad"}, icon("alert"), h("div", {class: "alert-body"},
+      "After this edit, ircd network sign would refuse the draft: ", r.problems.join("; "))) : null,
+    warningList(r.diff),
+    r.changed ? h("details", {}, h("summary", {}, "Field-by-field"), changeList(r.diff, {empty: "No change to the draft."})) : null);
+}
+
+/** A plain section, as a list of elements: its current values as a read-only summary, with Edit (or Set up, when
+ *  absent), or its open form. */
 function plainSection(ctx, section) {
   const v = ctx.doc ? ctx.doc[section.key] : undefined;
   const optional = ["p10", "sline", "jupe"].includes(section.key);
   const out = [];
-  if (ctx.form && ctx.form.section === section.key) return openFormView(ctx, section);
+  // In a list: the caller spreads it, and a <form> element spread would give its controls, not the form.
+  if (ctx.form && ctx.form.section === section.key) return [openFormView(ctx, section)];
   if (v === undefined) {
     out.push(h("div", {class: "empty-state"}, h("b", {}, "Not set"),
       h("span", {}, {p10: "No P10 border.", sline: "S-lines are disabled.", jupe: "No nick is juped."}[section.key] || "")));

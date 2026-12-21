@@ -21,6 +21,10 @@
 }
 .field select, .inline-form select { padding: 8px 10px; }
 .field textarea, .paste-text { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; resize: vertical; }
+.field textarea.list-input { min-height: 7.5em; }
+.form-check:empty { display: none; }
+.list-read { display: grid; gap: 6px; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 180px; overflow: auto; }
 .field select:focus, .field textarea:focus, .inline-form select:focus, .paste-text:focus {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
 }

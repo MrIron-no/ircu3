@@ -554,6 +554,95 @@ async fn a_stale_draft_gets_the_three_way_diff_and_rebases() {
 }
 
 #[tokio::test]
+async fn a_form_edit_is_checked_before_it_is_saved() {
+    let env = env("check", Some(SECRET)).await;
+    let alice = Browser::login(&env.url, "alice").await;
+    alice.ok("/api/network/draft/start", json!({})).await;
+    // ircu2's example.conf jupe list, pasted as a TOML array with comments over several lines.
+    let text = "[\n  \"A\", \"B\", \"{\", \"|\", \"}\", \"~\", \"-\", \"_\", \"`\",  # one letter\n  \
+                \"EuWorld\", \"UWorld\", \"uworld\",\n]";
+    let jupe = json!({"op": "set", "section": "jupe", "value": {"nick": text}});
+
+    // A check says what the edit would do and changes nothing.
+    let v = alice
+        .ok(
+            "/api/network/draft/edit",
+            json!({"edit": jupe, "check": true}),
+        )
+        .await;
+    assert_eq!(v["label"], "Nick jupes: set");
+    assert_eq!(
+        v["value"]["nick"],
+        json!([
+            "A", "B", "{", "|", "}", "~", "-", "_", "`", "EuWorld", "UWorld"
+        ])
+    );
+    assert_eq!(
+        v["notes"],
+        json!(["Nick jupes: dropped 1 duplicate: uworld"])
+    );
+    assert_eq!(v["changed"], true);
+    assert_eq!(v["problems"], json!([]));
+    assert!(
+        v["diff"]["changes"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c["path"] == "nick_jupes[EuWorld]")),
+        "{v}"
+    );
+    let (_, e) = alice.get("/api/network/editor").await;
+    assert_eq!(e["draft"]["change_count"], 0);
+
+    // Saved, the answer says what was done.
+    let v = alice.edit(jupe.clone()).await;
+    assert_eq!(
+        v["edit"],
+        json!({"label": "Nick jupes: set", "changed": true})
+    );
+    assert_eq!(v["draft"]["doc"]["jupe"]["nick"][9], "EuWorld");
+    // The same again changes nothing, and says so.
+    let v = alice.edit(jupe).await;
+    assert_eq!(v["edit"]["changed"], false);
+    let v = alice
+        .ok(
+            "/api/network/draft/edit",
+            json!({"edit": {"op": "set", "section": "jupe", "value": {"nick": "A B"}}, "check": true}),
+        )
+        .await;
+    assert_eq!(v["changed"], true);
+
+    // A refused check, and a refused save, give the reason.
+    let many: Vec<String> = (0..65).map(|i| format!("n{i}")).collect();
+    for check in [true, false] {
+        let (status, e) = alice
+            .post(
+                "/api/network/draft/edit",
+                json!({"edit": {"op": "set", "section": "jupe", "value": {"nick": many.join("\n")}}, "check": check}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            e["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("at most 64")),
+            "{e}"
+        );
+    }
+    let (status, e) = alice
+        .post(
+            "/api/network/draft/edit",
+            json!({"edit": {"op": "set", "section": "jupe", "value": {"nick": "\"Good\",\n\"bad nick\""}}, "check": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        e["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("\"bad nick\"")),
+        "{e}"
+    );
+}
+
+#[tokio::test]
 async fn paste_previews_merges_and_points_at_errors() {
     let env = env("paste", Some(SECRET)).await;
     let alice = Browser::login(&env.url, "alice").await;
