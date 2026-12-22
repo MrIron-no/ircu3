@@ -74,8 +74,8 @@ mod tests {
         assert_eq!(back, m);
     }
 
-    /// A topology encoded without its `reports` field restores without link reports; one with them survives the
-    /// codec.
+    /// A topology encoded without its `reports` and `version` fields restores without link reports and version; one
+    /// with them survives the codec.
     #[test]
     fn topologies_from_before_link_reports_decode() {
         use ircu3_core::ids::ServerId;
@@ -102,6 +102,7 @@ mod tests {
                 links,
                 hears: vec![ServerId(2)],
                 reports: None,
+                version: None,
             }
         );
         let with = Topology {
@@ -116,6 +117,7 @@ mod tests {
                     failing_since_ms: 4,
                 }),
             }]),
+            version: ircu3_node::frame::ServerVersion::new("ircu3-v0.1.0"),
             ..t
         };
         let back: Topology = decode(&encode(&with).expect("encode")).expect("decode");

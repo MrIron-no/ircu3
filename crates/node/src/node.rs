@@ -35,7 +35,9 @@ use crate::ack::Acks;
 use crate::buffer::Buffer;
 use crate::config::{NetworkConfig, NodeConfig};
 use crate::delivery::Delivery;
-use crate::frame::{DialReport, FrameDecoder, Hello, ProtocolRange, ProtocolVersion};
+use crate::frame::{
+    DialReport, FrameDecoder, Hello, ProtocolRange, ProtocolVersion, ServerVersion,
+};
 use crate::io::{Input, LinkId, Output, Phase, TimerId};
 use crate::lease::{self, OwnBeacons};
 use crate::liveness::Liveness;
@@ -232,6 +234,9 @@ pub struct Node {
     /// tests that link two "builds".
     #[serde(skip, default = "build_protocols")]
     protocols: ProtocolRange,
+    /// The version string this node reports in its topology ([`Node::set_version`]); `None` until set.
+    #[serde(skip)]
+    version: Option<ServerVersion>,
     /// Scratch: messages released before a later event of the current `handle` call, with what the state held for
     /// them then (`node/messages.rs`, `release_before_insert`); drained by `release_messages`.
     #[serde(skip)]
@@ -536,6 +541,7 @@ impl Node {
             split_tails: BTreeMap::new(),
             foreign_unacked: BTreeMap::new(),
             protocols: ProtocolRange::BUILD,
+            version: None,
             early: messages::Early::default(),
             at_release: BTreeMap::new(),
             changes: Changes::default(),
@@ -750,6 +756,18 @@ impl Node {
     /// The mesh protocol versions this node offers ([`Node::set_protocols`]).
     pub fn protocols(&self) -> ProtocolRange {
         self.protocols
+    }
+
+    /// The version string this node reports in its topology from its next beacon on (`frame::Topology::version`):
+    /// the server's IRC `351` version. A change raises the topology's revision, so every server learns it. Not kept
+    /// across a handover: the restored node reports what its new build sets.
+    pub fn set_version(&mut self, version: Option<ServerVersion>) {
+        self.version = version;
+    }
+
+    /// The version string this node reports ([`Node::set_version`]).
+    pub fn version(&self) -> Option<&ServerVersion> {
+        self.version.as_ref()
     }
 
     /// `phase() == Phase::Ready`.

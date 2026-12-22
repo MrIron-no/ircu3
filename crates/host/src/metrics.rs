@@ -354,11 +354,11 @@ pub fn render(i: &Inputs) -> String {
     e.family(
         "ircu3_build_info",
         Kind::Gauge,
-        "The running build: its version and build id.",
+        "The running build: its version string (release tag or git revision) and build id.",
     );
     e.sample(
         "ircu3_build_info",
-        &[("version", env!("CARGO_PKG_VERSION")), ("build", BUILD)],
+        &[("version", crate::config::VERSION), ("build", BUILD)],
         1u64,
     );
     e.single(

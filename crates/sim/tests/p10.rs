@@ -5396,3 +5396,46 @@ fn p10_mesh_opers_reach_the_tree() {
 fn p10_mesh_kills_of_p10_users() {
     mesh_kills_of_p10_users(25);
 }
+
+/// A P10 user's `VERSION` of a member's P10 server is answered from that server with the version string the member
+/// reports to the mesh, the one its own `351` shows (here another build's); of the mesh's server, with the gateway's.
+#[test]
+fn p10_version_of_a_member_shows_its_version() {
+    let seed = 31;
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    let x = tree(&mut w);
+    w.set_version("h3", "ircu3-h3build").expect("a version");
+    settle(&mut w, seed, "p10_version: linked");
+    // The new version reaches the gateway with h3's next beacons.
+    w.run_for_ms(3_000);
+    let gateway = w.node("h1").expect("h1").version().map(|v| v.to_string());
+    assert_eq!(gateway.as_deref(), Some(ircu3_version::VERSION));
+    for (target, want) in [
+        (
+            member_numeric("h3"),
+            format!("{} 351 {x} ircu3-h3build.0 ", member_numeric("h3")),
+        ),
+        (
+            member_numeric("h2"),
+            format!(
+                "{} 351 {x} {}.0 ",
+                member_numeric("h2"),
+                ircu3_version::VERSION
+            ),
+        ),
+        (
+            sn(MESH_NUM),
+            format!("{} 351 {x} {}.0 ", sn(MESH_NUM), ircu3_version::VERSION),
+        ),
+    ] {
+        let mark = w.p10_peer().expect("peer").received.len();
+        w.with_p10_peer(|p, _| p.send_raw(&format!("{x} V :{target}")));
+        w.run_for_ms(500);
+        let answer = received_since(&w, mark);
+        assert!(
+            answer.iter().any(|l| l.starts_with(&want)),
+            "seed {seed}: {want:?} in {answer:?}"
+        );
+    }
+}

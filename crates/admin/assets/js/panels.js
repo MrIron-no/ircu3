@@ -2,7 +2,7 @@
 // the members and links tables.
 
 import {h, icon, duration, plural} from "./dom.js";
-import {linkKey, STATUS_TEXT, takesClients, userShare} from "./mesh.js";
+import {linkKey, STATUS_TEXT, takesClients, userShare, versionText} from "./mesh.js";
 
 const REACH = {
   hub: ["accent", "this hub"],
@@ -119,7 +119,30 @@ export function tiles(map) {
         p.uplinks.length ? ` · uplink ${p.uplinks.join(", ")}` : "",
         map.hub.name === p.gateway ? ` · gate ${p.hub_gate.replace(/_/g, " ")}` : ""));
   }
-  return h("div", {class: "tiles"}, members, links, majority, sync, p10);
+  return h("div", {class: "tiles"}, members, links, majority, sync, versionsTile(map), p10);
+}
+
+/**
+ * How many members run each version (`map.versions`, most first): one version is "ok", more a warning naming the one
+ * the others differ from; members whose version is unknown (mesh protocol 1) are counted apart.
+ */
+function versionsTile(map) {
+  const all = map.versions || [];
+  const known = all.filter(v => v.version != null);
+  const unknown = all.find(v => v.version == null);
+  const common = known.find(v => v.common);
+  const value = known.length === 0
+    ? [h("small", {}, "none reported")]
+    : known.length === 1
+      ? [h("span", {class: "em text", title: known[0].version}, known[0].version)]
+      : [h("span", {class: "em"}, known.length), h("small", {}, "versions")];
+  const badge = v => h("span", {class: `badge version ${v.version == null ? "down" : v.common ? "up" : "asym"}`,
+    title: `${v.version ?? "unknown (mesh protocol 1)"}: ${v.members.join(", ")}`},
+    h("b", {}, v.members.length), h("span", {}, v.version ?? "unknown"));
+  return tile(known.length > 1 ? "warn" : known.length ? "ok" : "neutral", "Versions", "tag", value,
+    h("div", {class: "tile-foot"},
+      known.length > 1 && common ? h("span", {class: "muted"}, `most run ${common.version}`) : null,
+      known.length > 1 || unknown ? all.map(badge) : plural(known[0] ? known[0].members.length : 0, "member")));
 }
 
 // ---- side panel ----
@@ -176,6 +199,9 @@ function memberPanel(map, m, now, onSelect) {
         m.heard_by.length ? [h("dt", {}, "Still heard by"), h("dd", {}, m.heard_by.join(", "))] : null,
         h("dt", {}, "Incarnation"), h("dd", {class: "mono"}, m.incarnation ?? "—"),
         h("dt", {}, "Rules"), h("dd", {}, m.rules_version != null ? `v${m.rules_version}` : "—"),
+        h("dt", {}, "Version"), h("dd", {class: "mono"},
+          m.version || h("span", {class: "muted"}, m.reach === "never_heard" ? "—" : "unknown (mesh protocol 1)"),
+          m.version_differs ? h("span", {class: "badge asym"}, "differs") : null),
         h("dt", {}, "State"), h("dd", {class: "mono"}, m.state || "—", m.state_differs ? h("span", {class: "badge asym"}, "differs") : null),
         m.branch ? [h("dt", {}, "Branch"), h("dd", {class: "mono"}, m.branch)] : null)),
     h("div", {class: "side-section"},
@@ -280,13 +306,16 @@ export function membersTable(map, selection, onSelect) {
       h("td", {title: m.via.length ? `via ${m.via.join(", ")}` : null}, reachBadge(m)),
       h("td", {class: "num"}, m.links_total ? `${m.links_up}/${m.links_total}` : "—"),
       h("td", {}, m.rules_version != null ? `v${m.rules_version}` : "—"),
+      h("td", {class: ["mono", m.version_differs && "differs"], title: versionText(m)},
+        m.version || h("span", {class: "muted"}, m.reach === "never_heard" ? "—" : "unknown"),
+        m.version_differs ? h("span", {class: "neq"}, " ≠") : null),
       h("td", {class: "mono", title: m.state || null}, m.state ? m.state.replace(/^(.{8})[^@]*/, "$1") : "—",
         m.state_differs ? h("span", {class: "neq"}, " ≠") : null),
       h("td", {}, m.reach === "hub" ? "—" : m.heard_ms_ago != null ? `${duration(m.heard_ms_ago)} ago` : "never"));
   });
   return h("div", {class: "table-wrap"}, h("table", {class: "table"},
     h("thead", {}, h("tr", {},
-      ["Id", "Name", "Role", "Votes", "Address", "Users", "Reach", "Links", "Rules", "State", "Last heard"]
+      ["Id", "Name", "Role", "Votes", "Address", "Users", "Reach", "Links", "Rules", "Version", "State", "Last heard"]
         .map((c, i) => h("th", {scope: "col", class: [0, 3, 5, 7].includes(i) && "num"}, c)))),
     h("tbody", {}, rows)));
 }

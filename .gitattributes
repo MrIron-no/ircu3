@@ -1,0 +1,2 @@
+# `git archive` fills in the commit and refs, so a build from an export knows its version (crates/version).
+crates/version/archive.txt export-subst

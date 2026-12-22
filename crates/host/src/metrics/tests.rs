@@ -137,6 +137,7 @@ fn mesh(id: u32, reachable: bool, links: &[(u32, bool)]) -> MeshServer {
         ),
         hears: None,
         link_reports: None,
+        version: None,
     }
 }
 
@@ -336,7 +337,7 @@ fn the_exposition_shows_the_node_and_the_mesh_as_it_sees_them() {
     }
     let build = format!(
         "ircu3_build_info{{version=\"{}\",build=\"{}\"}} 1",
-        env!("CARGO_PKG_VERSION"),
+        ircu3_version::VERSION,
         escape_label(BUILD)
     );
     assert!(samples.contains(&build), "{text}");

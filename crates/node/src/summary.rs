@@ -30,6 +30,10 @@ pub struct Summary {
     pub server_name: String,
     pub server_id: ServerId,
     pub incarnation: Incarnation,
+    /// This server's version string, as its IRC `351` reply and every other server show it (`ircu3-v0.1.0`,
+    /// `ircu3-5f40bb6942d2-dirty`); `None` from a server that reports none.
+    #[serde(default)]
+    pub version: Option<String>,
     pub ready: bool,
     pub halted: Option<String>,
     pub stalled: bool,
@@ -134,6 +138,11 @@ pub struct SummaryMeshServer {
     /// Its account of each of its link neighbours, from its latest report; `None` if no report with them was heard.
     #[serde(default)]
     pub link_reports: Option<Vec<SummaryLinkReport>>,
+    /// Its version string, as its IRC `351` reply shows it (`ircu3-v0.1.0`, `ircu3-5f40bb6942d2`), from its latest
+    /// report (this server's own for itself). `None`: unknown, for a server of mesh protocol 1 or one heard only over
+    /// protocol 1 links.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// What a server reports about one of its link neighbours. Times are wall times in ms since the
@@ -456,10 +465,15 @@ fn build(src: &Source<'_>, lists: bool) -> Summary {
         (Vec::new(), Vec::new())
     };
 
+    let mesh: Vec<SummaryMeshServer> = src.mesh.iter().map(|m| mesh_server(src, m)).collect();
     Summary {
         server_name: src.server_name.to_owned(),
         server_id: src.server_id,
         incarnation: src.incarnation,
+        version: mesh
+            .iter()
+            .find(|m| m.id == src.server_id)
+            .and_then(|m| m.version.clone()),
         ready: src.ready,
         halted: src.halted.map(str::to_owned),
         stalled: src.stalled,
@@ -511,7 +525,7 @@ fn build(src: &Source<'_>, lists: bool) -> Summary {
         servers,
         users,
         channels,
-        mesh: src.mesh.iter().map(|m| mesh_server(src, m)).collect(),
+        mesh,
         p10_link: src.p10_link,
         link_holds: src.link_holds.to_vec(),
         dials: Vec::new(),
@@ -598,6 +612,7 @@ fn mesh_server(src: &Source<'_>, m: &MeshServer) -> SummaryMeshServer {
                 })
                 .collect()
         }),
+        version: m.version.as_ref().map(|v| v.as_str().to_owned()),
     }
 }
 
@@ -1097,7 +1112,9 @@ mod tests {
 
     #[test]
     fn mesh_section_names_servers_and_renders_digests_and_branches() {
-        use crate::frame::{DialReport, DialStep, HoldReport, LinkReport, PeerLink, StateDigest};
+        use crate::frame::{
+            DialReport, DialStep, HoldReport, LinkReport, PeerLink, ServerVersion, StateDigest,
+        };
         use crate::io::HoldCause;
         let reports = vec![
             LinkReport {
@@ -1149,6 +1166,7 @@ mod tests {
                 ]),
                 hears: Some(vec![ServerId(2)]),
                 link_reports: Some(reports),
+                version: ServerVersion::new("ircu3-v0.1.0"),
             },
             MeshServer {
                 server: ServerId(3),
@@ -1166,6 +1184,7 @@ mod tests {
                 }]),
                 hears: None,
                 link_reports: None,
+                version: None,
             },
             MeshServer {
                 server: ServerId(9),
@@ -1180,6 +1199,7 @@ mod tests {
                 links: None,
                 hears: None,
                 link_reports: None,
+                version: None,
             },
         ];
         let s = summarize(&snap);
@@ -1232,6 +1252,21 @@ mod tests {
         assert_eq!(r["dial"]["step"], "identify");
         assert_eq!(r["dial"]["error"], "dialled leaf3 but the peer is hub2");
         assert_eq!(v["mesh"][1]["link_reports"], serde_json::Value::Null);
+        // Versions: the one reported, none from a server that reports none.
+        assert_eq!(me.version.as_deref(), Some("ircu3-v0.1.0"));
+        assert_eq!(
+            s.version.as_deref(),
+            Some("ircu3-v0.1.0"),
+            "this server's, at the top"
+        );
+        assert_eq!(v["version"], "ircu3-v0.1.0");
+        assert_eq!(leaf3.version, None);
+        assert_eq!(v["mesh"][0]["version"], "ircu3-v0.1.0");
+        assert_eq!(v["mesh"][1]["version"], serde_json::Value::Null);
+        assert_eq!(
+            summarize_brief(&snap).mesh[0].version.as_deref(),
+            Some("ircu3-v0.1.0")
+        );
         assert_eq!(v["links"][0]["established_ms"], 1_767_225_600_000u64);
         let back: Summary = serde_json::from_value(v).expect("round trip");
         assert_eq!(back, s);

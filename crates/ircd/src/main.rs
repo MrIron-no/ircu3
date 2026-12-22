@@ -12,6 +12,7 @@ use ircu3_host::{auth, netadmin, netdiff, netverify, process, tls, upgrade_cli};
 
 const USAGE: &str = "\
 Usage: ircd --config <path> [--pidfile <path>]
+       ircd --version
        ircd upgrade --config <path> [--allow-rules-downgrade] [--timeout <seconds>]
        ircd hash-password < <password-file>
        ircd pin <cert.pem>
@@ -27,6 +28,8 @@ Options:
   --config <path>  node.toml to load (it names the network.toml to use)
   --pidfile <path> write the server's pid there; a successor rewrites it after an upgrade
   --help           print this help and exit
+  --version        print the version (the release tag or git revision built from, as IRC
+                   VERSION and the admin API show it) and exit
 
 upgrade            replaces the running server's binary ([upgrade] binary, default the
                    running one's path) without dropping a client or a mesh link: asks the
@@ -86,6 +89,7 @@ Logging is controlled by RUST_LOG (default: info).";
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
+    Version,
     Run {
         config: PathBuf,
         pidfile: Option<PathBuf>,
@@ -127,6 +131,11 @@ enum Command {
 fn parse_args(args: &[String]) -> Result<Command, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(Command::Help);
+    }
+    if let [flag] = args
+        && (flag == "--version" || flag == "-V")
+    {
+        return Ok(Command::Version);
     }
     match args.first().map(String::as_str) {
         Some("network") => parse_network_args(&args[1..]),
@@ -337,6 +346,10 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Ok(Command::Version) => {
+            println!("ircd {}", ircu3_version::VERSION);
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::Run { config, pidfile }) => (config, pidfile),
         Ok(Command::Upgrade(up)) => {
             return match upgrade_cli::run(&up, Profile::Server) {
@@ -450,7 +463,7 @@ fn run_admin_command(cmd: Command) -> anyhow::Result<()> {
                 print!("{}", netdiff::render(&diff));
             }
         }
-        Command::Help | Command::Run { .. } | Command::Upgrade(_) => {
+        Command::Help | Command::Version | Command::Run { .. } | Command::Upgrade(_) => {
             unreachable!("not an admin command")
         }
     }
@@ -474,6 +487,14 @@ mod tests {
             parse_args(&args(&["--config", "x", "--help"])),
             Ok(Command::Help)
         );
+    }
+
+    #[test]
+    fn version_flag() {
+        assert_eq!(parse_args(&args(&["--version"])), Ok(Command::Version));
+        assert_eq!(parse_args(&args(&["-V"])), Ok(Command::Version));
+        // Only on its own.
+        assert!(parse_args(&args(&["--version", "--config", "x"])).is_err());
     }
 
     #[test]

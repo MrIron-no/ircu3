@@ -589,7 +589,7 @@ survives a hot reload and follows a migrating Hydra session).
 `GET /state` returns the entire network state: every user's nick, ident, real host
 and IP address, account and away message, every channel with its key, ban and exception lists, and
 the mesh topology. `GET /summary` is a compact view of the same, cheap to poll every second:
-server name, id and incarnation, ready/halted/stalled, phase, majority, rules version, the network
+server name, id, incarnation and `version` (see [Versions](#versions)), ready/halted/stalled, phase, majority, rules version, the network
 config's version, members and links, `state_hash`, `log_len`, links (peer, handshake or
 established, and the mesh `protocol` version negotiated with the peer), reachable and visible
 servers, `visible_to_network` with `unseen_by` (reachable servers known not to show this one) and `hidden_reachable` (reachable servers not shown here), every known
@@ -605,8 +605,9 @@ them: `peer`, `failures` in a row, the latest `error`, `failing_since_ms` and `l
 holds and failing dials come with their beacons: `mesh[].link_reports`, one per link
 neighbour, with `peer`, `since_ms` (since when the link is in its state; `null` when not linked since that server
 started), `hold` (`cause`, `until_ms`) and `dial` (`step`, `error`, `failures`, `failing_since_ms`), times on that
-server's clock; `null` for a server whose reports have not been heard. `links[].established_ms` is when each of this server's links
-was established. The [network admin UI](#network-admin-ui-ircu3-admin) draws the mesh from
+server's clock; `null` for a server whose reports have not been heard. `mesh[].version` is each server's version
+string, `null` while unknown (a server of mesh protocol 1, or one heard over protocol 1 links only).
+`links[].established_ms` is when each of this server's links was established. The [network admin UI](#network-admin-ui-ircu3-admin) draws the mesh from
 `/summary`. A `ready` server whose `visible_to_network`
 stays false is an outage that looks healthy otherwise: other servers' clients do not see its users.
 `ircd` logs a warning (`ready but not visible to the network for 30 s: ...`) once such a gap has
@@ -738,7 +739,7 @@ that sorts first, `b` the other):
 | Metric | Type | Value |
 | --- | --- | --- |
 | `ircu3_up` | gauge | 1 |
-| `ircu3_build_info{version,build}` | gauge | 1; the crate version and the build id (`GET /upgrade/status`'s `build`) |
+| `ircu3_build_info{version,build}` | gauge | 1; the version string ([Versions](#versions)) and the build id (`GET /upgrade/status`'s `build`) |
 | `ircu3_process_start_time_seconds` | gauge | when this process started (a hot reload starts a new one), Unix seconds |
 | `ircu3_server_info{member,id,program}` | gauge | 1; this server, `program` `ircd` or `ircu3-gateway` |
 | `ircu3_ready`, `ircu3_halted`, `ircu3_majority` | gauge | 0 or 1, as in `GET /summary` |
@@ -1592,7 +1593,8 @@ ircd upgrade --config /etc/ircu3/node.toml
 The command asks the admin API that `node.toml` names (`admin_listen`, `admin_token`) with `POST /upgrade` and
 polls `GET /upgrade/status` until the outcome (`--timeout <seconds>`, default 60). `kill -USR2 <pid>` starts an
 upgrade too, without waiting; `GET /upgrade/status` reports it (`state`: `idle`, `running`, `succeeded` or
-`failed`, with `phase`, `error`, the answering `pid`, `build`, and `last_upgrade` with its `freeze_ms`).
+`failed`, with `phase`, `error`, the answering `pid`, its `build` id and `version` string, and `last_upgrade` with its
+`freeze_ms`).
 
 The running process starts the new one with the same arguments and hands it the server's state, every listener
 and every connection over a socketpair: the new process loads `node.toml` and its certificates afresh (like a
@@ -1683,18 +1685,22 @@ no common mesh protocol: the peer speaks 3 to 4, this server 1 (peer build "ircu
 and counts the refusal in `GET /state` (`counters.protocol_mismatches`); the other sees the link go down. `GET /summary` shows the version every link runs
 (`links[].protocol`), so you can watch a rollout move links to the new protocol as both ends are upgraded.
 
-This release speaks mesh protocol **1**. A network on an earlier development build (which spoke protocols numbered
-3 to 5) does not link with it: restart the whole network onto this release (see
+This release speaks mesh protocols **1 and 2**. A network on an earlier development build (which spoke protocols
+numbered 3 to 5) does not link with it: restart the whole network onto this release (see
 [Restarting the whole network](#restarting-the-whole-network)). Protocol 1 carries the topology each server sends
 with its beacons with **link reports**: for each of its link neighbours since when the link is up or down, its
 hold-down (an operator `SQUIT` or flap damping, and until when) and its failing dials (the step, the error, how many
 attempts, since when), so that one server's `GET /summary` (`mesh[].link_reports`) and the admin map explain every
 link of the mesh, not only its own.
 
-**Mixed versions are fine.** When a later release brings protocol 2, it will also speak protocol 1: during a rolling
-upgrade links between an upgraded server and one not yet upgraded speak protocol 1, links between upgraded servers
-protocol 2. Neither the rules version nor the replicated state changes with the mesh protocol, so nothing has to be
-activated or signed.
+Protocol 2 adds each server's **version string** to its topology ([Versions](#versions)), so every server knows which
+build every other one runs.
+
+**Mixed versions are fine.** This release also speaks protocol 1: during a rolling upgrade from a release of protocol
+1 only, links between an upgraded server and one not yet upgraded speak protocol 1, links between upgraded servers
+protocol 2. Until a path of protocol 2 links joins two servers, neither knows the other's version (`null` in
+`/summary`, "unknown" in the admin); once every server is upgraded, every server shows every version. Neither the
+rules version nor the replicated state changes with the mesh protocol, so nothing has to be activated or signed.
 
 `GET /summary` also gives the hub's own established links their establishment time (`links[].established_ms`), so the
 map shows exactly since when a link is up.
@@ -1707,6 +1713,34 @@ that end is upgraded. `links[].protocol` in `GET /summary` shows the move, and `
 `GET /state` counts the links each server moved. Since a build speaks the protocol before its own, upgrade by one
 release at a time: a link carried into a build that no longer speaks its version is closed
 (`protocol <n> is not spoken by this build`) and dialled again in a version both speak.
+
+### Versions
+
+Every build has a **version string**, fixed when it is compiled: `ircu3-` and the release tag it was built from
+(`ircu3-v0.1.0`), or, built from any other commit, the git revision as 12 hex digits (`ircu3-5f40bb6942d2`), with
+`-dirty` when tracked files had uncommitted changes. A build from a `git archive` export (no `.git`) takes the tag or
+revision git wrote into `crates/version/archive.txt`; one that cannot tell says `ircu3-unknown`. `IRCU3_VERSION` in
+the build environment sets the part after `ircu3-` instead (1 to 58 bytes of printable ASCII without spaces); set it
+for a build that sees neither, such as a container build that leaves out `.git`. The
+`-dirty` mark is checked when the commit, a branch or tag, or git's index changes (a commit or `git add`), not on
+every edit.
+
+The same string shows everywhere, so one value identifies a build wherever you look:
+
+- `ircd --version`, `ircu3-gateway --version`, `ircu3-admin --version`;
+- the IRC `VERSION` reply (`351 <nick> ircu3-v0.1.0.0 <server> :...`, ircu2's `<version>.<debug level>`), and `002`
+  and `004`; `VERSION <server>` of another member is answered by that member with its own, and a P10 user's
+  `VERSION` of a member's P10 server with that member's (as the mesh reports it);
+- `GET /summary`: `version` for the server itself and `mesh[].version` for every server it hears, over mesh protocol 2
+  links (`null` for a server of protocol 1, or one heard over protocol 1 links only);
+- `GET /upgrade/status` (`version`, next to the `build` id the upgrade's checks compare);
+- `/metrics`: `ircu3_build_info{version,build}`;
+- `ircu3-admin`: the members table, a member's panel and its card on the map; servers whose version differs from the
+  one most run (on a tie, the hub's) are marked, and the **Versions** tile counts the members per version.
+
+A service member reports the version of the ircu3 library it links, or its own program's
+(`ServiceCore::set_version`, e.g. `rustworld-0.3.0`). The version string is for display; the hot upgrade compares
+build ids (`IRCU3_BUILD_ID`), which it does not change.
 
 ### Order of an upgrade
 

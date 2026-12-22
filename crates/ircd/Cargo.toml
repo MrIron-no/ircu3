@@ -10,6 +10,7 @@ publish = false
 # The server runtime: config, listeners, mesh links, admin API, hot reload.
 ircu3-host.workspace = true
 ircu3-core.workspace = true
+ircu3-version.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 hex.workspace = true

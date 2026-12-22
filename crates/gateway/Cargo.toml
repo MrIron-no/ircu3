@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 # The server runtime, run with `Profile::Gateway`: mesh links, the P10 border, admin API, hot reload.
 ircu3-host.workspace = true
+ircu3-version.workspace = true
 
 [dev-dependencies]
 ircu3-core.workspace = true

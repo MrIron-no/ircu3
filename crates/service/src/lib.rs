@@ -20,6 +20,11 @@ pub use crate::bootstrap::NetworkCache;
 pub use crate::config::ServiceConfig;
 pub use crate::core::{Action, Event, Frozen, PseudoUser, RestoreError, ServiceCore, SubmitError};
 pub use crate::runner::{Connector, Host, Runner, RunnerHandle, ServerHost};
+pub use ircu3_irc::server::InvalidVersion;
+
+/// The version string of this ircu3 library build (its release tag or git revision, `ircu3_version::VERSION`): what
+/// a service member reports unless it sets its own ([`ServiceCore::set_version`]).
+pub const VERSION: &str = ircu3_version::VERSION;
 
 /// The types a service works with, re-exported so it needs no other ircu3 crate for them.
 pub mod types {

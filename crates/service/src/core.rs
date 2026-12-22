@@ -16,7 +16,7 @@ use ircu3_irc::config::ServerConfig;
 use ircu3_irc::remote::{AccountLookupResult, SaslVerdict, SpamTarget};
 use ircu3_irc::sasl::AuthRequest;
 use ircu3_irc::server::{
-    Server, ServerInput, ServerOutput, ServerTimer, ServiceEvent, ServiceInput,
+    InvalidVersion, Server, ServerInput, ServerOutput, ServerTimer, ServiceEvent, ServiceInput,
 };
 use ircu3_node::config::{Member, NetworkConfig, NodeConfig};
 use ircu3_node::io::{InjectOp, Input, LinkId, Message, MsgKind, MsgTarget, Output, RequestId};
@@ -417,6 +417,21 @@ impl ServiceCore {
             core.input(now, ServerInput::Node(Input::LinkDown { link }));
         }
         Ok(core)
+    }
+
+    /// Sets the version string this member reports: its IRC `351` reply, and the version every server of the mesh
+    /// shows for it (`/summary`, `ircu3-admin`), carried in its topology over mesh protocol 2 links. By default it is
+    /// the ircu3 library's ([`crate::VERSION`]); a service sets its own program's, e.g.
+    /// `concat!("rustworld-", env!("CARGO_PKG_VERSION"))`, after [`ServiceCore::new`] and again after
+    /// [`ServiceCore::restore`]. A version is 1 to 64 bytes of printable ASCII without spaces; anything else is
+    /// refused and the version stays.
+    pub fn set_version(&mut self, version: &str) -> Result<(), InvalidVersion> {
+        self.server.set_version(version)
+    }
+
+    /// The version string this member reports ([`ServiceCore::set_version`]).
+    pub fn version(&self) -> &str {
+        &self.server.config().version
     }
 
     /// Opt in (or out) of [`Event::StateChanged`], the live history. Off by default: services follow the final

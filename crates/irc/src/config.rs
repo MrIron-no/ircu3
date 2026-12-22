@@ -6,8 +6,9 @@ use crate::ipcheck::IpCheckConfig;
 use crate::lookup::LookupConfig;
 use crate::oper::OperBlock;
 
-/// Default software version shown in `002`/`004`/`351`.
-pub const DEFAULT_VERSION: &str = concat!("ircu3-", env!("CARGO_PKG_VERSION"));
+/// Software version shown in `002`/`004`/`351`: the build's version string (`ircu3_version`), the one the admin API
+/// and the mesh topology report.
+pub const DEFAULT_VERSION: &str = ircu3_version::VERSION;
 /// Default `003` creation text.
 pub const DEFAULT_CREATED: &str = "at startup";
 /// The periodic sweep runs this often.
@@ -751,7 +752,7 @@ mod tests {
         let c = ServerConfig::new("hub1.testnet", "testnet");
         assert_eq!(c.server_name, "hub1.testnet");
         assert_eq!(c.network_name, "testnet");
-        assert!(c.version.starts_with("ircu3-"));
+        assert_eq!(c.version, ircu3_version::VERSION);
         assert_eq!(c.motd, None);
         assert!(!c.sasl_external);
         assert_eq!(c.sweep_interval_ms, 1_000);

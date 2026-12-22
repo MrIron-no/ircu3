@@ -25,7 +25,8 @@
 //!   this server knows it: its own hold-downs (`link_holds`: an operator `SQUIT` or flap damping, with the time left)
 //!   and the peers it dials and fails to reach (`dials`: failures in a row, the latest error, since when).
 //!   `?brief=true` leaves out the user and channel lists (`summary::summarize_brief`). Built in the node from its
-//!   live state (`Node::summary`), without the copy of the state `/state` makes.
+//!   live state (`Node::summary`), without the copy of the state `/state` makes. `version` is this server's version
+//!   string and each `mesh` server's `version` the one it reports (`None` for a server of mesh protocol 1).
 //! - `GET /lookup/users?q=<mask>`, `GET /lookup/channels?q=<mask>`, `GET /lookup/channel?name=<#chan>` (each with
 //!   `limit` and `cursor`): a page of the matching users or channels, or one channel and a page of its members, read
 //!   from the state in place with bounded work per request ([`lookup`]).
@@ -74,8 +75,9 @@
 //! - `POST /upgrade` (body optional: `{"allow_rules_downgrade": <bool>}`, plus `"fault": <name>` in `test-control`
 //!   builds) starts a hot reload of the binary (`crate::handover::upgrade`) → `202 {"id": <id>}`, or `409
 //!   {"error", "id"}` while one runs. `GET /upgrade/status` → `UpgradeStatus`: `state` (`idle`, `running`,
-//!   `succeeded`, `failed`), the latest `id`, `phase`, `error`, the answering process's `pid` and `build`, start and
-//!   end times, and `last_upgrade` (`{unix_ms, freeze_ms}` of the upgrade that started this process). The process
+//!   `succeeded`, `failed`), the latest `id`, `phase`, `error`, the answering process's `pid`, `build` (the build id
+//!   the upgrade checks compare) and `version` (its version string, `ircu3_version::VERSION`), start and end times,
+//!   and `last_upgrade` (`{unix_ms, freeze_ms}` of the upgrade that started this process). The process
 //!   answering changes with a successful upgrade: the successor reports `succeeded` with the same id. Compiled into
 //!   every build, like `/network-config`.
 //! - Malformed bodies or queries → `400 {"error": …}`; a stopped node → `503 {"error": …}`;
@@ -1864,6 +1866,7 @@ mod tests {
             "server_name",
             "server_id",
             "incarnation",
+            "version",
             "ready",
             "halted",
             "stalled",
@@ -2782,6 +2785,7 @@ mod tests {
                 .as_str()
                 .is_some_and(|b| b.starts_with("ircd "))
         );
+        assert_eq!(body["version"], ircu3_version::VERSION);
         assert!(body["last_upgrade"].is_null());
 
         let (status, body) = call(app.clone(), "POST", "/upgrade", "").await;

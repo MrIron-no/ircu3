@@ -32,6 +32,18 @@ pub(crate) fn handle(server: &mut Server, conn: ConnId, line: &IrcLine) {
     server.reply(conn, lines);
 }
 
+/// `351` of another member's server `name`, whose version string is `version`, for `nick`: what that member's own
+/// [`report`] gives (the P10 border answers a P10 user's `VERSION` of it so).
+pub(crate) fn member_report(name: &str, nick: &str, version: &str) -> Vec<IrcLine> {
+    vec![numeric::rpl_version(
+        name,
+        nick,
+        version,
+        DEBUG_LEVEL,
+        SERVER_INFO,
+    )]
+}
+
 /// `351` for `nick`, then the `005` lines when `my_user` (IRCu's `m_version` once the query is this server's).
 pub(crate) fn report(server: &Server, nick: &str, my_user: bool) -> Vec<IrcLine> {
     let cfg = server.config();

@@ -12,7 +12,7 @@ import {h, svg, duration} from "./dom.js";
 const NODE_W = 200;
 const MIN_W = 150;
 const MAX_W = 270;
-const NODE_H = 52;
+const NODE_H = 62;
 const PAD = 40;
 
 const STATUS_TEXT = {
@@ -93,7 +93,13 @@ function memberTitle(m, map) {
   const share = userShare(m, map);
   const users = !takesClients(m) ? "takes no clients"
     : `${usersText(m.users)}${share ? ` (${share} of the network)` : ""}`;
-  return `${m.name} (${m.role || "not in the config"}): ${memberSub(m, map, false)}\n${users}`;
+  return `${m.name} (${m.role || "not in the config"}): ${memberSub(m, map, false)}\n${users}\n${versionText(m)}`;
+}
+
+/** Member `m`'s version for its card and tooltip: its version string, or why it is not known. */
+export function versionText(m) {
+  if (m.version) return m.version_differs ? `${m.version} (differs)` : m.version;
+  return m.reach === "never_heard" ? "version not known" : "version unknown (mesh protocol 1)";
 }
 
 function truncate(s, n) {
@@ -266,9 +272,12 @@ export class MeshMap {
         this.drag && this.drag.name === m.name && this.drag.moved && "dragging", heatClass].filter(Boolean).join(" "));
       const name = truncate(m.name, 30);
       const sub = truncate(memberSub(m, this.map, heat), 38);
+      const ver = truncate(m.version || (m.reach === "never_heard" ? "" : "version unknown"), 40);
       n.name.textContent = name;
       n.sub.textContent = sub;
-      this.size(n, Math.max(name.length * 7.6, sub.length * 6.1));
+      n.ver.textContent = ver;
+      n.ver.setAttribute("class", m.version_differs ? "ver differs" : m.version ? "ver" : "ver unknown");
+      this.size(n, Math.max(name.length * 7.6, sub.length * 6.1, ver.length * 5.8));
       n.role.textContent = ROLE_GLYPH[m.role] || "?";
       n.you.style.display = m.reach === "hub" ? "" : "none";
       n.title.textContent = memberTitle(m, this.map);
@@ -285,6 +294,7 @@ export class MeshMap {
     const title = svg("title");
     const name_ = svg("text", {class: "name", x: 52, y: 22});
     const sub = svg("text", {class: "sub", x: 52, y: 38});
+    const ver = svg("text", {class: "ver", x: 52, y: 52});
     const role = svg("text", {class: "role", x: 26, y: NODE_H / 2 + 3.5, "text-anchor": "middle"});
     const you = svg("g", {},
       svg("rect", {class: "you-bg", width: 30, height: 16, rx: 8}),
@@ -296,14 +306,14 @@ export class MeshMap {
       title,
       ring, shadow, bg,
       svg("circle", {class: "badge-bg", cx: 26, cy: NODE_H / 2, r: 17}),
-      role, name_, sub, you);
+      role, name_, sub, ver, you);
     g.addEventListener("keydown", e => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         this.onSelect({kind: "member", name});
       }
     });
-    const n = {g, name: name_, sub, role, you, title, ring, shadow, bg, w: 0, scale: 1};
+    const n = {g, name: name_, sub, ver, role, you, title, ring, shadow, bg, w: 0, scale: 1};
     this.size(n, 0);
     return n;
   }

@@ -803,6 +803,7 @@ mod tests {
             ),
             hears: Some(others.iter().map(|&p| ServerId(p)).collect()),
             link_reports: None,
+            version: None,
         }
     }
 
@@ -814,6 +815,7 @@ mod tests {
             server_name: NAMES[id as usize - 1].into(),
             server_id: ServerId(id),
             incarnation: Incarnation(u64::from(id) * 10),
+            version: None,
             ready: true,
             halted: None,
             stalled: false,

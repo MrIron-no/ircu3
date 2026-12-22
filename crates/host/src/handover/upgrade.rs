@@ -92,7 +92,12 @@ pub struct UpgradeStatus {
     pub error: Option<String>,
     /// The process answering.
     pub pid: u32,
+    /// Its build id ([`BUILD`]), which the upgrade's checks compare.
     pub build: String,
+    /// Its version string (`ircu3_version::VERSION`: the release tag or git revision it was built from), as its IRC
+    /// `351` and the mesh show it. Empty from a build before it was reported.
+    #[serde(default)]
+    pub version: String,
     pub started_unix_ms: Option<u64>,
     pub finished_unix_ms: Option<u64>,
     /// The upgrade that started this process, carried over from upgrade to upgrade.
@@ -108,6 +113,7 @@ impl UpgradeStatus {
             error: None,
             pid: std::process::id(),
             build: BUILD.to_string(),
+            version: crate::config::VERSION.to_string(),
             started_unix_ms: None,
             finished_unix_ms: None,
             last_upgrade,

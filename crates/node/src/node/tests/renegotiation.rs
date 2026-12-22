@@ -6,11 +6,15 @@ use super::*;
 use crate::frame::{ProtocolFrame, ProtocolVersion};
 use crate::node::renegotiation::{MAX_OFFERS, OFFER_RETRY_MS};
 
-const V1: ProtocolVersion = ProtocolVersion::V1;
+/// The protocol of a link before an upgrade: this build's newest.
+const CUR: ProtocolVersion = ProtocolVersion::CURRENT;
 const NEXT: ProtocolVersion = ProtocolVersion::TEST_NEXT;
 
-/// A build that speaks protocol 1 and the test protocol after it.
-const UPGRADED: ProtocolRange = ProtocolRange { min: V1, max: NEXT };
+/// A build that speaks this build's protocols and the test protocol after them.
+const UPGRADED: ProtocolRange = ProtocolRange {
+    min: ProtocolVersion::V1,
+    max: NEXT,
+};
 
 /// A hot upgrade of `n` to a build speaking `protocols`: the node goes through a handover's encoding, then runs on the
 /// new build's range.
@@ -120,7 +124,7 @@ fn probe(n: &mut Node, req: u64, ms: u64) -> Vec<Vec<u8>> {
 fn a_hot_upgrade_of_both_ends_moves_the_link_up_without_dropping_it() {
     let mut m = pair(ProtocolRange::BUILD, ProtocolRange::BUILD);
     tick_to(&mut m, 500, 2_000);
-    assert_eq!(link_protocols(&m.nodes[0]), [Some(1)]);
+    assert_eq!(link_protocols(&m.nodes[0]), [Some(CUR.0)]);
 
     hot_upgrade(&mut m.nodes[0], UPGRADED);
     tick_to(&mut m, 2_500, 20_000);
@@ -128,7 +132,7 @@ fn a_hot_upgrade_of_both_ends_moves_the_link_up_without_dropping_it() {
     assert_eq!(protocol_frames_in(&m, 1), 1, "one offer, answered");
     assert_eq!(protocol_frames_in(&m, 0), 1, "the old build's range");
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(1)]);
+        assert_eq!(link_protocols(n), [Some(CUR.0)]);
         assert_eq!(n.snapshot().counters.protocol_switches, 0);
     }
 
@@ -138,7 +142,7 @@ fn a_hot_upgrade_of_both_ends_moves_the_link_up_without_dropping_it() {
     assert_eq!(protocol_frames_in(&m, 0), 2, "hub2's offer");
     assert_eq!(protocol_frames_in(&m, 1), 2, "hub1's accept");
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(2)]);
+        assert_eq!(link_protocols(n), [Some(NEXT.0)]);
         assert_eq!(n.snapshot().counters.protocol_switches, 1);
         assert_eq!(
             n.links.values().next().map(|l| l.decoder.version()),
@@ -189,22 +193,22 @@ fn the_switch_happens_at_a_frame_boundary() {
         "{answer:?}"
     );
     assert_eq!(
-        sent.last().map(|d| d[4]),
-        Some(1),
-        "the accept, at protocol 1"
+        sent.last().map(|d| u16::from(d[4])),
+        Some(CUR.0),
+        "the accept, at the old protocol"
     );
-    assert_eq!(link_protocols(&m.nodes[1]), [Some(2)]);
+    assert_eq!(link_protocols(&m.nodes[1]), [Some(NEXT.0)]);
     let d = &m.nodes[1].links[&link1].decoder;
-    assert_eq!((d.version(), d.switching_to()), (Some(V1), Some(NEXT)));
-    // A frame hub1 sent before it read the accept is still read at protocol 1.
+    assert_eq!((d.version(), d.switching_to()), (Some(CUR), Some(NEXT)));
+    // A frame hub1 sent before it read the accept is still read at the old protocol.
     let early = probe(&mut m.nodes[0], 7, 1_001);
     assert!(!early.is_empty());
     for data in early {
-        assert_eq!(data[4], 1);
+        assert_eq!(u16::from(data[4]), CUR.0);
         let after = m.nodes[1].handle(t(1_001), Input::Bytes { link: link1, data });
         assert!(closes(&after).is_empty(), "{after:?}");
     }
-    // hub1 reads the accept and moves at once; its next frame, at protocol 2, ends hub2's switch.
+    // hub1 reads the accept and moves at once; its next frame, at the new one, ends hub2's switch.
     let mut out = Vec::new();
     for o in answer {
         if let Output::Send { data, .. } = o {
@@ -212,12 +216,12 @@ fn the_switch_happens_at_a_frame_boundary() {
         }
     }
     assert!(closes(&out).is_empty(), "{out:?}");
-    assert_eq!(link_protocols(&m.nodes[0]), [Some(2)]);
+    assert_eq!(link_protocols(&m.nodes[0]), [Some(NEXT.0)]);
     assert_eq!(m.nodes[0].links[&link0].decoder.version(), Some(NEXT));
     let late = probe(&mut m.nodes[0], 8, 1_003);
     assert!(!late.is_empty());
     for data in late {
-        assert_eq!(data[4], 2);
+        assert_eq!(u16::from(data[4]), NEXT.0);
         m.nodes[1].handle(t(1_003), Input::Bytes { link: link1, data });
     }
     let d = &m.nodes[1].links[&link1].decoder;
@@ -236,7 +240,7 @@ fn crossing_offers_meet_at_the_same_version() {
     assert_eq!(protocol_frames_in(&m, 0), 2, "an offer and an accept");
     assert_eq!(protocol_frames_in(&m, 1), 2, "an offer and an accept");
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(2)]);
+        assert_eq!(link_protocols(n), [Some(NEXT.0)]);
         let d = &n.links.values().next().expect("the link").decoder;
         assert_eq!((d.version(), d.switching_to()), (Some(NEXT), None));
         assert_eq!(n.snapshot().counters.protocol_switches, 1);
@@ -263,7 +267,7 @@ fn an_unanswered_offer_is_repeated_a_bounded_number_of_times() {
     assert_eq!(at.len(), MAX_OFFERS as usize);
     assert_eq!(OFFER_RETRY_MS, 1_000);
     assert_eq!(at, [500, 1_500, 3_500, 7_500, 15_500]);
-    assert_eq!(link_protocols(&n), [Some(1)]);
+    assert_eq!(link_protocols(&n), [Some(CUR.0)]);
     // An answer ends the round early.
     let mut n = node(1, 3);
     establish(&mut n, 1, 2);
@@ -303,7 +307,7 @@ fn only_an_end_with_a_higher_version_offers() {
         protocol_frames(&out),
         [ProtocolFrame::Offer(ProtocolRange::BUILD)]
     );
-    assert_eq!(link_protocols(&n), [Some(1)]);
+    assert_eq!(link_protocols(&n), [Some(CUR.0)]);
 }
 
 /// A node on a link at the test protocol (both ends speak it).
@@ -335,7 +339,7 @@ fn node_at_next() -> Node {
             data: Frame::Hello(peer_hello(2)).encode_as(NEXT),
         },
     );
-    assert_eq!(link_protocols(&n), [Some(2)]);
+    assert_eq!(link_protocols(&n), [Some(NEXT.0)]);
     n
 }
 
@@ -353,15 +357,15 @@ fn a_link_never_moves_down_in_band() {
         },
     );
     assert_eq!(out, vec![]);
-    assert_eq!(link_protocols(&n), [Some(2)]);
+    assert_eq!(link_protocols(&n), [Some(NEXT.0)]);
     for (version, reason) in [
         (
-            1,
-            "protocol 1 accepted, but the link speaks 2 and this server 1 to 2",
+            2,
+            "protocol 2 accepted, but the link speaks 3 and this server 1 to 3",
         ),
         (
-            3,
-            "protocol 3 accepted, but the link speaks 2 and this server 1 to 2",
+            4,
+            "protocol 4 accepted, but the link speaks 3 and this server 1 to 3",
         ),
     ] {
         let mut n = node_at_next();
@@ -399,15 +403,15 @@ fn a_link_dropped_mid_switch_reconnects_at_the_highest_common_version() {
     for (to, link, data) in std::mem::take(&mut m.queue) {
         m.nodes[to].handle(t(1_000), Input::Bytes { link, data });
     }
-    assert_eq!(link_protocols(&m.nodes[1]), [Some(2)]);
-    assert_eq!(link_protocols(&m.nodes[0]), [Some(1)]);
+    assert_eq!(link_protocols(&m.nodes[1]), [Some(NEXT.0)]);
+    assert_eq!(link_protocols(&m.nodes[0]), [Some(CUR.0)]);
     m.disconnect(0, 1);
     m.connect(0, 1);
     m.run();
     tick_to(&mut m, 1_500, 4_000);
     assert!(m.closed.is_empty(), "{:?}", m.closed);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(2)]);
+        assert_eq!(link_protocols(n), [Some(NEXT.0)]);
     }
     assert_eq!(protocol_frames_in(&m, 0), 0, "no offer on the new link");
     assert_events_flow(&mut m, 4_500);
@@ -440,7 +444,7 @@ fn a_handover_mid_switch_completes_the_switch() {
     tick_to(&mut m, 1_500, 20_000);
     assert!(m.closed.is_empty(), "{:?}", m.closed);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(2)]);
+        assert_eq!(link_protocols(n), [Some(NEXT.0)]);
         let d = &n.links.values().next().expect("the link").decoder;
         assert_eq!((d.version(), d.switching_to()), (Some(NEXT), None));
     }
@@ -464,6 +468,6 @@ fn a_link_handed_over_without_a_record_offers() {
     hot_upgrade(&mut m.nodes[0], UPGRADED);
     tick_to(&mut m, 500, 3_000);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(2)]);
+        assert_eq!(link_protocols(n), [Some(NEXT.0)]);
     }
 }

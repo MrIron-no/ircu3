@@ -6,6 +6,7 @@ use ircu3_core::encoding::hex32;
 use ircu3_core::ids::{Incarnation, ServerId};
 use ircu3_core::log::LogCounters;
 
+use crate::frame::ServerVersion;
 use crate::io::{
     AuditPage, Counters, LinkHold, LinkInfo, MeshServer, NodeSnapshot, Phase, SoftSplit,
 };
@@ -130,6 +131,21 @@ impl Node {
             .map(|h| self.now.mono_ns.saturating_sub(h.at_mono_ns) / 1_000_000)
     }
 
+    /// The version string `server` reports (`frame::Topology::version`), as the `/summary` mesh section shows it:
+    /// this node's own, else from the latest topology of the server's current origin (or of its newest one heard).
+    /// `None` while unknown (a server of protocol 1, or one heard over protocol 1 links only).
+    pub fn server_version(&self, server: ServerId) -> Option<&ServerVersion> {
+        if server == self.me.server {
+            return self.version.as_ref();
+        }
+        let origin = self
+            .liveness
+            .current_origin(server)
+            .filter(|o| self.mesh.latest(*o).is_some())
+            .or_else(|| self.mesh.origins().filter(|o| o.server == server).last())?;
+        self.mesh.topology(origin)?.version.as_ref()
+    }
+
     /// Every member, heard server and this node, as heard through beacon digests (the `/summary` mesh
     /// section). A server is described by its current origin's latest entry, else by the newest entry of any of its
     /// origins (an unreachable server keeps its last known links).
@@ -159,6 +175,7 @@ impl Node {
                         links: Some(t.links),
                         hears: Some(t.hears),
                         link_reports: t.reports,
+                        version: t.version,
                     };
                 }
                 let origin = self
@@ -181,6 +198,7 @@ impl Node {
                     links: topology.map(|t| t.links.clone()),
                     hears: topology.map(|t| t.hears.clone()),
                     link_reports: topology.and_then(|t| t.reports.clone()),
+                    version: topology.and_then(|t| t.version.clone()),
                 }
             })
             .collect()

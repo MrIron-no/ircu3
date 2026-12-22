@@ -26,6 +26,11 @@
 //! member at the other end of the link, for the Hydra lease, `lease.rs`), and a digest's [`Topology`] carries the
 //! reporting server's link reports. Kind 13 is [`Frame::Protocol`], the in-band renegotiation below.
 //!
+//! **Protocol 2** has the same frame kinds and bodies but one: a digest's [`Topology`] ends with the reporting
+//! server's version string ([`Topology::version`]: an `Option`, then a string of at most [`ServerVersion::MAX_LEN`]
+//! bytes of printable ASCII). Protocol 1 leaves it out, so a server learns another's version only over paths of
+//! protocol 2 links; a link that moves to 2 carries each topology again (`node/renegotiation.rs`).
+//!
 //! **Renegotiation.** A link keeps its version until both ends agree on a higher one, without dropping: after a hot
 //! upgrade the end whose build now speaks a higher version than the link's offers its range
 //! ([`ProtocolFrame::Offer`]); a peer that speaks a higher common version answers [`ProtocolFrame::Accept`] with it.
@@ -49,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use crate::io::{HoldCause, Message, RequestId};
 
 /// The version byte of frames at [`ProtocolVersion::CURRENT`].
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 /// Maximum value of the length prefix (= 2 + body len).
 pub const MAX_FRAME_LEN: u32 = 1 << 20;
 /// Maximum value of a preamble's length prefix.
@@ -77,13 +82,20 @@ pub struct ProtocolVersion(pub u16);
 impl ProtocolVersion {
     /// Protocol 1: the version preamble, then postcard frames of kinds 1..=13.
     pub const V1: ProtocolVersion = ProtocolVersion(1);
+    /// Protocol 2: protocol 1 with each server's version string in its topology.
+    pub const V2: ProtocolVersion = ProtocolVersion(2);
     /// The newest protocol this build speaks.
     pub const CURRENT: ProtocolVersion = ProtocolVersion(PROTOCOL_VERSION as u16);
     /// A protocol after [`ProtocolVersion::CURRENT`] that exists only in tests (and with the `test-protocol` feature,
     /// for the simulator), with its own frame encoding (every body followed by [`TEST_NEXT_MARKER`]): two nodes given
     /// different ranges act as two builds, and a node given a wider range after a handover as an upgraded one.
     #[cfg(any(test, feature = "test-protocol"))]
-    pub const TEST_NEXT: ProtocolVersion = ProtocolVersion(2);
+    pub const TEST_NEXT: ProtocolVersion = ProtocolVersion(3);
+
+    /// Whether frames of this version carry a server's version string in its topology (protocol 2 on).
+    pub fn carries_versions(self) -> bool {
+        self >= ProtocolVersion::V2
+    }
 
     /// Whether this build speaks the version (has its frame layout).
     pub fn is_spoken(self) -> bool {
@@ -94,6 +106,7 @@ impl ProtocolVersion {
     fn codec(self) -> Option<Codec> {
         match self {
             ProtocolVersion::V1 => Some(Codec::V1),
+            ProtocolVersion::V2 => Some(Codec::V2),
             #[cfg(any(test, feature = "test-protocol"))]
             ProtocolVersion::TEST_NEXT => Some(Codec::TestNext),
             _ => None,
@@ -121,6 +134,7 @@ pub const TEST_NEXT_MARKER: u8 = 0xa5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Codec {
     V1,
+    V2,
     #[cfg(any(test, feature = "test-protocol"))]
     TestNext,
 }
@@ -129,7 +143,7 @@ impl Codec {
     /// The highest frame kind this layout carries.
     fn max_kind(self) -> u8 {
         match self {
-            Codec::V1 => MAX_KIND_V1,
+            Codec::V1 | Codec::V2 => MAX_KIND_V1,
             #[cfg(any(test, feature = "test-protocol"))]
             Codec::TestNext => MAX_KIND_V1,
         }
@@ -144,8 +158,8 @@ pub struct ProtocolRange {
 }
 
 impl ProtocolRange {
-    /// What this build speaks: protocol 1 only. From protocol 2 on, a build speaks its own protocol and the one
-    /// before it.
+    /// What this build speaks: its own protocol and the one before it (1 and 2), so it links with the build before
+    /// it during a rolling upgrade.
     pub const BUILD: ProtocolRange = ProtocolRange {
         min: ProtocolVersion::V1,
         max: ProtocolVersion::CURRENT,
@@ -333,10 +347,10 @@ impl Frame {
             .codec()
             .unwrap_or_else(|| panic!("protocol {version} is not spoken by this build"));
         let body = match codec {
-            Codec::V1 => self.postcard_body(),
+            Codec::V1 | Codec::V2 => self.postcard_body(codec),
             #[cfg(any(test, feature = "test-protocol"))]
             Codec::TestNext => {
-                let mut body = self.postcard_body();
+                let mut body = self.postcard_body(Codec::V2);
                 body.push(TEST_NEXT_MARKER);
                 body
             }
@@ -350,13 +364,13 @@ impl Frame {
         out
     }
 
-    /// The postcard body of this frame.
-    fn postcard_body(&self) -> Vec<u8> {
+    /// The postcard body of this frame as `codec` (protocol 1 or 2) lays it out.
+    fn postcard_body(&self, codec: Codec) -> Vec<u8> {
         match self {
             Frame::Hello(b) => encode(b),
             Frame::Event(b) => encode(b),
             Frame::Ack(b) => encode(b),
-            Frame::Digest(b) => encode(b),
+            Frame::Digest(b) => wire::encode_digest(b, codec),
             Frame::ReplayRequest(b) => encode(b),
             Frame::SnapshotRequest(b) => encode(b),
             Frame::Snapshot(b) => encode(b),
@@ -372,16 +386,17 @@ impl Frame {
     /// Decodes a body of the given kind as `codec` lays it out. The kind must be one of the codec's.
     fn decode_body(codec: Codec, kind: u8, body: &[u8]) -> Result<Frame, FrameError> {
         match codec {
-            Codec::V1 => Frame::decode_postcard(kind, body),
+            Codec::V1 | Codec::V2 => Frame::decode_postcard(codec, kind, body),
             #[cfg(any(test, feature = "test-protocol"))]
             Codec::TestNext => match body.split_last() {
-                Some((&TEST_NEXT_MARKER, body)) => Frame::decode_postcard(kind, body),
+                Some((&TEST_NEXT_MARKER, body)) => Frame::decode_postcard(Codec::V2, kind, body),
                 _ => Err(FrameError::Decode("missing test protocol marker".into())),
             },
         }
     }
 
-    fn decode_postcard(kind: u8, body: &[u8]) -> Result<Frame, FrameError> {
+    /// A postcard body of protocol 1 or 2 (`codec`).
+    fn decode_postcard(codec: Codec, kind: u8, body: &[u8]) -> Result<Frame, FrameError> {
         fn body_of<T: DeserializeOwned>(body: &[u8]) -> Result<T, FrameError> {
             decode(body).map_err(|e| FrameError::Decode(e.0))
         }
@@ -389,7 +404,7 @@ impl Frame {
             1 => Frame::Hello(body_of(body)?),
             2 => Frame::Event(body_of(body)?),
             3 => Frame::Ack(body_of(body)?),
-            4 => Frame::Digest(body_of(body)?),
+            4 => Frame::Digest(wire::decode_digest(body, codec)?),
             5 => Frame::ReplayRequest(body_of(body)?),
             6 => Frame::SnapshotRequest(body_of(body)?),
             7 => Frame::Snapshot(body_of(body)?),
@@ -542,8 +557,11 @@ pub struct StateDigest {
     pub rules_version: u16,
 }
 
-/// A server's direct links, the servers it hears (its reachable set, itself left out), and its account of each of its
-/// link neighbours.
+/// A server's direct links, the servers it hears (its reachable set, itself left out), its account of each of its
+/// link neighbours, and its version.
+///
+/// A digest lays it out per protocol version (`wire`): protocol 1 carries every field but `version`. The derived
+/// serde layout, with named fields, is the handover's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Topology {
     pub links: Vec<PeerLink>,
@@ -552,6 +570,201 @@ pub struct Topology {
     /// sends them; `None` (the wire's option tag 0) is a topology without, which this build never sends.
     #[serde(default)]
     pub reports: Option<Vec<LinkReport>>,
+    /// The server's version string, the one its IRC `351` reply shows (e.g. `ircu3-v0.1.0`); protocol 2 on. `None`:
+    /// the server reports none, or the topology came over a protocol 1 link.
+    #[serde(default)]
+    pub version: Option<ServerVersion>,
+}
+
+/// A server's version string as a topology carries it: 1 to [`ServerVersion::MAX_LEN`] bytes of printable ASCII
+/// without spaces (one token of the IRC `351` reply). Decoding one that is not fails.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ServerVersion(String);
+
+impl ServerVersion {
+    /// Most bytes of a version string.
+    pub const MAX_LEN: usize = 64;
+
+    /// `version` if it is a valid version string.
+    pub fn new(version: impl Into<String>) -> Option<ServerVersion> {
+        let v = version.into();
+        let valid = !v.is_empty()
+            && v.len() <= ServerVersion::MAX_LEN
+            && v.bytes().all(|b| b.is_ascii_graphic());
+        valid.then_some(ServerVersion(v))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ServerVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ServerVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<ServerVersion, D::Error> {
+        let v = String::deserialize(d)?;
+        ServerVersion::new(v).ok_or_else(|| {
+            serde::de::Error::custom(format_args!(
+                "a version string is 1 to {} bytes of printable ASCII without spaces",
+                ServerVersion::MAX_LEN
+            ))
+        })
+    }
+}
+
+/// The digest's layouts per protocol: the same fields in the same order (postcard), the topology without its
+/// `version` in protocol 1 and with it, last, in protocol 2.
+mod wire {
+    use ircu3_core::encoding::{decode, encode};
+    use ircu3_core::ids::ServerId;
+    use serde::{Deserialize, Serialize};
+
+    use super::{
+        Beacon, Codec, Digest, DigestEntry, FrameError, LinkReport, MeshReport, PeerLink,
+        ServerVersion, StateDigest, Topology,
+    };
+
+    #[derive(Serialize, Deserialize)]
+    struct WireDigest<E> {
+        entries: Vec<E>,
+    }
+
+    #[derive(Serialize)]
+    struct EntryOut<'a, T> {
+        beacon: &'a Beacon,
+        report: Option<ReportOf<T>>,
+    }
+
+    #[derive(Deserialize)]
+    struct EntryIn<T> {
+        beacon: Beacon,
+        report: Option<ReportOf<T>>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct ReportOf<T> {
+        interval_ms: u64,
+        state: StateDigest,
+        topology_rev: u64,
+        topology: Option<T>,
+    }
+
+    #[derive(Serialize)]
+    struct TopologyV1Out<'a> {
+        links: &'a [PeerLink],
+        hears: &'a [ServerId],
+        reports: &'a Option<Vec<LinkReport>>,
+    }
+
+    #[derive(Serialize)]
+    struct TopologyV2Out<'a> {
+        links: &'a [PeerLink],
+        hears: &'a [ServerId],
+        reports: &'a Option<Vec<LinkReport>>,
+        version: &'a Option<ServerVersion>,
+    }
+
+    #[derive(Deserialize)]
+    struct TopologyV1In {
+        links: Vec<PeerLink>,
+        hears: Vec<ServerId>,
+        reports: Option<Vec<LinkReport>>,
+    }
+
+    #[derive(Deserialize)]
+    struct TopologyV2In {
+        links: Vec<PeerLink>,
+        hears: Vec<ServerId>,
+        reports: Option<Vec<LinkReport>>,
+        version: Option<ServerVersion>,
+    }
+
+    fn out<'a, T>(
+        d: &'a Digest,
+        topology: impl Fn(&'a Topology) -> T,
+    ) -> WireDigest<EntryOut<'a, T>> {
+        WireDigest {
+            entries: d
+                .entries
+                .iter()
+                .map(|e| EntryOut {
+                    beacon: &e.beacon,
+                    report: e.report.as_ref().map(|r| ReportOf {
+                        interval_ms: r.interval_ms,
+                        state: r.state,
+                        topology_rev: r.topology_rev,
+                        topology: r.topology.as_ref().map(&topology),
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    fn into_digest<T>(d: WireDigest<EntryIn<T>>, topology: impl Fn(T) -> Topology) -> Digest {
+        Digest {
+            entries: d
+                .entries
+                .into_iter()
+                .map(|e| DigestEntry {
+                    beacon: e.beacon,
+                    report: e.report.map(|r| MeshReport {
+                        interval_ms: r.interval_ms,
+                        state: r.state,
+                        topology_rev: r.topology_rev,
+                        topology: r.topology.map(&topology),
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    /// The body of a digest frame of protocol 1 or 2 (`codec`).
+    pub(super) fn encode_digest(d: &Digest, codec: Codec) -> Vec<u8> {
+        match codec {
+            Codec::V1 => encode(&out(d, |t| TopologyV1Out {
+                links: &t.links,
+                hears: &t.hears,
+                reports: &t.reports,
+            })),
+            _ => encode(&out(d, |t| TopologyV2Out {
+                links: &t.links,
+                hears: &t.hears,
+                reports: &t.reports,
+                version: &t.version,
+            })),
+        }
+    }
+
+    /// A digest frame's body of protocol 1 or 2 (`codec`).
+    pub(super) fn decode_digest(body: &[u8], codec: Codec) -> Result<Digest, FrameError> {
+        let err = |e: ircu3_core::encoding::DecodeError| FrameError::Decode(e.0);
+        Ok(match codec {
+            Codec::V1 => into_digest(
+                decode::<WireDigest<EntryIn<TopologyV1In>>>(body).map_err(err)?,
+                |t| Topology {
+                    links: t.links,
+                    hears: t.hears,
+                    reports: t.reports,
+                    version: None,
+                },
+            ),
+            _ => into_digest(
+                decode::<WireDigest<EntryIn<TopologyV2In>>>(body).map_err(err)?,
+                |t| Topology {
+                    links: t.links,
+                    hears: t.hears,
+                    reports: t.reports,
+                    version: t.version,
+                },
+            ),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -676,7 +889,8 @@ pub struct SnapshotData {
 }
 
 impl SnapshotData {
-    /// The bytes a snapshot's chunks concatenate to, as protocol `version` lays them out (postcard in protocol 1).
+    /// The bytes a snapshot's chunks concatenate to, as protocol `version` lays them out (postcard in protocols 1
+    /// and 2).
     /// A snapshot is encoded at the version the serving end encodes the link's frames at, and decoded at the version
     /// of its chunk frames.
     ///
@@ -684,7 +898,7 @@ impl SnapshotData {
     /// If this build does not speak `version` (see [`Frame::encode_as`]).
     pub fn encode_as(&self, version: ProtocolVersion) -> Vec<u8> {
         match version.codec() {
-            Some(Codec::V1) => encode(self),
+            Some(Codec::V1 | Codec::V2) => encode(self),
             #[cfg(any(test, feature = "test-protocol"))]
             Some(Codec::TestNext) => encode(self),
             None => panic!("protocol {version} is not spoken by this build"),
@@ -694,7 +908,7 @@ impl SnapshotData {
     /// The snapshot in `bytes`, received in chunk frames of protocol `version`.
     pub fn decode_as(bytes: &[u8], version: ProtocolVersion) -> Result<SnapshotData, FrameError> {
         match version.codec() {
-            Some(Codec::V1) => decode(bytes).map_err(|e| FrameError::Decode(e.0)),
+            Some(Codec::V1 | Codec::V2) => decode(bytes).map_err(|e| FrameError::Decode(e.0)),
             #[cfg(any(test, feature = "test-protocol"))]
             Some(Codec::TestNext) => decode(bytes).map_err(|e| FrameError::Decode(e.0)),
             None => Err(FrameError::Unsupported(version.0)),
@@ -1045,6 +1259,7 @@ mod tests {
                     }],
                     hears: vec![ServerId(1), ServerId(2)],
                     reports: None,
+                    version: None,
                 }),
             }),
         });
@@ -1133,9 +1348,9 @@ mod tests {
     /// `since_ms`, hold (cause, `until_ms`) and dial (step, error, failures, `failing_since_ms`), each an `Option`.
     #[test]
     fn protocol_1_digest_bytes() {
-        let without = Frame::Digest(digest()).encode();
+        let without = Frame::Digest(digest()).encode_as(ProtocolVersion::V1);
         assert_eq!(without.last(), Some(&0), "no reports: the option's None");
-        let bytes = Frame::Digest(digest_with_reports()).encode();
+        let bytes = Frame::Digest(digest_with_reports()).encode_as(ProtocolVersion::V1);
         let tail = "01\
             03\
             01 80d0eab6b733 00 00\
@@ -1145,11 +1360,132 @@ mod tests {
         let body = without.len() - 1;
         assert_eq!(bytes[6..body], without[6..body]);
         assert_eq!(&hex(&bytes)[2 * body..], tail);
-        let mut dec = FrameDecoder::new();
+        let mut dec = FrameDecoder::at(ProtocolVersion::V1);
         dec.push(&bytes);
         assert_eq!(
             dec.next_frame(),
             Ok(Some(Frame::Digest(digest_with_reports())))
+        );
+    }
+
+    /// [`digest_with_reports`] with the second entry's topology carrying a version.
+    fn digest_with_version() -> Digest {
+        let mut d = digest_with_reports();
+        let t = d.entries[1]
+            .report
+            .as_mut()
+            .and_then(|r| r.topology.as_mut())
+            .expect("a topology");
+        t.version = ServerVersion::new("ircu3-v0.1.0");
+        d
+    }
+
+    /// Protocol 2 frames, one per kind of [`all_frames`] and a digest whose topology has a version: protocol 1's
+    /// bodies, but a digest's topologies end with their version. A build that speaks protocol 2 must keep its encoding
+    /// to the byte.
+    const PROTOCOL_2_FRAMES: [&str; 15] = [
+        "000000200201010202010201020a030407010103040503ffffffff0f0103040901020103",
+        "0000000d0202010201e807000102000009",
+        "000000050203010201",
+        "000000930204020102040ae807010102de070001020202010402090001010203010101010205de070201020909090909090909090909090909090909090909090909090909090909090909010909090909090909090909090909090909090909090909090909090909090909000304040ae807010102de07000102020000000001d00f01020304050607082a0403010101010201020000",
+        "00000006020501020102",
+        "0000000402060300",
+        "00000009020703000103010203",
+        "0000000402080162",
+        "0000002f0209010204e80701010207b4240005236368616e010568656c6c6f010c2b64726166742f7265706c7905312d322d33",
+        "00000013020a01020703040b57484f495320616c696365",
+        "0000000d020b03040102070404000102ff",
+        "00000009020c03040101020911",
+        "00000005020d000102",
+        "00000004020d0102",
+        "000000d90204020102040ae807010102de070001020202010402090001010203010101010205de070201020909090909090909090909090909090909090909090909090909090909090909010909090909090909090909090909090909090909090909090909090909090909000304040ae807010102de07000102020000000001d00f01020304050607082a04030101010102010201030180d0eab6b733000002c080c6b6b7330100e0f7fcb6b73300040000010012436f6e6e656374696f6e20726566757365640ce0c2e4b6b733010c69726375332d76302e312e30",
+    ];
+
+    #[test]
+    fn protocol_2_encodings_are_frozen() {
+        let mut frames = all_frames();
+        frames.push(Frame::Digest(digest_with_version()));
+        for (f, want) in frames.iter().zip(PROTOCOL_2_FRAMES) {
+            let bytes = f.encode_as(ProtocolVersion::V2);
+            assert_eq!(hex(&bytes), want, "{f:?}");
+            let mut dec = FrameDecoder::at(ProtocolVersion::V2);
+            dec.push(&bytes);
+            assert_eq!(dec.next_frame().as_ref(), Ok(&Some(f.clone())));
+        }
+    }
+
+    /// A protocol 2 topology ends with its version after the link reports: an `Option` (0 none, 1 some), then the
+    /// string's length and bytes. Protocol 1 leaves it out; read there, the topology has none.
+    #[test]
+    fn protocol_2_digest_bytes() {
+        let v1 = Frame::Digest(digest_with_version()).encode_as(ProtocolVersion::V1);
+        assert_eq!(
+            v1,
+            Frame::Digest(digest_with_reports()).encode_as(ProtocolVersion::V1)
+        );
+        let v2 = Frame::Digest(digest_with_version()).encode_as(ProtocolVersion::V2);
+        let tail = "01 0c 69726375332d76302e312e30".replace(' ', "");
+        assert_eq!(v2[5..v1.len()], v1[5..]);
+        assert_eq!(hex(&v2[v1.len()..]), tail);
+        let without = Frame::Digest(digest_with_reports()).encode_as(ProtocolVersion::V2);
+        assert_eq!(
+            hex(&without[v1.len()..]),
+            "00",
+            "no version: the option's None"
+        );
+        let mut dec = FrameDecoder::at(ProtocolVersion::V1);
+        dec.push(&v1);
+        assert_eq!(
+            dec.next_frame(),
+            Ok(Some(Frame::Digest(digest_with_reports())))
+        );
+    }
+
+    /// A version string is 1 to 64 bytes of printable ASCII without spaces, made so and checked on decode: a
+    /// protocol 2 topology with any other string does not decode.
+    #[test]
+    fn a_topology_version_is_bounded_and_checked_on_decode() {
+        let longest = "v".repeat(ServerVersion::MAX_LEN);
+        assert_eq!(
+            ServerVersion::new(longest.clone()).map(|v| v.to_string()),
+            Some(longest.clone())
+        );
+        for bad in [
+            "",
+            "ircu3 v1",
+            "ircu3-\u{e9}",
+            "a\tb",
+            "a\u{7f}",
+            &format!("{longest}v"),
+        ] {
+            assert_eq!(ServerVersion::new(bad), None, "{bad:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(ServerVersion::new("ircu3-v0.1.0")).expect("json"),
+            serde_json::json!("ircu3-v0.1.0")
+        );
+        assert!(serde_json::from_value::<ServerVersion>(serde_json::json!("a b")).is_err());
+        // The good frame, then its version string changed to one with a space, and to 65 bytes.
+        let good = Frame::Digest(digest_with_version()).encode_as(ProtocolVersion::V2);
+        let at = good.len() - "ircu3-v0.1.0".len();
+        let mut spaced = good[HEADER_LEN..].to_vec();
+        spaced[at - HEADER_LEN + 5] = b' ';
+        let mut long = good[HEADER_LEN..at - 1].to_vec();
+        long.push(65);
+        long.extend(std::iter::repeat_n(b'v', 65));
+        for body in [spaced, long] {
+            let mut dec = FrameDecoder::at(ProtocolVersion::V2);
+            dec.push(&raw(2, 4, &body));
+            assert!(
+                matches!(dec.next_frame(), Err(FrameError::Decode(_))),
+                "{body:?}"
+            );
+        }
+        let mut dec = FrameDecoder::at(ProtocolVersion::V2);
+        dec.push(&good);
+        assert_eq!(
+            dec.next_frame(),
+            Ok(Some(Frame::Digest(digest_with_version())))
         );
     }
 
@@ -1238,11 +1574,13 @@ mod tests {
             links: links(&[]),
             hears: peers.clone(),
             reports: Some(peers.iter().map(|&p| up(p)).collect()),
+            version: None,
         };
         let mut degraded = Topology {
             links: links(&[6, 7]),
             hears: peers.clone(),
             reports: all_up.reports.clone(),
+            version: None,
         };
         let r = degraded.reports.as_mut().expect("reports");
         r[4] = LinkReport {
@@ -1269,16 +1607,33 @@ mod tests {
             reports: None,
             ..all_up.clone()
         };
+        let versioned = |version: &str| Topology {
+            version: ServerVersion::new(version),
+            ..all_up.clone()
+        };
         let sizes = [
             size(&entry(None)),
             size(&entry(Some(without_reports))),
-            size(&entry(Some(all_up))),
+            size(&entry(Some(all_up.clone()))),
             size(&entry(Some(degraded))),
+            size(&entry(Some(versioned("ircu3-v0.1.0")))),
+            size(&entry(Some(versioned("ircu3-5f40bb6942d2-dirty")))),
+            size(&entry(Some(versioned(&"x".repeat(ServerVersion::MAX_LEN))))),
         ];
         // Every tick: no topology. Once per topology change: its links and servers, then for the reports 2 bytes and
         // 9 per neighbour (peer, since, two empty options), more for a hold (7) and a failing dial (the error, at most
-        // 96 bytes, and 10 more).
-        assert_eq!(sizes, [98, 119, 174, 283]);
+        // 96 bytes, and 10 more), and (protocol 2) the version's option tag, then its length and bytes: at most 66.
+        assert_eq!(sizes, [98, 120, 175, 284, 188, 200, 240]);
+        // Protocol 1 leaves out the version's option tag.
+        let v1 = |e: &DigestEntry| {
+            Frame::Digest(Digest {
+                entries: vec![e.clone()],
+            })
+            .encode_as(ProtocolVersion::V1)
+            .len()
+        };
+        assert_eq!(v1(&entry(Some(all_up.clone()))), 174);
+        assert_eq!(v1(&entry(Some(versioned("ircu3-v0.1.0")))), 174);
     }
 
     #[test]
@@ -1514,8 +1869,9 @@ mod tests {
     }
 
     #[test]
-    fn this_build_speaks_protocol_1_and_has_a_codec_for_its_range() {
-        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion(1));
+    fn this_build_speaks_protocols_1_and_2_and_has_a_codec_for_its_range() {
+        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion(2));
+        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion::V2);
         assert_eq!(ProtocolVersion::CURRENT.byte(), PROTOCOL_VERSION);
         let ProtocolRange { min, max } = ProtocolRange::BUILD;
         assert_eq!(min, ProtocolVersion::V1);
@@ -1524,8 +1880,9 @@ mod tests {
             assert!(ProtocolVersion(v).codec().is_some(), "{v}");
         }
         assert_eq!(ProtocolVersion(0).codec(), None);
-        assert_eq!(ProtocolVersion(3).codec(), None);
+        assert_eq!(ProtocolVersion(4).codec(), None);
         assert!(ProtocolRange::BUILD.contains(ProtocolVersion::V1));
+        assert!(ProtocolRange::BUILD.contains(ProtocolVersion::V2));
         assert!(!ProtocolRange::BUILD.contains(ProtocolVersion::TEST_NEXT));
     }
 
@@ -1669,32 +2026,45 @@ mod tests {
         );
     }
 
-    /// Each version has its own encoding: the test protocol's frames carry a marker, and a decoder accepts only the
-    /// version it was set to.
+    /// Each version has its own encoding: protocol 2 adds a topology's version to protocol 1, the test protocol's
+    /// frames are protocol 2's with a marker, and a decoder accepts only the version it was set to.
     #[test]
     fn frames_are_encoded_and_decoded_per_version() {
+        const VERSIONS: [ProtocolVersion; 3] = [
+            ProtocolVersion::V1,
+            ProtocolVersion::V2,
+            ProtocolVersion::TEST_NEXT,
+        ];
         let mut frames = all_frames();
         frames.push(Frame::Digest(digest_with_reports()));
         for f in frames {
-            let v1 = f.encode_as(ProtocolVersion::V1);
-            let next = f.encode_as(ProtocolVersion::TEST_NEXT);
-            assert_eq!(v1, f.encode());
-            assert_eq!(v1[4], 1);
-            assert_eq!(next[4], 2);
+            let [v1, v2, next] = VERSIONS.map(|v| f.encode_as(v));
+            assert_eq!(v2, f.encode());
+            assert_eq!((v1[4], v2[4], next[4]), (1, 2, 3));
             assert_eq!(next.last(), Some(&TEST_NEXT_MARKER));
-            assert_eq!(next.len(), v1.len() + 1);
-            let mut dec = FrameDecoder::at(ProtocolVersion::TEST_NEXT);
-            dec.push(&next);
-            assert_eq!(dec.next_frame(), Ok(Some(f.clone())));
-            let mut dec = FrameDecoder::at(ProtocolVersion::TEST_NEXT);
-            dec.push(&v1);
-            assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(1)));
-            let mut dec = FrameDecoder::new();
-            dec.push(&next);
-            assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(2)));
-            let mut dec = FrameDecoder::new();
-            dec.push(&v1);
-            assert_eq!(dec.next_frame(), Ok(Some(f.clone())));
+            assert_eq!(next[5..next.len() - 1], v2[5..]);
+            // Protocol 2 differs only in a topology's version (here none: one byte, the option's tag).
+            let topologies = match &f {
+                Frame::Digest(d) => d
+                    .entries
+                    .iter()
+                    .filter(|e| e.report.as_ref().is_some_and(|r| r.topology.is_some()))
+                    .count(),
+                _ => 0,
+            };
+            assert_eq!(v2.len(), v1.len() + topologies, "{f:?}");
+            for (bytes, v) in [&v1, &v2, &next].into_iter().zip(VERSIONS) {
+                for at in VERSIONS {
+                    let mut dec = FrameDecoder::at(at);
+                    dec.push(bytes);
+                    let want = if at == v {
+                        Ok(Some(f.clone()))
+                    } else {
+                        Err(FrameError::BadVersion(v.byte()))
+                    };
+                    assert_eq!(dec.next_frame(), want, "{v} read at {at}");
+                }
+            }
         }
         let snapshot = SnapshotData {
             base: State::new(),
@@ -1705,13 +2075,13 @@ mod tests {
             state_hash_at_end: [1; 32],
             blobs: Vec::new(),
         };
-        for v in [ProtocolVersion::V1, ProtocolVersion::TEST_NEXT] {
+        for v in VERSIONS {
             let bytes = snapshot.encode_as(v);
             assert_eq!(SnapshotData::decode_as(&bytes, v), Ok(snapshot.clone()));
         }
         assert_eq!(
-            SnapshotData::decode_as(&[], ProtocolVersion(3)),
-            Err(FrameError::Unsupported(3))
+            SnapshotData::decode_as(&[], ProtocolVersion(4)),
+            Err(FrameError::Unsupported(4))
         );
     }
 
@@ -1733,7 +2103,7 @@ mod tests {
         dec.push(&bytes);
         for _ in 0..2 {
             assert_eq!(dec.next_frame(), Ok(Some(ack.clone())));
-            assert_eq!(dec.version(), Some(ProtocolVersion::V1));
+            assert_eq!(dec.version(), Some(ProtocolVersion::CURRENT));
         }
         assert_eq!(dec.next_frame(), Ok(Some(ack.clone())));
         assert_eq!(dec.version(), Some(ProtocolVersion::TEST_NEXT));
@@ -1742,16 +2112,16 @@ mod tests {
         assert_eq!(dec.next_frame(), Ok(None));
         // Back to the old version after the switch: refused.
         dec.push(&ack.encode());
-        assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(1)));
+        assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(2)));
         // Neither version while switching.
         let mut dec = FrameDecoder::new();
         dec.expect_switch(ProtocolVersion::TEST_NEXT);
-        dec.push(&raw(3, 3, &[1, 2, 1]));
-        assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(3)));
+        dec.push(&raw(1, 3, &[1, 2, 1]));
+        assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(1)));
         // Switching to the version already read ends a pending switch.
         let mut dec = FrameDecoder::new();
         dec.expect_switch(ProtocolVersion::TEST_NEXT);
-        dec.expect_switch(ProtocolVersion::V1);
+        dec.expect_switch(ProtocolVersion::CURRENT);
         assert_eq!(dec.switching_to(), None);
         // A decoder handed over mid-switch keeps it.
         let mut dec = FrameDecoder::new();
@@ -1761,7 +2131,7 @@ mod tests {
         assert_eq!(copy, dec);
         // A decoder from a build without the field reads as not switching.
         let old: FrameDecoder =
-            serde_json::from_value(serde_json::json!({ "buf": [], "version": 1 })).expect("old");
+            serde_json::from_value(serde_json::json!({ "buf": [], "version": 2 })).expect("old");
         assert_eq!(old, FrameDecoder::new());
     }
 
@@ -1823,15 +2193,19 @@ mod tests {
     #[test]
     fn every_kind_is_spoken_in_every_version_of_the_build() {
         for g in all_frames() {
-            for v in [ProtocolVersion::V1, ProtocolVersion::TEST_NEXT] {
+            for v in [
+                ProtocolVersion::V1,
+                ProtocolVersion::V2,
+                ProtocolVersion::TEST_NEXT,
+            ] {
                 let mut dec = FrameDecoder::at(v);
                 dec.push(&g.encode_as(v));
                 assert_eq!(dec.next_frame(), Ok(Some(g.clone())), "{g:?} at {v}");
             }
         }
         let f = Frame::Echo(echo());
-        let r = std::panic::catch_unwind(|| f.encode_as(ProtocolVersion(3)));
-        assert!(r.is_err(), "protocol 3 is not spoken");
+        let r = std::panic::catch_unwind(|| f.encode_as(ProtocolVersion(4)));
+        assert!(r.is_err(), "protocol 4 is not spoken");
     }
 
     fn query() -> QueryFrame {
@@ -1990,9 +2364,9 @@ mod tests {
             origin: origin(1, 2),
             seq: 3,
         });
-        assert_eq!(f.encode(), vec![0, 0, 0, 5, 1, 3, 1, 2, 3]);
+        assert_eq!(f.encode(), vec![0, 0, 0, 5, 2, 3, 1, 2, 3]);
         let f = Frame::Bye(Bye { reason: "x".into() });
-        assert_eq!(f.encode(), vec![0, 0, 0, 4, 1, 8, 1, b'x']);
+        assert_eq!(f.encode(), vec![0, 0, 0, 4, 2, 8, 1, b'x']);
         // Body is the inner struct, not the enum: matches the body encoding exactly.
         for f in all_frames() {
             let bytes = f.encode();
@@ -2096,7 +2470,7 @@ mod tests {
     #[test]
     fn bad_version_rejected() {
         // Any version but the negotiated one: another protocol, and 0 (the preamble's).
-        for version in [0, 2, 3, 4, 5, 6] {
+        for version in [0, 1, 3, 4, 5, 6] {
             let mut dec = FrameDecoder::new();
             dec.push(&raw(version, 8, &[1, b'x']));
             assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(version)));

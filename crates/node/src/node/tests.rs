@@ -1644,6 +1644,8 @@ mod protocol;
 
 mod renegotiation;
 
+mod versions;
+
 mod rebase;
 
 mod restart;

@@ -79,6 +79,7 @@ What you get:
 | `xreply(now, to, routing, text)` | – | One reply line to an `XQuery` from the service member `to`, with its routing. Answering needs no scope, as in ircu2. |
 | `account_lookup(now, name) -> RequestId` | `account.lookup` | The account `name` in the network's policy backend (cservice-api's `GET /irc/v1/account/{name}`), e.g. an offline account's id. A service member has no backend of its own: the lookup goes to the linked members with `[policy]` (one at a time; one without answers at once and the next is asked). With none reachable the answer is `Unavailable` at once. |
 | `set_live_events(on)` | – | Opt in to `StateChanged`. |
+| `set_version(version)`, `version()` | – | The version string your member reports: its IRC `351` and what every server (`/summary`, `ircu3-admin`) shows for it. The ircu3 library's (`ircu3_service::VERSION`, its release tag or git revision) unless you set your program's, e.g. `concat!("rustworld-", env!("CARGO_PKG_VERSION"))`; set it again after `restore`. 1 to 64 bytes of printable ASCII without spaces, else refused. |
 | `freeze(now)`, `ServiceCore::restore(frozen, node, now)`, `Frozen::resume_clock()` | – | Hot upgrade (below). |
 
 A submission the node accepts becomes an event at once (`Event::Accepted`) and applies on every node. Apply checks the

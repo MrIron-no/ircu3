@@ -228,7 +228,11 @@ async fn the_echo_service_answers_a_message_over_an_in_process_mesh() {
     tokio::spawn(h1.run(|_, _, _| {}));
     tokio::spawn(h2.run(|_, _, _| {}));
 
-    let core = ServiceCore::new(node_config("x", 9), Incarnation(now.wall_ms + 9), now);
+    let mut core = ServiceCore::new(node_config("x", 9), Incarnation(now.wall_ms + 9), now);
+    // The library's version until the service sets its own, which every hub then shows for x.
+    assert_eq!(core.version(), ircu3_service::VERSION);
+    assert!(core.set_version("echo service 1").is_err(), "one token");
+    core.set_version("echo-1.0").expect("a version");
     let x = Runner::with_clock(
         core,
         Arc::new(MemConnector {
@@ -288,6 +292,15 @@ async fn the_echo_service_answers_a_message_over_an_in_process_mesh() {
     // x becomes ready and introduces Echo, which every hub sees.
     wait_until(&h2_handle, "Echo on h2", |h: &mut ServerHost| {
         h.server.find_user("Echo").is_some()
+    })
+    .await;
+    // h2 hears x only through h1, and knows its version.
+    wait_until(&h2_handle, "x's version on h2", |h: &mut ServerHost| {
+        h.server
+            .node()
+            .server_version(ServerId(9))
+            .map(|v| v.as_str())
+            == Some("echo-1.0")
     })
     .await;
     let echo_session = ask(&h2_handle, |h: &mut ServerHost, _| {

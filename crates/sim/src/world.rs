@@ -55,6 +55,8 @@ pub enum WorldError {
     NodeDown(String),
     /// A handover failed to encode, decode or restore the server.
     Handover(String),
+    /// Not a mesh version string ([`World::set_version`]).
+    InvalidVersion(String),
 }
 
 impl fmt::Display for WorldError {
@@ -63,6 +65,7 @@ impl fmt::Display for WorldError {
             WorldError::UnknownNode(name) => write!(f, "unknown sim node {name:?}"),
             WorldError::NodeDown(name) => write!(f, "sim node {name:?} is down"),
             WorldError::Handover(e) => write!(f, "handover failed: {e}"),
+            WorldError::InvalidVersion(v) => write!(f, "not a version string: {v:?}"),
         }
     }
 }
@@ -955,6 +958,22 @@ impl World {
             server.set_mesh_protocols(protocols);
         }
         Ok(len)
+    }
+
+    /// Sets `name`'s version string (`Server::set_version`: its `351` and the version its topology reports), as a
+    /// server of another build shows; with [`World::handover_to`], a hot upgrade to that build. A restart keeps the
+    /// world's default.
+    pub fn set_version(&mut self, name: &str, version: &str) -> Result<(), WorldError> {
+        let server = self
+            .nodes
+            .get_mut(name)
+            .ok_or_else(|| WorldError::UnknownNode(name.to_string()))?
+            .server
+            .as_mut()
+            .ok_or_else(|| WorldError::NodeDown(name.to_string()))?;
+        server
+            .set_version(version)
+            .map_err(|_| WorldError::InvalidVersion(version.to_string()))
     }
 
     /// Tells `name`'s server it was just hot reloaded to `build` after a freeze of `freeze_ms`

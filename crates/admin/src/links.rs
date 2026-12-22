@@ -40,6 +40,20 @@ pub struct MapView {
     pub members: Vec<MapMember>,
     /// By names (`a < b`).
     pub links: Vec<MapLink>,
+    /// How many members run each version, most first ([`versions`]).
+    pub versions: Vec<VersionCount>,
+}
+
+/// The members that run one version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VersionCount {
+    /// The version string; `None` for members whose version the hub does not know (servers of mesh protocol 1, or
+    /// heard over protocol 1 links only).
+    pub version: Option<String>,
+    /// By name.
+    pub members: Vec<String>,
+    /// The version most members run (ties: the hub's): the one the others are compared to.
+    pub common: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -110,6 +124,11 @@ pub struct MapMember {
     /// Reachable, and its state differs from what most reachable members hold.
     pub state_differs: bool,
     pub branch: Option<String>,
+    /// Its version string (release tag or git revision, as its IRC `351` shows it), from its latest topology
+    /// report; `None` while unknown (a server of mesh protocol 1, or one heard over protocol 1 links only).
+    pub version: Option<String>,
+    /// Its version is known and is not the one most members run (ties: the hub's).
+    pub version_differs: bool,
     /// Users on it, as the hub's state has them.
     pub users: usize,
     pub links_up: usize,
@@ -430,6 +449,15 @@ pub fn build(
                     && state != common_digest,
                 state,
                 branch: m.and_then(|m| m.branch.clone()),
+                version: if id == hub {
+                    summary
+                        .version
+                        .clone()
+                        .or_else(|| m.and_then(|m| m.version.clone()))
+                } else {
+                    m.and_then(|m| m.version.clone())
+                },
+                version_differs: false,
                 // A brief summary counts them per server; an older hub's only lists them.
                 users: summary
                     .servers
@@ -630,6 +658,8 @@ pub fn build(
         m.links_total = total;
     }
 
+    let versions = versions(&mut members, &name_of(hub));
+
     let in_config: Vec<&MapMember> = members.iter().filter(|m| m.member).collect();
     let count = |f: &dyn Fn(&MapMember) -> bool| in_config.iter().filter(|m| f(m)).count();
     let configured_links: Vec<&MapLink> = links.iter().filter(|l| l.configured).collect();
@@ -695,7 +725,53 @@ pub fn build(
         tiles,
         members,
         links,
+        versions,
     }
+}
+
+/// The versions of the members the hub has heard (and itself): known ones by count, most first (on a tie the hub's,
+/// then by version), unknown last. Sets each member's `version_differs` against the first, the most common known
+/// version. Members never heard are left out.
+fn versions(members: &mut [MapMember], hub: &str) -> Vec<VersionCount> {
+    let mut by_version: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+    for m in members.iter().filter(|m| m.reach != Reach::NeverHeard) {
+        by_version
+            .entry(m.version.clone())
+            .or_default()
+            .push(m.name.clone());
+    }
+    let hub_version = members
+        .iter()
+        .find(|m| m.name == hub)
+        .and_then(|m| m.version.clone());
+    let mut counts: Vec<VersionCount> = by_version
+        .into_iter()
+        .map(|(version, mut names)| {
+            names.sort();
+            VersionCount {
+                version,
+                members: names,
+                common: false,
+            }
+        })
+        .collect();
+    counts.sort_by(|x, y| {
+        y.version
+            .is_some()
+            .cmp(&x.version.is_some())
+            .then(y.members.len().cmp(&x.members.len()))
+            .then((y.version == hub_version).cmp(&(x.version == hub_version)))
+            .then(x.version.cmp(&y.version))
+    });
+    // Known versions come first, the most common (on a tie, the hub's) at the head.
+    let common = counts.first().and_then(|c| c.version.clone());
+    for c in &mut counts {
+        c.common = c.version.is_some() && c.version == common;
+    }
+    for m in members.iter_mut() {
+        m.version_differs = common.is_some() && m.version.is_some() && m.version != common;
+    }
+    counts
 }
 
 /// The reason for a hold-down of `cause` that lasts `remaining_ms` more.
@@ -827,6 +903,7 @@ mod tests {
             server_name: "hub1".into(),
             server_id: ServerId(1),
             incarnation: Incarnation(10),
+            version: Some(V1.into()),
             ready: true,
             halted: None,
             stalled: false,
@@ -910,12 +987,96 @@ mod tests {
                     ),
                     hears: Some(all.iter().copied().filter(|s| s.0 != mid).collect()),
                     link_reports: None,
+                    version: Some(V1.into()),
                 })
                 .collect(),
             p10_link: Default::default(),
             link_holds: Vec::new(),
             dials: Vec::new(),
         }
+    }
+
+    /// The version every server of [`summary`] runs.
+    const V1: &str = "ircu3-v0.1.0";
+
+    fn versions_of(map: &MapView) -> Vec<(Option<&str>, Vec<&str>, bool)> {
+        map.versions
+            .iter()
+            .map(|c| {
+                let names = c.members.iter().map(String::as_str).collect();
+                (c.version.as_deref(), names, c.common)
+            })
+            .collect()
+    }
+
+    fn differs(map: &MapView) -> Vec<&str> {
+        map.members
+            .iter()
+            .filter(|m| m.version_differs)
+            .map(|m| m.name.as_str())
+            .collect()
+    }
+
+    /// Every member's version, counted per version; a member on another version than most is marked, one whose
+    /// version is unknown (protocol 1) is counted apart and not marked.
+    #[test]
+    fn versions_are_counted_and_the_odd_one_marked() {
+        let cfg = config();
+        let map = build(&summary(), Some((&cfg, "h")), &mut History::default(), NOW);
+        assert_eq!(
+            versions_of(&map),
+            [(Some(V1), vec!["hub1", "hub2", "hub3", "leaf1"], true)]
+        );
+        assert!(differs(&map).is_empty());
+        assert_eq!(map.members[0].version.as_deref(), Some(V1));
+
+        let mut s = summary();
+        mesh_mut(&mut s, "hub3").version = Some("ircu3-5f40bb6942d2".into());
+        mesh_mut(&mut s, "leaf1").version = None;
+        let map = build(&s, Some((&cfg, "h")), &mut History::default(), NOW);
+        assert_eq!(
+            versions_of(&map),
+            [
+                (Some(V1), vec!["hub1", "hub2"], true),
+                (Some("ircu3-5f40bb6942d2"), vec!["hub3"], false),
+                (None, vec!["leaf1"], false),
+            ]
+        );
+        assert_eq!(differs(&map), ["hub3"]);
+        let json = serde_json::to_value(&map).expect("json");
+        assert_eq!(json["versions"][2]["version"], serde_json::Value::Null);
+        assert_eq!(json["members"][2]["version_differs"], true);
+    }
+
+    /// Two versions with as many members each: the hub's is the one the others are compared to.
+    #[test]
+    fn a_tie_of_versions_goes_to_the_hubs() {
+        let cfg = config();
+        let mut s = summary();
+        s.version = Some("ircu3-v0.2.0".into());
+        mesh_mut(&mut s, "hub1").version = Some("ircu3-v0.2.0".into());
+        mesh_mut(&mut s, "hub2").version = Some("ircu3-v0.2.0".into());
+        let map = build(&s, Some((&cfg, "h")), &mut History::default(), NOW);
+        assert_eq!(
+            versions_of(&map),
+            [
+                (Some("ircu3-v0.2.0"), vec!["hub1", "hub2"], true),
+                (Some(V1), vec!["hub3", "leaf1"], false),
+            ]
+        );
+        assert_eq!(differs(&map), ["hub3", "leaf1"]);
+        // A member never heard is not counted.
+        let mut s = summary();
+        let leaf = mesh_mut(&mut s, "leaf1");
+        leaf.reachable = false;
+        leaf.incarnation = None;
+        leaf.heard_ms_ago = None;
+        s.reachable.retain(|r| r.0 != 101);
+        let map = build(&s, Some((&cfg, "h")), &mut History::default(), NOW);
+        assert_eq!(
+            versions_of(&map),
+            [(Some(V1), vec!["hub1", "hub2", "hub3"], true)]
+        );
     }
 
     fn mesh_mut<'a>(s: &'a mut Summary, name: &str) -> &'a mut SummaryMeshServer {

@@ -75,7 +75,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args)? {
         Command::Help => println!("{USAGE}"),
-        Command::Version => println!("ircu3-admin {}", env!("CARGO_PKG_VERSION")),
+        Command::Version => println!("ircu3-admin {}", ircu3_version::VERSION),
         Command::HashPassword => {
             let password = if std::io::stdin().is_terminal() {
                 let first = prompt_hidden("Password: ")?;

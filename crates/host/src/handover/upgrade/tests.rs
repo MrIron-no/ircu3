@@ -13,6 +13,8 @@ fn build_id_names_the_binary() {
         None => assert_eq!(BUILD, concat!("ircd ", env!("CARGO_PKG_VERSION"))),
     }
     assert_eq!(UpgradeStatus::idle(None).build, BUILD);
+    // The version string is a display string of its own, the one IRC and the mesh show.
+    assert_eq!(UpgradeStatus::idle(None).version, ircu3_version::VERSION);
 }
 
 fn offer() -> Offer {

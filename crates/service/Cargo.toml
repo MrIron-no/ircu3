@@ -11,6 +11,7 @@ name = "ircu3_service"
 
 [dependencies]
 ircu3-core.workspace = true
+ircu3-version.workspace = true
 ircu3-node.workspace = true
 ircu3-irc.workspace = true
 # Joining from a seed: fetch, verify and cache the signed network config, as the ircd does.

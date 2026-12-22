@@ -107,7 +107,7 @@ fn link_up_sends_only_the_preamble_and_the_hello_follows_the_peers() {
         matches!(frames.as_slice(), [Frame::Hello(h)] if h.server == ServerId(1)),
         "{frames:?}"
     );
-    assert_eq!(link_protocols(&n), [Some(1)]);
+    assert_eq!(link_protocols(&n), [Some(ProtocolVersion::CURRENT.0)]);
     // The peer's Hello in the negotiated version establishes the link.
     let out = n.handle(t(3), bytes(1, &Frame::Hello(peer_hello(2))));
     assert_eq!(out, vec![]);
@@ -127,7 +127,7 @@ fn overlapping_builds_link_at_the_highest_common_version() {
     let mut m = pair(range(OLD, NEXT), range(OLD, NEXT));
     assert!(m.closed.is_empty(), "{:?}", m.closed);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(2)]);
+        assert_eq!(link_protocols(n), [Some(NEXT.0)]);
         assert!(n.snapshot().links[0].established);
     }
     // Events, acks and beacons flow in the new protocol's encoding.
@@ -165,7 +165,7 @@ fn disjoint_builds_refuse_the_link() {
         [(
             1,
             format!(
-                "no common mesh protocol: the peer speaks 2, this server 1 (peer build {build:?})"
+                "no common mesh protocol: the peer speaks 3, this server 1 (peer build {build:?})"
             )
             .as_str()
         )],
@@ -193,7 +193,7 @@ fn disjoint_builds_refuse_the_link() {
         closes(&out),
         [(
             LinkId(1),
-            "no common mesh protocol: the peer speaks 6 to 7, this server 1 (peer build \"peer build\")"
+            "no common mesh protocol: the peer speaks 6 to 7, this server 1 to 2 (peer build \"peer build\")"
                 .to_string()
         )]
     );
@@ -246,11 +246,11 @@ fn frames_of_another_version_close_the_link() {
         },
     );
     n.handle(t(2), preamble_of(range(OLD, NEXT)));
-    // A protocol 1 Hello on a link that negotiated 2.
+    // A Hello of this build's newest protocol on a link that negotiated the next.
     let out = n.handle(t(3), bytes(1, &Frame::Hello(peer_hello(2))));
     assert_eq!(
         closes(&out),
-        [(LinkId(1), "bad protocol version 1".to_string())]
+        [(LinkId(1), "bad protocol version 2".to_string())]
     );
 }
 
@@ -299,7 +299,7 @@ fn snapshots_travel_in_the_links_protocol() {
     assert!(
         sends
             .iter()
-            .all(|d| d[4] == 2 && d.last() == Some(&TEST_NEXT_MARKER))
+            .all(|d| u16::from(d[4]) == NEXT.0 && d.last() == Some(&TEST_NEXT_MARKER))
     );
     let chunks: Vec<SnapshotChunk> = frames_at(&out, NEXT)
         .into_iter()

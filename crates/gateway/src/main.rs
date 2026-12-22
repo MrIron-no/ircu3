@@ -12,6 +12,7 @@ use ircu3_host::{process, upgrade_cli};
 
 const USAGE: &str = "\
 Usage: ircu3-gateway --config <path> [--pidfile <path>]
+       ircu3-gateway --version
        ircu3-gateway upgrade --config <path> [--allow-rules-downgrade] [--timeout <seconds>]
 
 Runs the gateway member of an ircu3 mesh: a mesh member that hosts the link to a P10
@@ -21,6 +22,8 @@ Options:
   --config <path>  gateway.toml to load (it names the network.toml to use)
   --pidfile <path> write the server's pid there; a successor rewrites it after an upgrade
   --help           print this help and exit
+  --version        print the version (the release tag or git revision built from, as IRC
+                   VERSION and the admin API show it) and exit
 
 upgrade            replaces the running gateway's binary ([upgrade] binary, default the
                    running one's path) without dropping a P10 or mesh link: asks the admin
@@ -37,6 +40,7 @@ Logging is controlled by RUST_LOG (default: info).";
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
+    Version,
     Run {
         config: PathBuf,
         pidfile: Option<PathBuf>,
@@ -47,6 +51,11 @@ enum Command {
 fn parse_args(args: &[String]) -> Result<Command, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return Ok(Command::Help);
+    }
+    if let [flag] = args
+        && (flag == "--version" || flag == "-V")
+    {
+        return Ok(Command::Version);
     }
     if args.first().map(String::as_str) == Some("upgrade") {
         return upgrade_cli::parse(&args[1..]).map(Command::Upgrade);
@@ -83,6 +92,10 @@ fn main() -> ExitCode {
     match parse_args(&args) {
         Ok(Command::Help) => {
             println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Version) => {
+            println!("{program} {}", ircu3_version::VERSION);
             ExitCode::SUCCESS
         }
         Ok(Command::Run { config, pidfile }) => process::main(profile, config, pidfile),
@@ -144,6 +157,9 @@ mod tests {
             parse_args(&args(&["--config", "x", "--help"])),
             Ok(Command::Help)
         );
+        assert_eq!(parse_args(&args(&["--version"])), Ok(Command::Version));
+        assert_eq!(parse_args(&args(&["-V"])), Ok(Command::Version));
+        assert!(parse_args(&args(&["--version", "--config", "x"])).is_err());
     }
 
     #[test]

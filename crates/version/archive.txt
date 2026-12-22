@@ -1,0 +1,3 @@
+# The commit and refs of a `git archive` export, filled in by git (export-subst, .gitattributes).
+commit=$Format:%H$
+refs=$Format:%D$

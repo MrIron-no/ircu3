@@ -160,7 +160,7 @@ fn a_redialled_peer_does_not_resend_the_topology_every_tick() {
 }
 
 /// A mixed mesh during a rolling upgrade: hub1 and hub2 run a build of the next protocol and link at it, hub3 links
-/// with both at protocol 1. Nothing closes, and every server's reports reach every other one over either protocol.
+/// with both at this build's. Nothing closes, and every server's reports reach every other one over either protocol.
 #[test]
 fn a_mixed_mesh_carries_reports_over_every_link() {
     let mut m = mesh(3, &[0, 1], &[(0, 1), (0, 2), (1, 2)]);
@@ -175,8 +175,8 @@ fn a_mixed_mesh_carries_reports_over_every_link() {
     );
     tick_to(&mut m, 3_500, 6_000);
     assert!(m.closed.is_empty(), "{:?}", m.closed);
-    assert_eq!(link_protocols(&m.nodes[0]), [(2, Some(2)), (3, Some(1))]);
-    assert_eq!(link_protocols(&m.nodes[2]), [(1, Some(1)), (2, Some(1))]);
+    assert_eq!(link_protocols(&m.nodes[0]), [(2, Some(3)), (3, Some(2))]);
+    assert_eq!(link_protocols(&m.nodes[2]), [(1, Some(2)), (2, Some(2))]);
     for (at, of) in [(0, 2), (0, 3), (2, 1), (2, 2)] {
         let s = seen(&m, at, of);
         assert!(s.links.as_ref().is_some_and(|l| l.len() == 2), "{s:?}");
@@ -185,7 +185,7 @@ fn a_mixed_mesh_carries_reports_over_every_link() {
     assert_eq!(
         report(&seen(&m, 2, 2), 3).dial.map(|d| d.step),
         Some(DialStep::Identify),
-        "over protocol 1"
+        "over protocol 2"
     );
     for n in &m.nodes {
         assert_eq!(reachable(n), vec![1, 2, 3]);

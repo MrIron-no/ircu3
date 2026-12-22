@@ -82,6 +82,7 @@ use ircu3_core::ids::{Incarnation, ServerId, SessionId, Time};
 use ircu3_core::rules::{self, casefold_rfc1459};
 use ircu3_core::state::{Channel, State};
 use ircu3_node::config::NodeConfig;
+use ircu3_node::frame::ServerVersion;
 use ircu3_node::io::{
     InjectOp, Input, Message, MsgKind, MsgTarget, Output, RequestId, TimerId, msg_within_limits,
 };
@@ -527,6 +528,11 @@ impl CannotSend {
         }
     }
 }
+
+/// [`Server::set_version`] refused a string that is not a mesh version string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a version is 1 to 64 bytes of printable ASCII without spaces")]
+pub struct InvalidVersion;
 
 /// Why [`Server::restore`] refused a handed-over server.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1042,7 +1048,8 @@ impl Server {
         now: Time,
     ) -> (Server, Vec<ServerOutput>) {
         cfg.server_name = own_server_name(&node_cfg);
-        let (node, node_out) = Node::new(node_cfg, incarnation, now);
+        let (mut node, node_out) = Node::new(node_cfg, incarnation, now);
+        node.set_version(ServerVersion::new(cfg.version.as_str()));
         let was_ready = node.ready();
         let config_seen = config_notice::ConfigSeen::of(node.state(), node.halted().is_some());
         let mut server = Server {
@@ -1193,6 +1200,9 @@ impl Server {
         server.config_seen =
             config_notice::ConfigSeen::of(server.node.state(), server.node.halted().is_some());
         server.cfg = cfg;
+        server
+            .node
+            .set_version(ServerVersion::new(server.cfg.version.as_str()));
         server.lookups_in_flight = server.count_lookups();
         server.release_admissions();
         debug_assert!(server.out.is_empty(), "outputs are drained by every call");
@@ -1323,6 +1333,17 @@ impl Server {
     #[doc(hidden)]
     pub fn set_mesh_protocols(&mut self, protocols: ircu3_node::frame::ProtocolRange) {
         self.node.set_protocols(protocols);
+    }
+
+    /// Sets the version string the server shows (`002`, `004`, `351`) and reports to the mesh in its topology
+    /// (`Node::set_version`), so every server shows the same one for it. A service member that is its own program
+    /// sets its program's; one that is not a valid mesh version string (at most 64 bytes of printable ASCII without
+    /// spaces) is refused and nothing changes.
+    pub fn set_version(&mut self, version: &str) -> Result<(), InvalidVersion> {
+        let v = ServerVersion::new(version).ok_or(InvalidVersion)?;
+        self.cfg.version = version.to_string();
+        self.node.set_version(Some(v));
+        Ok(())
     }
 
     pub fn config(&self) -> &ServerConfig {

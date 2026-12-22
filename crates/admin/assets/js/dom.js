@@ -70,6 +70,7 @@ const ICONS = {
   vote: "M9 12l2 2 4-4M5 21h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2z",
   gate: "M3 21V8l9-5 9 5v13M9 21v-6h6v6",
   layers: "M12 2l10 5-10 5L2 7l10-5zM2 17l10 5 10-5M2 12l10 5 10-5",
+  tag: "M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8zM7.5 7.5h.01",
 };
 
 export function icon(name, cls = "icon") {

@@ -335,6 +335,14 @@ async fn the_metrics_endpoint_serves_a_running_node() {
         s.state.network.as_ref().is_some_and(|c| c.version == 7)
     })
     .await;
+    // The running server reports the build's version string to the mesh, the one its IRC `351` shows.
+    eventually(&h, "own version", |s| {
+        s.mesh.iter().any(|m| {
+            m.server == ircu3_core::ids::ServerId(1)
+                && m.version.as_ref().map(|v| v.as_str()) == Some(crate::config::VERSION)
+        })
+    })
+    .await;
 
     let live = crate::admin::LiveNode::new(h.clone());
     let (upgrades, _requests) = crate::handover::upgrade::Upgrades::new(

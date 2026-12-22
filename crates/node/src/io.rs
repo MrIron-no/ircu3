@@ -10,7 +10,7 @@ use ircu3_core::state::{Membership, State, User, UserModes};
 use serde::{Deserialize, Serialize};
 
 use crate::config::NetworkConfig;
-use crate::frame::{BranchId, DialStep, LinkReport, PeerLink, StateDigest};
+use crate::frame::{BranchId, DialStep, LinkReport, PeerLink, ServerVersion, StateDigest};
 use crate::node::P10LinkGate;
 
 /// Assigned by the shell/sim: monotonically increasing, never reused in a process.
@@ -1067,6 +1067,10 @@ pub struct MeshServer {
     /// `None` if that report had none.
     #[serde(default)]
     pub link_reports: Option<Vec<LinkReport>>,
+    /// Its version string (`frame::Topology::version`), from its latest topology report (this node's own for
+    /// itself); `None` if that report had none: a server of protocol 1, or one heard only over protocol 1 links.
+    #[serde(default)]
+    pub version: Option<ServerVersion>,
 }
 
 #[cfg(test)]

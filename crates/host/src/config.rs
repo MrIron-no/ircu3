@@ -257,8 +257,9 @@ impl fmt::Debug for AdminToken {
     }
 }
 
-/// Software version shown to IRC clients (`002`/`004`/`351`).
-pub const VERSION: &str = concat!("ircu3-", env!("CARGO_PKG_VERSION"));
+/// Software version shown to IRC clients (`002`/`004`/`351`), the admin API and the mesh: the build's version
+/// string (`ircu3_version::VERSION`).
+pub const VERSION: &str = ircu3_version::VERSION;
 
 impl IrcdConfig {
     /// The client-facing settings of the server; `created` is shown in `003`. Reads the MOTD
@@ -3387,7 +3388,11 @@ proxy = false
         assert_eq!(s.network_name, "testnet");
         assert_eq!(s.version, VERSION);
         assert!(VERSION.starts_with("ircu3-"), "{VERSION}");
-        assert!(VERSION.ends_with(env!("CARGO_PKG_VERSION")), "{VERSION}");
+        assert_eq!(
+            VERSION,
+            ircu3_version::VERSION,
+            "the build's tag or revision"
+        );
         assert_eq!(s.created, "2026-12-12T00:00:00.000Z");
         assert_eq!(s.motd, None);
         assert!(!s.sasl_external);

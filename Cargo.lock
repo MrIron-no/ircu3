@@ -1196,6 +1196,7 @@ dependencies = [
  "ircu3-core",
  "ircu3-host",
  "ircu3-platform",
+ "ircu3-version",
  "rcgen",
  "rustls",
  "serde_json",
@@ -1218,6 +1219,7 @@ dependencies = [
  "ircu3-core",
  "ircu3-host",
  "ircu3-node",
+ "ircu3-version",
  "rcgen",
  "reqwest",
  "serde",
@@ -1272,6 +1274,7 @@ dependencies = [
  "ircu3-core",
  "ircu3-host",
  "ircu3-platform",
+ "ircu3-version",
  "rcgen",
  "serde_json",
  "sha2",
@@ -1331,6 +1334,7 @@ dependencies = [
  "ircu3-p10",
  "ircu3-platform",
  "ircu3-service",
+ "ircu3-version",
  "libc",
  "rcgen",
  "rustls",
@@ -1358,6 +1362,7 @@ dependencies = [
  "ircu3-core",
  "ircu3-node",
  "ircu3-p10",
+ "ircu3-version",
  "proptest",
  "regex",
  "rmp-serde",
@@ -1427,6 +1432,7 @@ dependencies = [
  "ircu3-host",
  "ircu3-irc",
  "ircu3-node",
+ "ircu3-version",
  "rcgen",
  "rustls",
  "serde",
@@ -1448,9 +1454,14 @@ dependencies = [
  "ircu3-irc",
  "ircu3-node",
  "ircu3-p10",
+ "ircu3-version",
  "rand",
  "rand_chacha",
 ]
+
+[[package]]
+name = "ircu3-version"
+version = "0.1.0"
 
 [[package]]
 name = "itoa"

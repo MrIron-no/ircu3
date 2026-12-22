@@ -16,6 +16,7 @@ rand.workspace = true
 rand_chacha.workspace = true
 
 [dev-dependencies]
+ircu3-version.workspace = true
 # The test-only mesh protocol after the current one, for the protocol upgrade tests.
 ircu3-node = { workspace = true, features = ["test-protocol"] }
 

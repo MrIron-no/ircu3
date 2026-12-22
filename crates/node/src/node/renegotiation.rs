@@ -28,9 +28,11 @@
 //! successor completes the switch, or, if it speaks other versions, starts a round of its own (or closes the link at
 //! the first frame it cannot read).
 //!
-//! A future protocol whose frames carry more than the one before (as link reports once lengthened the topology) must
-//! also resend, once a link moved to it, what the link carried only in the older layout: `LinkKnown` records what a
-//! link carried, not in which layout.
+//! **Resend.** A protocol whose frames carry more than the one before must also resend, once a link moved to it, what
+//! the link carried only in the older layout: `LinkKnown` records what a link carried, not in which layout. Protocol
+//! 2's topologies carry the server's version, which protocol 1's leave out, so both ends of a link that moves up
+//! forget which topologies it carried ([`LinkKnown::forget_topologies`](crate::mesh::LinkKnown::forget_topologies)):
+//! the next digests carry each again, the own one with the next tick and every other origin's with its next beacon.
 
 use serde::{Deserialize, Serialize};
 
@@ -120,6 +122,7 @@ impl Node {
                     self.send(link, &Frame::Protocol(ProtocolFrame::Accept(version)));
                     if let Some(l) = self.links.get_mut(&link) {
                         l.decoder.expect_switch(version);
+                        l.known.forget_topologies();
                     }
                     self.counters.protocol_switches += 1;
                 }
@@ -136,6 +139,7 @@ impl Node {
                 if version > current && ours.contains(version) && version.is_spoken() =>
             {
                 l.decoder.set_version(version);
+                l.known.forget_topologies();
                 self.counters.protocol_switches += 1;
             }
             ProtocolFrame::Accept(version) => {

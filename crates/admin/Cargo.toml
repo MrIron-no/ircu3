@@ -9,6 +9,7 @@ description = "Network admin web UI of an ircu3 mesh: talks to one hub's admin A
 
 [dependencies]
 ircu3-core.workspace = true
+ircu3-version.workspace = true
 ircu3-node.workspace = true
 # Password hashes (auth.rs), file mode checks and the TLS acceptor of the web listener.
 ircu3-host.workspace = true

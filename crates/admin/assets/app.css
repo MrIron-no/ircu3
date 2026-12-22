@@ -350,7 +350,7 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .card-body { padding: 14px 16px 16px; }
 .card-sub { color: var(--muted); font-size: 12.5px; }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
 .tile { padding: 14px 16px 15px; display: grid; gap: 6px; position: relative; overflow: hidden; }
 .tile::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--tile-accent, var(--border)); opacity: .9; }
 .tile.ok { --tile-accent: var(--up); }
@@ -366,6 +366,8 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .tile.bad .tile-value .em { color: var(--broken); }
 .tile.warn .tile-value .em { color: var(--asym); }
 .tile-foot { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.tile-foot .badge.version { max-width: 100%; min-width: 0; }
+.tile-foot .badge.version span { overflow: hidden; text-overflow: ellipsis; }
 .meter { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; position: relative; }
 .meter span { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--up); transition: width .4s var(--ease); }
 .meter i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text-2); opacity: .5; }
@@ -447,6 +449,9 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .node .badge-ic { fill: var(--up); }
 .node text.name { font: 650 13px var(--font); fill: var(--text); }
 .node text.sub { font: 500 10.5px var(--font); fill: var(--muted); }
+.node text.ver { font: 500 9.5px var(--mono); fill: var(--muted); opacity: .85; }
+.node text.ver.unknown { font-style: italic; }
+.node text.ver.differs { fill: var(--asym); font-weight: 700; opacity: 1; }
 .node text.role { font: 700 9.5px var(--mono); fill: var(--up); letter-spacing: .04em; }
 .node:hover .card-bg { stroke: var(--accent); }
 .node.selected .card-bg { stroke: var(--accent); stroke-width: 2; }
@@ -470,7 +475,8 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
    its colour still reads. Link colours are untouched. */
 .map.heat .node[class*="heat-"]:not(.heat-unknown) .badge-bg { fill: var(--node-fill); }
 .map.heat .node.heat-zero .card-bg { fill: var(--heat-zero); }
-.map.heat .node.heat-zero text.name, .map.heat .node.heat-zero text.sub { fill: var(--heat-ink-zero); }
+.map.heat .node.heat-zero text.name, .map.heat .node.heat-zero text.sub,
+.map.heat .node.heat-zero text.ver { fill: var(--heat-ink-zero); }
 .map.heat .node.heat-off .card-bg { fill: url(#heat-off); }
 .map.heat .node.heat-off text.sub { fill: var(--text-2); }
 .map.heat .node.heat-0 .card-bg { fill: var(--heat-0); }
@@ -479,12 +485,18 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .map.heat .node.heat-3 .card-bg { fill: var(--heat-3); }
 .map.heat .node.heat-4 .card-bg { fill: var(--heat-4); }
 .map.heat .node.heat-5 .card-bg { fill: var(--heat-5); }
-.map.heat .node.heat-0 text.name, .map.heat .node.heat-0 text.sub { fill: var(--heat-ink-0); }
-.map.heat .node.heat-1 text.name, .map.heat .node.heat-1 text.sub { fill: var(--heat-ink-1); }
-.map.heat .node.heat-2 text.name, .map.heat .node.heat-2 text.sub { fill: var(--heat-ink-2); }
-.map.heat .node.heat-3 text.name, .map.heat .node.heat-3 text.sub { fill: var(--heat-ink-3); }
-.map.heat .node.heat-4 text.name, .map.heat .node.heat-4 text.sub { fill: var(--heat-ink-4); }
-.map.heat .node.heat-5 text.name, .map.heat .node.heat-5 text.sub { fill: var(--heat-ink-5); }
+.map.heat .node.heat-0 text.name, .map.heat .node.heat-0 text.sub,
+.map.heat .node.heat-0 text.ver { fill: var(--heat-ink-0); }
+.map.heat .node.heat-1 text.name, .map.heat .node.heat-1 text.sub,
+.map.heat .node.heat-1 text.ver { fill: var(--heat-ink-1); }
+.map.heat .node.heat-2 text.name, .map.heat .node.heat-2 text.sub,
+.map.heat .node.heat-2 text.ver { fill: var(--heat-ink-2); }
+.map.heat .node.heat-3 text.name, .map.heat .node.heat-3 text.sub,
+.map.heat .node.heat-3 text.ver { fill: var(--heat-ink-3); }
+.map.heat .node.heat-4 text.name, .map.heat .node.heat-4 text.sub,
+.map.heat .node.heat-4 text.ver { fill: var(--heat-ink-4); }
+.map.heat .node.heat-5 text.name, .map.heat .node.heat-5 text.sub,
+.map.heat .node.heat-5 text.ver { fill: var(--heat-ink-5); }
 .map .hatch-bg { fill: var(--node-fill); }
 .map .hatch-line { stroke: var(--heat-hatch); stroke-width: 3; }
 
@@ -565,6 +577,7 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .table tbody tr.selected { background: var(--accent-soft); }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table td.wrap { white-space: normal; min-width: 160px; }
+.table td.differs { color: var(--asym); font-weight: 650; }
 .table td.num, .table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .table .name { font-weight: 620; }
 .table tr.off td { color: var(--muted); }

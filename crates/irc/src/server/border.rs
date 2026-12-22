@@ -1757,6 +1757,15 @@ impl Server {
             }),
             _ => None,
         };
+        // `V` of another member's server: that member's version as the mesh reports it, the one its own `351` shows.
+        if command == Command::Version
+            && let Some((numeric, lines)) = self.p10_member_version(&asker, param(0))
+        {
+            for line in p10_reply_lines(numeric, asker_numeric, &lines) {
+                self.p10_send_raw(link, line);
+            }
+            return;
+        }
         let lines = match (server_query, command) {
             (Some(q), _) => self.answer_server_query(&asker, &q),
             (None, Command::Stats) => {
@@ -1789,6 +1798,33 @@ impl Server {
         for line in p10_reply_lines(ours, asker_numeric, &lines) {
             self.p10_send_raw(link, line);
         }
+    }
+
+    /// A P10 `V` aimed at the P10 server of member `target` (its numeric or name), not the gateway's own: the `351`
+    /// that member gives, from its P10 server, with the version string it reports to the mesh, under the same
+    /// `HIS_REMOTE` check as a mesh server's answer. `None` for any other target, and for a member whose version is
+    /// not known (a server of mesh protocol 1): the mesh server answers then.
+    fn p10_member_version(
+        &self,
+        asker: &Asker,
+        target: &str,
+    ) -> Option<(ServerNumeric, Vec<IrcLine>)> {
+        let net = self.node.state().network.as_ref()?;
+        let (id, numeric, name) = net.p10_member_servers().into_iter().find(|(_, n, name)| {
+            ServerNumeric::from_core(*n).is_some_and(|n| n.to_string() == target)
+                || name.eq_ignore_ascii_case(target)
+        })?;
+        if id == self.node.config().server_id {
+            return None;
+        }
+        let version = self.node.server_version(id)?;
+        let numeric = ServerNumeric::from_core(numeric)?;
+        let lines = if self.cfg.his.remote && !asker.is_oper() {
+            vec![crate::numeric::err_noprivileges(&name, &asker.nick)]
+        } else {
+            crate::commands::version::member_report(&name, &asker.nick, version.as_str())
+        };
+        Some((numeric, lines))
     }
 
     /// ircu2 `ms_uping` aimed at us (`UP <server> <port> :<us> <count>`): `481` for a non-operator, `461` short of

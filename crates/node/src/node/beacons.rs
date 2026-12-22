@@ -3,7 +3,9 @@
 
 use ircu3_core::ids::OriginId;
 
-use crate::frame::{Digest, DigestEntry, EchoFrame, Frame, PeerLink, StateDigest, Topology};
+use crate::frame::{
+    Digest, DigestEntry, EchoFrame, Frame, PeerLink, ProtocolVersion, StateDigest, Topology,
+};
 use crate::io::LinkId;
 use crate::mesh::{self};
 
@@ -21,7 +23,24 @@ impl Node {
             let Some(l) = self.links.get_mut(&from) else {
                 return;
             };
-            l.known.note(&entry);
+            // While this end has accepted a switch the peer has not made yet, the peer's frames still come in the
+            // older layout: what they carry does not count as carried in the newer one.
+            let switching = l.decoder.switching_to().is_some();
+            l.known.note_received(&entry, !switching);
+            // A topology without the version this node holds for it, over a link whose frames carry versions: the
+            // peer holds a copy that came over protocol 1 links. The link carries this node's copy back.
+            if let Some(r) = &entry.report
+                && let Some(t) = &r.topology
+                && t.version.is_none()
+                && l.decoder
+                    .version()
+                    .is_some_and(ProtocolVersion::carries_versions)
+                && self
+                    .mesh
+                    .holds_version(entry.beacon.origin, r.topology_rev, self.me)
+            {
+                l.known.forget_topology(entry.beacon.origin);
+            }
             let accepted = self.on_beacon(from, &entry);
             // What the peer vouches for having observed, a duplicate as well (`Node::unconfirmed_absent`); not a
             // stamp too far ahead (`on_beacon` closed the link on it) nor a non-member's.
@@ -37,9 +56,25 @@ impl Node {
             }
             if accepted {
                 fresh.push(entry);
+            } else if entry.beacon.origin != self.me
+                && self.links.contains_key(&from)
+                && self.mesh.add_version(&entry)
+            {
+                // The beacon came first by a path of protocol 1 links, without the version.
+                self.carry_topology_again(entry.beacon.origin, from);
             }
         }
         self.relay(&fresh, Some(from));
+    }
+
+    /// Every link but `except` carries `origin`'s topology again, with its next entry: the topology held gained a
+    /// version (`mesh` module docs).
+    fn carry_topology_again(&mut self, origin: OriginId, except: LinkId) {
+        for (&id, l) in &mut self.links {
+            if id != except {
+                l.known.forget_topology(origin);
+            }
+        }
     }
 
     /// One digest entry: true if its beacon is new here (accepted). An invalid one closes `from`.
@@ -92,7 +127,9 @@ impl Node {
                 mesh::stretch(interval, self.cfg.heartbeat_interval_ms),
             );
         }
-        self.mesh.record(entry.clone());
+        if self.mesh.record(entry.clone()) {
+            self.carry_topology_again(b.origin, from);
+        }
         self.hlc.observe(&b.hlc);
         self.rules
             .note(b.origin.server, b.origin.incarnation, b.max_rules_version);
@@ -260,7 +297,7 @@ impl Node {
         }
     }
 
-    /// This node's direct links, the servers it hears, and its link reports (mesh reports).
+    /// This node's direct links, the servers it hears, its link reports and its version (mesh reports).
     pub(super) fn own_topology(&self) -> Topology {
         let mut links: Vec<PeerLink> = self
             .links
@@ -282,6 +319,7 @@ impl Node {
                 .filter(|&s| s != self.me.server)
                 .collect(),
             reports: Some(self.link_reports()),
+            version: self.version.clone(),
         }
     }
 
