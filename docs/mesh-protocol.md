@@ -213,9 +213,9 @@ only uses protocol 2.
 
 **Protocol 1 is retired.** It was protocol 2 without the version string. This build neither speaks nor reads it: a
 peer that speaks protocol 1 only is refused (no common mesh protocol), and a link handed over at protocol 1 is closed
-and redialled. The last build that spoke it is `603a016b`, which speaks 1 to 3. A network still running a build of
+and redialled. The last build that spoke it is `16b9b068`, which speaks 1 to 3. A network still running a build of
 protocol 1 only (such as `5f40bb69`) is upgraded to this one either through a build that speaks 1 to 3, such as
-`603a016b`, one server at a time and then again to this build, or by a cold restart of the whole network
+`16b9b068`, one server at a time and then again to this build, or by a cold restart of the whole network
 ([operating.md](operating.md#restarting-the-whole-network)).
 
 **The version rule.** A build that introduces a new protocol also speaks the one before it, so a network is upgraded

@@ -1736,9 +1736,9 @@ link of the mesh, not only its own. The topology also carries each server's **ve
 ([Versions](#versions)), so every server knows which build every other one runs.
 
 **Protocol 1 is retired.** This release does not speak it: a server that speaks protocol 1 only is refused, as
-above. The last build that spoke it is `603a016b` (protocols 1 to 3). To upgrade a network that runs a build of
+above. The last build that spoke it is `16b9b068` (protocols 1 to 3). To upgrade a network that runs a build of
 protocol 1 only (such as `5f40bb69`), either upgrade it one server at a time to a build that speaks 1 to 3, such as
-`603a016b`, and then one server at a time to this release, or stop every server and start them all on this release
+`16b9b068`, and then one server at a time to this release, or stop every server and start them all on this release
 (in the order of [Restarting the whole network](#restarting-the-whole-network)). A hot upgrade straight from a
 protocol 1 only build to this release closes each of its links (`protocol 1 is not spoken by this build`), and the
 redialled links are refused by the servers still on protocol 1.
