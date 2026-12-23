@@ -35,7 +35,7 @@ fn a_handed_over_link_in_an_unspoken_version_is_closed() {
     );
 }
 
-const OLD: ProtocolVersion = ProtocolVersion::V1;
+const OLD: ProtocolVersion = ProtocolVersion::V2;
 const NEXT: ProtocolVersion = ProtocolVersion::TEST_NEXT;
 
 /// The preamble bytes a peer offering `protocols` sends.
@@ -129,7 +129,7 @@ fn overlapping_builds_link_at_the_highest_common_version() {
     let m = pair(range(OLD, NEXT), range(OLD, OLD));
     assert!(m.closed.is_empty(), "{:?}", m.closed);
     for n in &m.nodes {
-        assert_eq!(link_protocols(n), [Some(1)]);
+        assert_eq!(link_protocols(n), [Some(OLD.0)]);
         assert!(n.snapshot().links[0].established);
     }
     let mut m = pair(range(OLD, NEXT), range(OLD, NEXT));
@@ -173,7 +173,7 @@ fn disjoint_builds_refuse_the_link() {
         [(
             1,
             format!(
-                "no common mesh protocol: the peer speaks {NEXT}, this server 1 (peer build {build:?})"
+                "no common mesh protocol: the peer speaks {NEXT}, this server {OLD} (peer build {build:?})"
             )
             .as_str()
         )],
@@ -207,6 +207,31 @@ fn disjoint_builds_refuse_the_link() {
             )
         )]
     );
+    assert_eq!(n.snapshot().counters.protocol_mismatches, 1);
+}
+
+/// Protocol 1 is retired: a build that speaks it only is refused, naming both ranges.
+#[test]
+fn a_protocol_1_peer_is_refused() {
+    let mut n = node(1, 3);
+    n.handle(
+        t(1),
+        Input::LinkUp {
+            link: LinkId(1),
+            peer: ServerId(2),
+        },
+    );
+    let v1 = ProtocolVersion(1);
+    let out = n.handle(t(2), preamble_of(range(v1, v1)));
+    assert_eq!(
+        closes(&out),
+        [(
+            LinkId(1),
+            "no common mesh protocol: the peer speaks 1, this server 2 to 3 (peer build \"peer build\")"
+                .to_string()
+        )]
+    );
+    assert!(n.snapshot().links.is_empty());
     assert_eq!(n.snapshot().counters.protocol_mismatches, 1);
 }
 

@@ -1076,7 +1076,7 @@ pub struct MeshServer {
     #[serde(default)]
     pub link_reports: Option<Vec<LinkReport>>,
     /// Its version string (`frame::Topology::version`), from its latest topology report (this node's own for
-    /// itself); `None` if that report had none: a server of protocol 1, or one heard only over protocol 1 links.
+    /// itself); `None` if that report had none (a server that reports no version), or none has arrived yet.
     #[serde(default)]
     pub version: Option<ServerVersion>,
 }

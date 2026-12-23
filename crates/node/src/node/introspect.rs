@@ -135,7 +135,7 @@ impl Node {
 
     /// The version string `server` reports (`frame::Topology::version`), as the `/summary` mesh section shows it:
     /// this node's own, else from the latest topology of the server's current origin (or of its newest one heard).
-    /// `None` while unknown (a server of protocol 1, or one heard over protocol 1 links only).
+    /// `None` while unknown (no topology of the server has arrived yet, or the server reports no version).
     pub fn server_version(&self, server: ServerId) -> Option<&ServerVersion> {
         if server == self.me.server {
             return self.version.as_ref();

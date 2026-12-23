@@ -16,11 +16,8 @@
 //! own reports that only moves a dial's failure count or a hold's end by a moment raises the revision at most every
 //! [`REPORT_REFRESH_MS`], so a peer redialled every few seconds does not resend the topology on every tick.
 //!
-//! **Versions** (`frame::Topology::version`) also travel inside the topology, from protocol 2 on: a protocol 1 link
-//! carries a topology without. A held topology without a version takes the same revision's again when it arrives with
-//! one, and every link then carries it again ([`MeshBook::record`]); a link that moves to protocol 2 carries every
-//! topology again ([`LinkKnown::forget_topologies`]); and a link that brings a topology without the version this
-//! node holds for it carries this node's copy back. So once every server is upgraded, each knows every version.
+//! **Versions** (`frame::Topology::version`) also travel inside the topology: a server's version is a change of its
+//! topology, so a hot upgrade to another build raises the revision and every link carries the new one.
 //!
 //! **Idle back-off.** A node with no activity (no event created or accepted, no message, no link, reachability
 //! or visibility change) for `beacon_idle_after_ms` ticks every `beacon_idle_interval_ms` instead of every
@@ -71,8 +68,8 @@ pub(crate) struct LinkKnown {
 }
 
 impl LinkKnown {
-    /// `entry` was sent on the link: the peer holds its beacon and the topology revision it names (sent with it, or
-    /// carried before).
+    /// `entry` crossed the link (sent on it, or received from it): both ends hold its beacon, and the sender holds
+    /// the topology revision it names and assumes this end holds it (sent with it, or carried before).
     pub(crate) fn note(&mut self, entry: &DigestEntry) {
         let o = entry.beacon.origin;
         let b = self.beacons.entry(o).or_default();
@@ -83,38 +80,9 @@ impl LinkKnown {
         }
     }
 
-    /// `entry` was received from the link: the peer holds its beacon, and, with `topology`, the topology revision it
-    /// names when it came with it. An entry without its topology names a revision the peer believes this end holds;
-    /// that belief may come from frames of an older protocol (a link that just moved up), so only a topology that
-    /// crossed counts. A frame of the older protocol read after this end accepted a switch (`topology` false) carried
-    /// it in the older layout, which does not count either.
-    pub(crate) fn note_received(&mut self, entry: &DigestEntry, topology: bool) {
-        let o = entry.beacon.origin;
-        let b = self.beacons.entry(o).or_default();
-        *b = (*b).max(entry.beacon.beacon_no);
-        if let Some(r) = entry
-            .report
-            .as_ref()
-            .filter(|r| topology && r.topology.is_some())
-        {
-            let t = self.topology.entry(o).or_default();
-            *t = (*t).max(r.topology_rev);
-        }
-    }
-
     /// Whether the link should carry `origin`'s topology of revision `rev`: it has not carried that revision.
     pub(crate) fn wants_topology(&self, origin: OriginId, rev: u64) -> bool {
         rev > self.topology(origin)
-    }
-
-    /// The link carries every topology again: it moved to a protocol whose topologies carry more.
-    pub(crate) fn forget_topologies(&mut self) {
-        self.topology.clear();
-    }
-
-    /// The link carries `origin`'s topology again: the one held gained a version.
-    pub(crate) fn forget_topology(&mut self, origin: OriginId) {
-        self.topology.remove(&origin);
     }
 
     pub(crate) fn beacon(&self, o: OriginId) -> u64 {
@@ -127,27 +95,18 @@ impl LinkKnown {
 }
 
 impl MeshBook {
-    /// Stores an accepted entry (its topology apart, if it is not oversized and is newer than the one held, or the
-    /// same revision with a version where the one held has none). True when the topology replaced one of the same
-    /// revision: links that carried that revision should carry it again ([`LinkKnown::forget_topology`]).
-    pub(crate) fn record(&mut self, mut entry: DigestEntry) -> bool {
+    /// Stores an accepted entry (its topology apart, if it is not oversized and is newer than the one held).
+    pub(crate) fn record(&mut self, mut entry: DigestEntry) {
         let origin = entry.beacon.origin;
-        let mut gained_version = false;
         if let Some(r) = entry.report.as_mut()
             && let Some(t) = r.topology.take()
             && within_limits(&t)
+            && self
+                .topology
+                .get(&origin)
+                .is_none_or(|(rev, _)| r.topology_rev > *rev)
         {
-            let take = match self.topology.get(&origin) {
-                None => true,
-                Some((rev, held)) if r.topology_rev == *rev => {
-                    gained_version = held.version.is_none() && t.version.is_some();
-                    gained_version
-                }
-                Some((rev, _)) => r.topology_rev > *rev,
-            };
-            if take {
-                self.topology.insert(origin, (r.topology_rev, t));
-            }
+            self.topology.insert(origin, (r.topology_rev, t));
         }
         self.latest.insert(origin, entry);
         let of_server: Vec<OriginId> = self
@@ -159,28 +118,6 @@ impl MeshBook {
         for old in of_server.iter().rev().skip(ORIGINS_PER_SERVER) {
             self.latest.remove(old);
             self.topology.remove(old);
-        }
-        gained_version
-    }
-
-    /// The version an entry that was not accepted (its beacon arrived before, by another path) brings to the
-    /// topology held: the same revision without a version takes the entry's with one. True if it did; links that
-    /// carried that revision should carry it again ([`LinkKnown::forget_topology`]).
-    pub(crate) fn add_version(&mut self, entry: &DigestEntry) -> bool {
-        let Some(r) = &entry.report else {
-            return false;
-        };
-        let Some(t) = r.topology.as_ref().filter(|t| t.version.is_some()) else {
-            return false;
-        };
-        match self.topology.get_mut(&entry.beacon.origin) {
-            Some((rev, held))
-                if *rev == r.topology_rev && held.version.is_none() && within_limits(t) =>
-            {
-                *held = t.clone();
-                true
-            }
-            _ => false,
         }
     }
 
@@ -212,16 +149,6 @@ impl MeshBook {
     /// The latest topology `origin` reported (its own, for the own origin).
     pub(crate) fn topology(&self, origin: OriginId) -> Option<&Topology> {
         self.topology.get(&origin).map(|(_, t)| t)
-    }
-
-    /// Whether the topology this node holds for `origin` (its own, for `me`) is of revision `rev` and has a version.
-    pub(crate) fn holds_version(&self, origin: OriginId, rev: u64, me: OriginId) -> bool {
-        let held = if origin == me {
-            self.own_topology.as_ref()
-        } else {
-            self.topology.get(&origin)
-        };
-        held.is_some_and(|(r, t)| *r == rev && t.version.is_some())
     }
 
     /// The topology `origin` reported at revision `rev`, if that is the one held.
@@ -448,7 +375,7 @@ mod tests {
     #[test]
     fn a_received_entry_counts_as_carried_by_its_link() {
         let mut link = LinkKnown::default();
-        link.note_received(&entry(o(2, 1), 5, 4, Some(topo(&[3]))), true);
+        link.note(&entry(o(2, 1), 5, 4, None));
         let mut m = MeshBook::default();
         m.record(entry(o(2, 1), 5, 4, Some(topo(&[3]))));
         assert_eq!(m.entry_for(o(2, 1), &link), None);
@@ -457,22 +384,8 @@ mod tests {
         assert_eq!(
             e.report.and_then(|r| r.topology),
             None,
-            "the link carried rev 4"
+            "the link names rev 4"
         );
-        // One without its topology: the beacon crossed, the topology did not.
-        let mut link = LinkKnown::default();
-        link.note_received(&entry(o(2, 1), 5, 4, None), true);
-        assert_eq!(
-            m.entry_for(o(2, 1), &link).map(|e| e.beacon.beacon_no),
-            Some(6)
-        );
-        let e = m.entry_for(o(2, 1), &link).expect("newer");
-        assert_eq!(e.report.and_then(|r| r.topology), Some(topo(&[3])));
-        // One with its topology in an older layout than the link moves to: neither.
-        let mut link = LinkKnown::default();
-        link.note_received(&entry(o(2, 1), 5, 4, Some(topo(&[3]))), false);
-        assert_eq!(link.beacon(o(2, 1)), 5);
-        assert!(link.wants_topology(o(2, 1), 4));
     }
 
     #[test]
@@ -552,68 +465,6 @@ mod tests {
         assert_eq!(m.own_topology(2, topo(&[2]), 0).0, 1);
         assert_eq!(m.own_topology(3, topo(&[2, 3]), 0).0, 3);
         assert_eq!(m.own_topology(4, topo(&[2, 3]), 0).0, 3);
-    }
-
-    fn versioned(peers: &[u32], v: &str) -> Topology {
-        Topology {
-            version: crate::frame::ServerVersion::new(v),
-            ..topo(peers)
-        }
-    }
-
-    /// A topology held without a version (it came over protocol 1) takes the same revision's with one, from an
-    /// accepted entry or from one whose beacon arrived before; never the other way round, nor an older revision's.
-    #[test]
-    fn a_held_topology_takes_its_version_once() {
-        let mut m = MeshBook::default();
-        assert!(!m.record(entry(o(2, 1), 1, 1, Some(topo(&[1])))));
-        assert!(m.record(entry(o(2, 1), 2, 1, Some(versioned(&[1], "v2")))));
-        assert_eq!(m.topology(o(2, 1)), Some(&versioned(&[1], "v2")));
-        assert!(!m.record(entry(o(2, 1), 3, 1, Some(topo(&[1])))), "kept");
-        assert_eq!(m.topology(o(2, 1)), Some(&versioned(&[1], "v2")));
-        assert!(
-            !m.record(entry(o(2, 1), 4, 1, Some(versioned(&[1], "v9")))),
-            "kept"
-        );
-        assert_eq!(m.topology(o(2, 1)), Some(&versioned(&[1], "v2")));
-
-        let mut m = MeshBook::default();
-        m.record(entry(o(2, 1), 5, 4, Some(topo(&[1]))));
-        assert!(
-            !m.add_version(&entry(o(2, 1), 5, 3, Some(versioned(&[1], "v2")))),
-            "older"
-        );
-        assert!(
-            !m.add_version(&entry(o(2, 1), 5, 4, Some(topo(&[1])))),
-            "none"
-        );
-        assert!(
-            !m.add_version(&entry(o(3, 1), 5, 4, Some(versioned(&[1], "v3")))),
-            "not held"
-        );
-        assert!(m.add_version(&entry(o(2, 1), 5, 4, Some(versioned(&[1], "v2")))));
-        assert!(
-            !m.add_version(&entry(o(2, 1), 5, 4, Some(versioned(&[1], "v9")))),
-            "has one"
-        );
-        assert_eq!(m.topology(o(2, 1)), Some(&versioned(&[1], "v2")));
-        assert_eq!(m.latest(o(2, 1)).map(|e| e.beacon.beacon_no), Some(5));
-    }
-
-    /// A link forgets which topologies it carried, all at once (it moved up a protocol) or one origin's (it gained a
-    /// version).
-    #[test]
-    fn a_link_carries_topologies_again_once_it_forgot_them() {
-        let mut link = LinkKnown::default();
-        link.note(&entry(o(2, 1), 3, 3, None));
-        link.note(&entry(o(3, 1), 3, 2, None));
-        assert!(!link.wants_topology(o(2, 1), 3));
-        link.forget_topology(o(2, 1));
-        assert!(link.wants_topology(o(2, 1), 3));
-        assert!(!link.wants_topology(o(3, 1), 2));
-        link.forget_topologies();
-        assert!(link.wants_topology(o(3, 1), 2));
-        assert_eq!(link.beacon(o(3, 1)), 3, "beacons stay carried");
     }
 
     /// A new version is a change of the own topology, never a minor one.

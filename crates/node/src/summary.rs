@@ -139,8 +139,8 @@ pub struct SummaryMeshServer {
     #[serde(default)]
     pub link_reports: Option<Vec<SummaryLinkReport>>,
     /// Its version string, as its IRC `351` reply shows it (`ircu3-v0.1.0`, `ircu3-5f40bb6942d2`), from its latest
-    /// report (this server's own for itself). `None`: unknown, for a server of mesh protocol 1 or one heard only over
-    /// protocol 1 links.
+    /// report (this server's own for itself). `None`: unknown, until a topology of the server arrives, or for a server
+    /// that reports no version.
     #[serde(default)]
     pub version: Option<String>,
 }

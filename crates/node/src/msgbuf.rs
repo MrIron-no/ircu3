@@ -50,7 +50,7 @@
 //! which it will never relay anything on the link (`frame::MsgPositions`: its `next` or `floor`, and its own next `msg_seq`).
 //! A link sends only what its peer offers as new after the positions frame, and the peer offers nothing below its
 //! `next` or `floor` as new, so no message below the position can come over that link any more. The node takes the
-//! lowest position over all its established links, a link without one for the origin (a protocol 1 or 2 link, a peer
+//! lowest position over all its established links, a link without one for the origin (a protocol 2 link, a peer
 //! without a stream of it) counting as 1, and only for an origin it has no state for (no `next`, no `floor`): the
 //! stream starts as above with that position as the lowest `msg_seq` that may still come (`peers_low`, in place of
 //! 1). A first message at the position is released at once; one above it waits the gap timeout for the messages in

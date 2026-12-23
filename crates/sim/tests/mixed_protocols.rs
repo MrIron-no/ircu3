@@ -1,13 +1,12 @@
-//! Mixed mesh protocols in the simulator: rolling hot upgrades (`ircd upgrade`, a handover) between the builds of
-//! protocols 1, 2 and 3, and meshes where all three run side by side. The build of protocol 1 only (deployed networks
-//! run it) and the one of protocols 1 and 2 are played by nodes limited to those ranges; this build speaks 1 to 3. A
-//! link between two builds speaks the highest protocol both speak; a link moves up in-band as soon as both its ends
-//! are upgraded, without being dropped, and the mesh never notices.
+//! Mixed mesh protocols in the simulator: rolling hot upgrades (`ircd upgrade`, a handover) from the build of protocol
+//! 2 to this one, and meshes where both run side by side. The build of protocol 2 only is played by nodes limited to
+//! that range; this build speaks 2 and 3. A link between two builds speaks the highest protocol both speak; a link
+//! moves up in-band as soon as both its ends are upgraded, without being dropped, and the mesh never notices.
+//! Protocol 1 is retired: a server that speaks it only is refused by this build's servers.
 //!
-//! Protocol 2 carries each server's version in its topology: a server shows another's version once a path of
-//! protocol 2 (or later) links joins them, and none for a server still on protocol 1. Protocol 3 carries the message
-//! stream positions (frame kind 14): a server that restarts gets each other server's next client message at once
-//! when all its links speak 3, and after the message gap timeout otherwise.
+//! Both protocols carry each server's version in its topology, so every server shows every other's. Protocol 3
+//! carries the message stream positions (frame kind 14): a server that restarts gets each other server's next client
+//! message at once when all its links speak 3, and after the message gap timeout otherwise.
 
 use std::collections::BTreeMap;
 
@@ -26,25 +25,25 @@ struct Build {
     version: &'static str,
 }
 
-/// The build of protocol 1 only.
+/// A retired build of protocol 1 only.
 const V1: Build = Build {
     protocols: ProtocolRange {
-        min: ProtocolVersion::V1,
-        max: ProtocolVersion::V1,
+        min: ProtocolVersion(1),
+        max: ProtocolVersion(1),
     },
     version: "ircu3-v0.0.9",
 };
 
-/// The build of protocols 1 and 2.
+/// The build of protocol 2 only.
 const V2: Build = Build {
     protocols: ProtocolRange {
-        min: ProtocolVersion::V1,
+        min: ProtocolVersion::V2,
         max: ProtocolVersion::V2,
     },
     version: "ircu3-v0.1.0",
 };
 
-/// This build: protocols 1 to 3.
+/// This build: protocols 2 and 3.
 const V3: Build = Build {
     protocols: ProtocolRange::BUILD,
     version: "ircu3-v0.2.0",
@@ -172,20 +171,13 @@ fn assert_protocols(w: &World, seed: u64, builds: &[Build; 4]) {
     }
 }
 
-/// Every server shows its own version and, of the others, those of the servers whose build speaks protocol 2 or
-/// later when its own does too (in a full mesh, their direct link carries versions), none of the rest.
+/// Every server shows every server's version, its own included.
 fn assert_versions(w: &World, seed: u64, builds: &[Build; 4]) {
-    let carries = |n: &str| builds[index(n)].protocols.max.carries_versions();
     for at in NAMES {
         for of in NAMES {
-            let want = if at == of || (carries(at) && carries(of)) {
-                Some(builds[index(of)].version)
-            } else {
-                None
-            };
             assert_eq!(
                 version(w, at, of).as_deref(),
-                want,
+                Some(builds[index(of)].version),
                 "seed {seed}: {of}'s version at {at}"
             );
         }
@@ -240,26 +232,16 @@ fn rolling_upgrade(seed: u64, from: Build, to: Build) {
 }
 
 #[test]
-fn a_rolling_hot_upgrade_from_protocol_1_to_2_moves_each_link_up_without_a_drop() {
-    for_each_seed(seed_range_capped(5), |seed| rolling_upgrade(seed, V1, V2));
-}
-
-#[test]
-fn a_rolling_hot_upgrade_from_protocol_1_to_3_moves_each_link_up_without_a_drop() {
-    for_each_seed(seed_range_capped(5), |seed| rolling_upgrade(seed, V1, V3));
-}
-
-#[test]
 fn a_rolling_hot_upgrade_from_protocol_2_to_3_moves_each_link_up_without_a_drop() {
     for_each_seed(seed_range_capped(5), |seed| rolling_upgrade(seed, V2, V3));
 }
 
-/// A server hot upgraded alone keeps protocol 1 on all its links, and a reconnect does not change that: the peers'
-/// preambles still say 1. Nobody learns its new version.
+/// A server hot upgraded alone keeps protocol 2 on all its links, and a reconnect does not change that: the peers'
+/// preambles still say 2. Every server learns its new version.
 #[test]
-fn a_mixed_pair_stays_at_protocol_1() {
+fn a_mixed_pair_stays_at_protocol_2() {
     for_each_seed(seed_range_capped(5), |seed| {
-        let mut builds = [V1; 4];
+        let mut builds = [V2; 4];
         let mut w = world(seed, builds);
         w.run_for_ms(BOOT_MS + 5_000);
         upgrade(&mut w, &mut builds, "h1", V3);
@@ -269,7 +251,7 @@ fn a_mixed_pair_stays_at_protocol_1() {
         w.run_for_ms(5_000);
         assert_converged(&w, seed);
         assert!(
-            protocols(&w, seed).iter().all(|&(_, _, p)| p == Some(1)),
+            protocols(&w, seed).iter().all(|&(_, _, p)| p == Some(2)),
             "seed {seed}: {:?}",
             protocols(&w, seed)
         );
@@ -284,41 +266,19 @@ fn a_mixed_pair_stays_at_protocol_1() {
     });
 }
 
-/// A mesh of this build where one server stays on the build of protocol 1: links among this build's servers speak 3
-/// and carry versions; the protocol 1 server's links stay at 1, and it shows only its own version, and nobody shows
-/// its.
+/// Both builds side by side from the start: each pair links at the highest protocol both speak (h1 and h2 with
+/// anyone at 2, h3-h4 at 3), the mesh converges, every server shows every version, and a restart keeps all of that.
 #[test]
-fn a_protocol_1_server_in_a_mesh_of_this_build_shows_none() {
+fn a_mesh_of_two_builds_links_each_pair_at_its_highest_common_protocol() {
     for_each_seed(seed_range_capped(5), |seed| {
-        let mut builds = [V1; 4];
-        let mut w = world(seed, builds);
-        w.run_for_ms(BOOT_MS + 5_000);
-        for n in ["h1", "h2", "h3"] {
-            upgrade(&mut w, &mut builds, n, V3);
-        }
-        w.run_for_ms(10_000);
-        assert_converged(&w, seed);
-        assert_protocols(&w, seed, &builds);
-        assert_eq!(protocol(&w, "h1", "h2"), Some(3));
-        assert_eq!(protocol(&w, "h1", "h4"), Some(1));
-        assert_versions(&w, seed, &builds);
-    });
-}
-
-/// The three builds side by side from the start: each pair links at the highest protocol both speak (h1-* at 1, h2
-/// with h3 and h4 at 2, h3-h4 at 3), the mesh converges, versions travel where protocol 2 or later links join two
-/// servers, and a restart keeps all of that.
-#[test]
-fn a_mesh_of_three_builds_links_each_pair_at_its_highest_common_protocol() {
-    for_each_seed(seed_range_capped(5), |seed| {
-        let builds = [V1, V2, V3, V3];
+        let builds = [V2, V2, V3, V3];
         let mut w = world(seed, builds);
         w.run_for_ms(BOOT_MS + 5_000);
         assert_converged(&w, seed);
         assert_protocols(&w, seed, &builds);
         assert_eq!(protocol(&w, "h3", "h4"), Some(3));
         assert_eq!(protocol(&w, "h2", "h3"), Some(2));
-        assert_eq!(protocol(&w, "h1", "h4"), Some(1));
+        assert_eq!(protocol(&w, "h1", "h2"), Some(2));
         assert_versions(&w, seed, &builds);
         let cfg = w.node("h3").expect("alive").config().clone();
         w.restart("h3", cfg);
@@ -334,6 +294,47 @@ fn a_mesh_of_three_builds_links_each_pair_at_its_highest_common_protocol() {
                 "seed {seed}: {n}"
             );
         }
+    });
+}
+
+/// A server of the retired protocol 1 only is refused on every link (no common protocol): it links with nobody, the
+/// others converge without it. Upgraded to this build, it links at 3 and the mesh converges.
+#[test]
+fn a_protocol_1_server_is_refused() {
+    for_each_seed(seed_range_capped(5), |seed| {
+        let mut builds = [V1, V3, V3, V3];
+        let mut w = world(seed, builds);
+        w.run_for_ms(BOOT_MS + 5_000);
+        assert!(
+            snap(&w, "h1").links.iter().all(|l| !l.established),
+            "seed {seed}: {:?}",
+            snap(&w, "h1").links
+        );
+        let mismatches: u64 = NAMES
+            .iter()
+            .map(|n| snap(&w, n).counters.protocol_mismatches)
+            .sum();
+        assert!(mismatches > 0, "seed {seed}");
+        let hashes: Vec<String> = ["h2", "h3", "h4"]
+            .iter()
+            .map(|n| snap(&w, n).state_hash)
+            .collect();
+        assert!(
+            hashes.iter().all(|h| *h == hashes[0]),
+            "seed {seed}: {hashes:?}"
+        );
+        for n in ["h2", "h3", "h4"] {
+            assert_eq!(snap(&w, n).reachable.len(), 3, "seed {seed}: {n}");
+            assert!(
+                !snap(&w, n).reachable.contains(&id("h1")),
+                "seed {seed}: {n}"
+            );
+        }
+        upgrade(&mut w, &mut builds, "h1", V3);
+        w.run_for_ms(20_000);
+        assert_converged(&w, seed);
+        assert_protocols(&w, seed, &builds);
+        assert_versions(&w, seed, &builds);
     });
 }
 

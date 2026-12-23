@@ -99,7 +99,7 @@ function memberTitle(m, map) {
 /** Member `m`'s version for its card and tooltip: its version string, or why it is not known. */
 export function versionText(m) {
   if (m.version) return m.version_differs ? `${m.version} (differs)` : m.version;
-  return m.reach === "never_heard" ? "version not known" : "version unknown (mesh protocol 1)";
+  return m.reach === "never_heard" ? "version not known" : "version not reported";
 }
 
 function truncate(s, n) {

@@ -382,8 +382,8 @@ whose peer is `origin.server`, only if `origin` is that server's current origin 
 records it as a beacon of that hub whose `view` echoes `of` (`lease::Echoes::note`). The beacon `view` echoes stay as
 the fallback.
 
-- **Every link carries it.** `Echo` is part of protocol 1, the first protocol any release speaks, so every link
-  carries it.
+- **Every link carries it.** `Echo` came with protocol 1, the first, and is part of every protocol since, so every
+  link carries it.
 - **The lease stays sound.** The lease rests on what an echo proves, not on when it arrives: an echo of beacon `n` from
   hub `h` on our branch proves `h` had heard `n` while on our branch. An immediate echo proves the same fact as a
   beacon's view, under the same branch rule, so it gives the lease sooner but never longer. The takeover and removal

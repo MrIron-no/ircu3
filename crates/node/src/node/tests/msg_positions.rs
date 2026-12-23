@@ -1,14 +1,14 @@
 //! Message stream positions (frame kind 14, protocol 3; `msgbuf.rs`, "Peer positions"): a node that starts while the
 //! mesh is running gets each origin's next message at once when its links speak protocol 3, instead of after the gap
-//! timeout it waits over protocol 2 or below.
+//! timeout it waits over protocol 2.
 
 use super::*;
 use crate::frame::{MsgPositions, ProtocolVersion};
 use crate::io::{Message, MsgKind, MsgTarget};
 
-/// A build that speaks protocols 1 and 2 only.
+/// A build that speaks protocol 2 only.
 const V2_BUILD: ProtocolRange = ProtocolRange {
-    min: ProtocolVersion::V1,
+    min: ProtocolVersion::V2,
     max: ProtocolVersion::V2,
 };
 

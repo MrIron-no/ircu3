@@ -1,23 +1,22 @@
-//! Server versions (`frame::Topology::version`, mesh protocol 2): each server's version string reaches every other
-//! server through the beacon digests' topologies, over protocol 2 links only. A server of protocol 1, or one heard
-//! only over protocol 1 links, shows none; a link that moves to protocol 2 carries every topology again, and a held
-//! topology without a version takes the same revision's with one.
+//! Server versions (`frame::Topology::version`): each server's version string reaches every other server through
+//! the beacon digests' topologies, over links of every protocol this build speaks. A server that reports none shows
+//! none.
 
 use super::*;
 use crate::frame::ProtocolVersion;
 use crate::summary::summarize;
 
-/// The build before this one: protocol 1 only.
+/// The build before this one: protocol 2 only.
 const OLD: ProtocolRange = ProtocolRange {
-    min: ProtocolVersion::V1,
-    max: ProtocolVersion::V1,
+    min: ProtocolVersion::V2,
+    max: ProtocolVersion::V2,
 };
 
 fn version(s: &str) -> Option<ServerVersion> {
     Some(ServerVersion::new(s).expect("a valid version"))
 }
 
-/// `n` members named hubN, each reporting `v<N>`, the nodes in `old` speaking protocol 1 only, linked along `edges`,
+/// `n` members named hubN, each reporting `v<N>`, the nodes in `old` speaking protocol 2 only, linked along `edges`,
 /// then ticked to 3 s.
 fn mesh(n: u32, old: &[usize], edges: &[(usize, usize)]) -> Mesh {
     let mut m = Mesh::new(n, &[]);
@@ -75,19 +74,30 @@ fn hot_upgrade(m: &mut Mesh, i: usize, v: &str) {
 
 /// Every server shows every server's version, relayed ones included (hub1 hears hub3 through hub2 only).
 #[test]
-fn every_server_learns_every_version_over_protocol_2() {
+fn every_server_learns_every_version() {
     let m = mesh(3, &[], &[(0, 1), (1, 2)]);
     for at in 0..3 {
         assert_eq!(versions(&m, at), all_known(3), "at hub{}", at + 1);
     }
 }
 
-/// hub3 runs the build before this one: its links speak protocol 1, which carries no version. Nobody shows hub3's,
-/// hub3 shows only its own, and hub1 and hub2, linked to each other at protocol 2, show each other's.
+/// A server that reports no version shows none, everywhere; the others still show theirs.
 #[test]
-fn a_protocol_1_server_shows_none() {
-    let m = mesh(3, &[2], &[(0, 1), (0, 2), (1, 2)]);
-    for at in 0..2 {
+fn a_server_without_a_version_shows_none() {
+    let mut m = Mesh::new(3, &[]);
+    for (i, node) in m.nodes.iter_mut().enumerate() {
+        let v = if i == 2 {
+            None
+        } else {
+            version(&format!("v{}", i + 1))
+        };
+        node.set_version(v);
+    }
+    m.connect(0, 1);
+    m.connect(1, 2);
+    m.run();
+    tick_to(&mut m, 500, 3_000);
+    for at in 0..3 {
         assert_eq!(
             versions(&m, at),
             [Some("v1".into()), Some("v2".into()), None],
@@ -95,79 +105,28 @@ fn a_protocol_1_server_shows_none() {
             at + 1
         );
     }
-    assert_eq!(versions(&m, 2), [None, None, Some("v3".into())]);
 }
 
-/// hub1 and hub3 hear each other through hub2, a protocol 1 server, only: neither knows the other's version, until a
-/// direct link brings it.
+/// A rolling hot upgrade from the build before this one (protocol 2 only): every server shows every version
+/// throughout, relayed ones included, and once both ends of a link run this build it moves to this build's newest
+/// protocol without carrying a topology again.
 #[test]
-fn a_version_heard_over_protocol_1_only_is_unknown() {
-    let mut m = mesh(3, &[1], &[(0, 1), (1, 2)]);
-    assert_eq!(versions(&m, 0), [Some("v1".into()), None, None]);
-    assert_eq!(versions(&m, 2), [None, None, Some("v3".into())]);
-    m.connect(0, 2);
-    m.run();
-    tick_to(&mut m, 3_500, 6_000);
-    assert_eq!(
-        versions(&m, 0),
-        [Some("v1".into()), None, Some("v3".into())]
-    );
-    assert_eq!(
-        versions(&m, 2),
-        [Some("v1".into()), None, Some("v3".into())]
-    );
-}
-
-/// Two paths from hub3 to hub1: through hub2, a protocol 1 server, and through hub4. Whichever brings a topology
-/// first, the one with the version replaces it (the same revision), and goes on to every link again: every server
-/// of this build shows every version of this build.
-#[test]
-fn a_topology_heard_first_without_its_version_takes_it_from_another_path() {
-    let m = mesh(4, &[1], &[(0, 1), (1, 2), (0, 3), (3, 2)]);
-    let expect = [
-        Some("v1".into()),
-        None,
-        Some("v3".into()),
-        Some("v4".into()),
-    ];
-    for at in [0, 2, 3] {
-        assert_eq!(versions(&m, at), expect, "at hub{}", at + 1);
-    }
-}
-
-/// A rolling hot upgrade from protocol 1: a link moves to this build's newest protocol (2 or later, which carry
-/// versions) once both its ends run this build, and then
-/// carries every topology again, so after the last upgrade every server shows every version.
-#[test]
-fn a_rolling_upgrade_to_protocol_2_brings_every_version() {
-    let mut m = mesh(3, &[0, 1, 2], &[(0, 1), (0, 2), (1, 2)]);
-    for at in 0..3 {
-        let mut own = vec![None; 3];
-        own[at] = Some(format!("v{}", at + 1));
-        assert_eq!(versions(&m, at), own, "only its own at hub{}", at + 1);
-    }
-    hot_upgrade(&mut m, 0, "v1");
-    tick_to(&mut m, 3_500, 10_000);
-    assert_eq!(
-        versions(&m, 1),
-        [None, Some("v2".into()), None],
-        "hub1-hub2 is at 1"
-    );
-    hot_upgrade(&mut m, 1, "v2");
-    tick_to(&mut m, 10_500, 15_000);
-    assert_eq!(
-        versions(&m, 0),
-        [Some("v1".into()), Some("v2".into()), None]
-    );
-    assert_eq!(
-        versions(&m, 1),
-        [Some("v1".into()), Some("v2".into()), None]
-    );
-    hot_upgrade(&mut m, 2, "v3");
-    tick_to(&mut m, 15_500, 20_000);
+fn versions_stay_known_through_a_rolling_upgrade() {
+    let mut m = mesh(3, &[0, 1, 2], &[(0, 1), (1, 2)]);
     for at in 0..3 {
         assert_eq!(versions(&m, at), all_known(3), "at hub{}", at + 1);
-        for l in m.nodes[at].snapshot().links {
+    }
+    let mut ms = 3_500;
+    for (i, v) in [(0, "v1"), (1, "v2"), (2, "v3")] {
+        hot_upgrade(&mut m, i, v);
+        tick_to(&mut m, ms, ms + 4_500);
+        ms += 5_000;
+        for at in 0..3 {
+            assert_eq!(versions(&m, at), all_known(3), "at hub{}", at + 1);
+        }
+    }
+    for (at, n) in m.nodes.iter().enumerate() {
+        for l in n.snapshot().links {
             assert_eq!(
                 l.protocol,
                 Some(ProtocolVersion::CURRENT.0),

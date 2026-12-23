@@ -47,8 +47,7 @@ pub struct MapView {
 /// The members that run one version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VersionCount {
-    /// The version string; `None` for members whose version the hub does not know (servers of mesh protocol 1, or
-    /// heard over protocol 1 links only).
+    /// The version string; `None` for members whose version the hub does not know.
     pub version: Option<String>,
     /// By name.
     pub members: Vec<String>,
@@ -125,7 +124,7 @@ pub struct MapMember {
     pub state_differs: bool,
     pub branch: Option<String>,
     /// Its version string (release tag or git revision, as its IRC `351` shows it), from its latest topology
-    /// report; `None` while unknown (a server of mesh protocol 1, or one heard over protocol 1 links only).
+    /// report; `None` while unknown.
     pub version: Option<String>,
     /// Its version is known and is not the one most members run (ties: the hub's).
     pub version_differs: bool,
@@ -1020,7 +1019,7 @@ mod tests {
     }
 
     /// Every member's version, counted per version; a member on another version than most is marked, one whose
-    /// version is unknown (protocol 1) is counted apart and not marked.
+    /// version is unknown is counted apart and not marked.
     #[test]
     fn versions_are_counted_and_the_odd_one_marked() {
         let cfg = config();

@@ -8,7 +8,7 @@ use crate::summary::{SummaryLinkReport, SummaryMeshServer, summarize};
 
 /// A build that also speaks the test-only protocol after the current one.
 const NEXT: ProtocolRange = ProtocolRange {
-    min: ProtocolVersion::V1,
+    min: ProtocolVersion::V2,
     max: ProtocolVersion::TEST_NEXT,
 };
 

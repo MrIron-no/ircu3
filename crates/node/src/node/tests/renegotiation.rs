@@ -12,7 +12,7 @@ const NEXT: ProtocolVersion = ProtocolVersion::TEST_NEXT;
 
 /// A build that speaks this build's protocols and the test protocol after them.
 const UPGRADED: ProtocolRange = ProtocolRange {
-    min: ProtocolVersion::V1,
+    min: ProtocolVersion::V2,
     max: NEXT,
 };
 

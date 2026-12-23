@@ -124,7 +124,7 @@ export function tiles(map) {
 
 /**
  * How many members run each version (`map.versions`, most first): one version is "ok", more a warning naming the one
- * the others differ from; members whose version is unknown (mesh protocol 1) are counted apart.
+ * the others differ from; members whose version is unknown are counted apart.
  */
 function versionsTile(map) {
   const all = map.versions || [];
@@ -137,7 +137,7 @@ function versionsTile(map) {
       ? [h("span", {class: "em text", title: known[0].version}, known[0].version)]
       : [h("span", {class: "em"}, known.length), h("small", {}, "versions")];
   const badge = v => h("span", {class: `badge version ${v.version == null ? "down" : v.common ? "up" : "asym"}`,
-    title: `${v.version ?? "unknown (mesh protocol 1)"}: ${v.members.join(", ")}`},
+    title: `${v.version ?? "unknown"}: ${v.members.join(", ")}`},
     h("b", {}, v.members.length), h("span", {}, v.version ?? "unknown"));
   return tile(known.length > 1 ? "warn" : known.length ? "ok" : "neutral", "Versions", "tag", value,
     h("div", {class: "tile-foot"},
@@ -200,7 +200,7 @@ function memberPanel(map, m, now, onSelect) {
         h("dt", {}, "Incarnation"), h("dd", {class: "mono"}, m.incarnation ?? "—"),
         h("dt", {}, "Rules"), h("dd", {}, m.rules_version != null ? `v${m.rules_version}` : "—"),
         h("dt", {}, "Version"), h("dd", {class: "mono"},
-          m.version || h("span", {class: "muted"}, m.reach === "never_heard" ? "—" : "unknown (mesh protocol 1)"),
+          m.version || h("span", {class: "muted"}, m.reach === "never_heard" ? "—" : "not reported"),
           m.version_differs ? h("span", {class: "badge asym"}, "differs") : null),
         h("dt", {}, "State"), h("dd", {class: "mono"}, m.state || "—", m.state_differs ? h("span", {class: "badge asym"}, "differs") : null),
         m.branch ? [h("dt", {}, "Branch"), h("dd", {class: "mono"}, m.branch)] : null)),

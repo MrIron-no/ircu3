@@ -494,7 +494,7 @@ and however idle the hubs are. Steady lag of up to about 1.2 s each way costs no
 never holds while the gateway beacons at the heartbeat (idle beacons are good for longer, but the settle time keeps
 the link closed through such short windows). A retransmission stall on a lossy path can lapse the lease once, which
 closes the link; it reopens only after the settle time. Hydra primaries on leaves rest on the same lease: while it
-lapses their commands wait, and a lapse longer than the isolation grace (8 s at the defaults) detaches them. Every server speaks mesh protocol 1
+lapses their commands wait, and a lapse longer than the isolation grace (8 s at the defaults) detaches them. Every server speaks mesh protocol 2
 or later, which carries the immediate echoes (mesh-protocol.md).
 
 A gateway whose link is cut while the hubs still hear it keeps the lease and redials as usual. A gateway process that

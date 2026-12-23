@@ -205,11 +205,18 @@ highest mesh protocol version it speaks, and its build name (for diagnostics). T
 any two builds can read each other's. Each side picks the highest version both speak and the link uses that version.
 If the ranges do not overlap, the link is refused and the reason is logged.
 
-This build speaks **protocols 1, 2 and 3**. Protocol 1 is the preamble and frame kinds 1 to 13 below, with the
-`Echo` frame and link reports. Protocol 2 has the same frames, and adds each server's version string to its topology
-([Server versions](#server-versions)). Protocol 3 has protocol 2's frames and adds kind 14, `MsgPositions`
-([Message stream positions](#message-stream-positions)). A link between this build and one that speaks protocol 1
-only uses protocol 1, and with one that speaks 1 and 2, protocol 2.
+This build speaks **protocols 2 and 3**. Protocol 2 is the preamble and frame kinds 1 to 13 below, with the `Echo`
+frame, link reports and each server's version string in its topology ([Server versions](#server-versions)).
+Protocol 3 has protocol 2's frames and adds kind 14, `MsgPositions`
+([Message stream positions](#message-stream-positions)). A link between this build and one that speaks protocol 2
+only uses protocol 2.
+
+**Protocol 1 is retired.** It was protocol 2 without the version string. This build neither speaks nor reads it: a
+peer that speaks protocol 1 only is refused (no common mesh protocol), and a link handed over at protocol 1 is closed
+and redialled. The last build that spoke it is `603a016b`, which speaks 1 to 3. A network still running a build of
+protocol 1 only (such as `5f40bb69`) is upgraded to this one either through a build that speaks 1 to 3, such as
+`603a016b`, one server at a time and then again to this build, or by a cold restart of the whole network
+([operating.md](operating.md#restarting-the-whole-network)).
 
 **The version rule.** A build that introduces a new protocol also speaks the one before it, so a network is upgraded
 one server at a time: old and new builds link at the old version, and links between upgraded servers use the new
@@ -244,17 +251,12 @@ offer that would not raise it is not accepted, and an accept below the link's ve
 does not speak, closes the link. A link that drops mid-switch is redialled and negotiates from the preambles as any
 new link does. A hot upgrade during a pending switch carries the switch with the link; the successor completes it.
 
-The mechanism is part of protocol 1, so a link between an older build and this one moves to protocol 3 as soon as
-the older end is hot upgraded to this build, without a reconnect.
+The mechanism is part of every protocol, so a link between an older build and this one moves to protocol 3 as soon
+as the older end is hot upgraded to this build, without a reconnect.
 
-**Resending after a switch.** What a link carried in the older layout is not what the newer one would have carried:
-a topology sent over protocol 1 lacks the server's version. Both ends of a link that moves up therefore forget which
-topologies it carried, and the next digests carry each again: the end's own topology with its next beacon, every
-other server's with that server's next beacon. A link counts a topology as carried only when it crossed with an entry,
-not when an entry merely names its revision (that belief may date from the older protocol), and not when it crossed in
-a frame of the older protocol that the accepting end read after its accept. A link that moves up to protocol 3
-gets each end's message stream positions right after the switch: the accepting end sends its own after its accept,
-the offering end after it read the accept.
+**After a switch.** Protocols 2 and 3 lay out every frame kind they share alike, so nothing a link carried before
+its switch to 3 is sent again. A link that moves up to protocol 3 gets each end's message stream positions right
+after the switch: the accepting end sends its own after its accept, the offering end after it read the accept.
 
 ### Frame kinds
 
@@ -320,7 +322,7 @@ server whose reports it has not heard yet.
 
 ### Server versions
 
-From protocol 2 on, the topology ends with the server's **version string**: the same string its IRC `351` reply
+The topology ends with the server's **version string**: the same string its IRC `351` reply
 shows, `ircu3-` and the release tag it was built from (`ircu3-v0.1.0`), or its git revision as 12 hex digits
 (`ircu3-5f40bb6942d2`, with `-dirty` for uncommitted changes). A service member reports the library's, or its own
 program's (`rustworld-0.3.0`). On the wire it is an `Option`, then the string: at most 64 bytes of printable ASCII
@@ -328,12 +330,8 @@ without spaces, checked on decode (a topology with anything else does not decode
 without a version and up to 66 with one, once per topology revision; a new version (a hot upgrade to another build)
 raises the revision, so every server learns it.
 
-Protocol 1 leaves the version out, so a server knows another's version only when a path of protocol 2 links joins
-them; `GET /summary` and the admin show none (`null`) for a server of protocol 1 and for one heard over protocol 1
-links only. When a topology arrives with its version while the one held for the same revision has none (it came
-first over a protocol 1 path), it replaces the one held and every link carries it again; and a link that brings a
-topology without the version this server holds for it gets this server's copy back. Once every server runs protocol
-2, each shows every other's version.
+`GET /summary` and the admin show none (`null`) for a server until its first topology arrives, and for one that
+reports no version.
 
 ### Link timers
 
@@ -659,7 +657,7 @@ sends `MsgPositions`: for its own server the next `msg_seq` it will give, and fo
 has, the lowest `msg_seq` it may still accept as new. A server relays a message only when it accepts it as new, and
 from then on on that link, so nothing below those positions can ever come over it. (The `Hello` itself goes out
 earlier, before the link relays anything; positions in it could name a message the link never carries.) For a server whose messages it has never seen, a node takes the lowest
-position over all its established links, a link without one (a protocol 1 or 2 link, or a peer that has not seen that
+position over all its established links, a link without one (a protocol 2 link, or a peer that has not seen that
 server's messages either) counting as "from 1". A first message at that position is delivered at once; one above it
 waits the gap timeout for the messages in between only.
 
@@ -902,7 +900,7 @@ link is in its state, its hold-down, and its failing dials.
 
 **Probe dial.** A second connection opened alongside a silent link to see whether the peer can still be reached.
 
-**Protocol version.** How frames are laid out on a mesh link; this build speaks protocols 1, 2 and 3. Negotiated per
+**Protocol version.** How frames are laid out on a mesh link; this build speaks protocols 2 and 3. Negotiated per
 link from the preambles, and raised in-band after a hot upgrade (renegotiation).
 
 **Reachable.** A server whose beacon has been heard within the reachability timeout.

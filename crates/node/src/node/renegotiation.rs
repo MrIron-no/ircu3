@@ -28,15 +28,12 @@
 //! successor completes the switch, or, if it speaks other versions, starts a round of its own (or closes the link at
 //! the first frame it cannot read).
 //!
-//! **Resend.** A protocol whose frames carry more than the one before must also resend, once a link moved to it, what
-//! the link carried only in the older layout: `LinkKnown` records what a link carried, not in which layout. Protocol
-//! 2's topologies carry the server's version, which protocol 1's leave out, so both ends of a link that moves up
-//! forget which topologies it carried ([`LinkKnown::forget_topologies`](crate::mesh::LinkKnown::forget_topologies)):
-//! the next digests carry each again, the own one with the next tick and every other origin's with its next beacon.
-//! Protocol 3 adds the message stream positions (frame kind 14), sent when the peer's Hello of a link negotiated at
-//! 3 arrives: an
-//! end whose link moves up to 3 sends its own right after its switch (the accepting end after its accept, the
-//! offering end after it read the accept), so the link has them as one negotiated at 3 does.
+//! **After a switch.** `LinkKnown` records what a link carried, not in which layout: protocols 2 and 3 lay out every
+//! kind they share alike, so nothing the link carried before a switch to 3 is sent again. Protocol 3 adds the message
+//! stream positions (frame kind 14), sent when the peer's Hello of a link negotiated at 3 arrives: an end whose link
+//! moves up to 3 sends its own right after its switch (the accepting end after its accept, the offering end after it
+//! read the accept), so the link has them as one negotiated at 3 does. A later protocol whose frames carry more than
+//! the one before would also have to resend what the link carried in the older layout.
 
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +123,6 @@ impl Node {
                     self.send(link, &Frame::Protocol(ProtocolFrame::Accept(version)));
                     if let Some(l) = self.links.get_mut(&link) {
                         l.decoder.expect_switch(version);
-                        l.known.forget_topologies();
                     }
                     self.counters.protocol_switches += 1;
                     if version.carries_msg_positions() {
@@ -146,7 +142,6 @@ impl Node {
                 if version > current && ours.contains(version) && version.is_spoken() =>
             {
                 l.decoder.set_version(version);
-                l.known.forget_topologies();
                 self.counters.protocol_switches += 1;
                 if version.carries_msg_positions() {
                     self.send_msg_positions(link);

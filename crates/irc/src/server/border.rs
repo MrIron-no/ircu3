@@ -1803,7 +1803,7 @@ impl Server {
     /// A P10 `V` aimed at the P10 server of member `target` (its numeric or name), not the gateway's own: the `351`
     /// that member gives, from its P10 server, with the version string it reports to the mesh, under the same
     /// `HIS_REMOTE` check as a mesh server's answer. `None` for any other target, and for a member whose version is
-    /// not known (a server of mesh protocol 1): the mesh server answers then.
+    /// not known: the mesh server answers then.
     fn p10_member_version(
         &self,
         asker: &Asker,

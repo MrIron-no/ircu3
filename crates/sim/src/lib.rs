@@ -1146,7 +1146,7 @@ mod tests {
     fn run_seeds_converge_in_a_mixed_protocol_mesh() {
         use ircu3_node::frame::ProtocolVersion;
         let new = ProtocolRange {
-            min: ProtocolVersion::V1,
+            min: ProtocolVersion::V2,
             max: ProtocolVersion::TEST_NEXT,
         };
         let mut cfg = config("mixed-protocol");

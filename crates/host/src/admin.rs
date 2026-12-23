@@ -26,7 +26,7 @@
 //!   and the peers it dials and fails to reach (`dials`: failures in a row, the latest error, since when).
 //!   `?brief=true` leaves out the user and channel lists (`summary::summarize_brief`). Built in the node from its
 //!   live state (`Node::summary`), without the copy of the state `/state` makes. `version` is this server's version
-//!   string and each `mesh` server's `version` the one it reports (`None` for a server of mesh protocol 1).
+//!   string and each `mesh` server's `version` the one it reports (`None` while unknown).
 //! - `GET /lookup/users?q=<mask>`, `GET /lookup/channels?q=<mask>`, `GET /lookup/channel?name=<#chan>` (each with
 //!   `limit` and `cursor`): a page of the matching users or channels, or one channel and a page of its members, read
 //!   from the state in place with bounded work per request ([`lookup`]).
