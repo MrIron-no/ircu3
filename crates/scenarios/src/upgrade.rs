@@ -482,8 +482,23 @@ impl MeshSnapshot {
 
 /// `Err` if any event is a `ServerRestarted` or a `Partition`.
 pub fn ensure_no_restart_or_partition(events: &[Event]) -> anyhow::Result<()> {
+    ensure_no_restart_or_partition_since(&[], events)
+}
+
+/// [`ensure_no_restart_or_partition`] for the events of `events` not already in `baseline` (the audit log taken
+/// before the upgrades): a mesh can start as several branches that merge (a server that heard from no ready peer
+/// in time starts on its own), and those events are not the upgrades' doing.
+pub fn ensure_no_restart_or_partition_since(
+    baseline: &[Event],
+    events: &[Event],
+) -> anyhow::Result<()> {
     let bad: Vec<String> = events
         .iter()
+        .filter(|e| {
+            !baseline
+                .iter()
+                .any(|b| b.origin == e.origin && b.seq == e.seq)
+        })
         .filter(|e| {
             matches!(
                 e.payload,

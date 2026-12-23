@@ -13,12 +13,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
+use ircu3_core::event::Event;
 use ircu3_harness::network::{
     CRASH_FAULT, ROLLBACK_FAULTS, TAKEOVER_FAULT, UpgradeOpts, UpgradeOutcome,
 };
 use ircu3_harness::{NodeOverrides, Topology};
 use ircu3_scenarios::upgrade::{
-    ChatLoad, FreezeStats, MeshSnapshot, ensure_kept, ensure_no_restart_or_partition,
+    ChatLoad, FreezeStats, MeshSnapshot, ensure_kept, ensure_no_restart_or_partition_since,
     ensure_switched, skip_without_upgrades, upgrade_count, upgrade_while_chatting,
 };
 use ircu3_scenarios::{Ctx, assert_identical_states, scenario};
@@ -62,14 +63,19 @@ async fn start_on(
 }
 
 /// Settles the load, then checks it, the mesh against `before`, the audit and convergence.
-async fn finish(ctx: &mut Ctx, load: &mut ChatLoad, before: &MeshSnapshot) -> anyhow::Result<()> {
+async fn finish(
+    ctx: &mut Ctx,
+    load: &mut ChatLoad,
+    before: &MeshSnapshot,
+    baseline: &[Event],
+) -> anyhow::Result<()> {
     load.settle(ctx.net.as_mut()).await?;
     load.check()?;
     let nodes = ctx.net.nodes();
     MeshSnapshot::take(ctx.net.as_mut(), &nodes)
         .await?
         .ensure_same(before)?;
-    ensure_no_restart_or_partition(&ctx.net.audit_all().await?)?;
+    ensure_no_restart_or_partition_since(baseline, &ctx.net.audit_all().await?)?;
     let report = ctx.wait_converged().await?;
     assert_identical_states(&report)?;
     eprintln!(
@@ -107,6 +113,7 @@ scenario!(
         let mut load = start(ctx, BTreeMap::new()).await?;
         let nodes = ctx.net.nodes();
         let before = MeshSnapshot::take(ctx.net.as_mut(), &nodes).await?;
+        let baseline = ctx.net.audit_all().await?;
         let mut freezes = Vec::new();
         let mut elapsed = Vec::new();
         let count = upgrade_count();
@@ -126,7 +133,7 @@ scenario!(
             load.check()
                 .with_context(|| format!("after upgrade {i} of {node}"))?;
         }
-        finish(ctx, &mut load, &before).await?;
+        finish(ctx, &mut load, &before, &baseline).await?;
         let stats = FreezeStats::new(freezes);
         eprintln!(
             "{}: {count} upgrades, freeze {}; all: {:?}",
@@ -170,6 +177,7 @@ scenario!(
         let mut load = start(ctx, BTreeMap::new()).await?;
         let nodes = ctx.net.nodes();
         let before = MeshSnapshot::take(ctx.net.as_mut(), &nodes).await?;
+        let baseline = ctx.net.audit_all().await?;
         for (i, f) in ROLLBACK_FAULTS.iter().enumerate() {
             let node = &nodes[i % nodes.len()];
             let report =
@@ -198,7 +206,7 @@ scenario!(
             load.check()
                 .with_context(|| format!("after upgrading {node}"))?;
         }
-        finish(ctx, &mut load, &before).await?;
+        finish(ctx, &mut load, &before, &baseline).await?;
 
         let victim = "leaf2";
         let old = ctx.net.state(victim).await?.incarnation;
@@ -263,6 +271,7 @@ scenario!(
         let mut load = start_on(ctx, topology, overrides).await?;
         let nodes = ctx.net.nodes();
         let before = MeshSnapshot::take(ctx.net.as_mut(), &nodes).await?;
+        let baseline = ctx.net.audit_all().await?;
         let raise = UpgradeOpts {
             overrides: Some(max_rules(next)),
             ..UpgradeOpts::default()
@@ -325,6 +334,6 @@ scenario!(
         );
         ensure_kept(&report)?;
         ensure!(ctx.net.state("hub1").await?.max_rules_version == next);
-        finish(ctx, &mut load, &before).await
+        finish(ctx, &mut load, &before, &baseline).await
     }
 );
