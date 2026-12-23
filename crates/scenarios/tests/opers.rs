@@ -45,9 +45,16 @@ scenario!(
         for c in [victim, witness] {
             net.irc_send(c, "JOIN #kill").await?;
         }
+        // The witness sees the victim either join or, when the victim's JOIN went first, in its NAMES reply.
         lines
-            .expect(net, witness, "victim's JOIN", LINE, |l| {
-                l.command == "JOIN" && prefix_nick(l) == Some("victim")
+            .expect(net, witness, "victim in #kill", LINE, |l| {
+                (l.command == "JOIN" && prefix_nick(l) == Some("victim"))
+                    || (l.command == "353"
+                        && l.params.last().is_some_and(|names| {
+                            names
+                                .split(' ')
+                                .any(|n| n.trim_start_matches(['@', '+']) == "victim")
+                        }))
             })
             .await?;
         net.irc_send(op, "KILL victim :across the mesh").await?;
