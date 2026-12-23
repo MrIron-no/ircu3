@@ -33,6 +33,10 @@
 //! 2's topologies carry the server's version, which protocol 1's leave out, so both ends of a link that moves up
 //! forget which topologies it carried ([`LinkKnown::forget_topologies`](crate::mesh::LinkKnown::forget_topologies)):
 //! the next digests carry each again, the own one with the next tick and every other origin's with its next beacon.
+//! Protocol 3 adds the message stream positions (frame kind 14), sent when the peer's Hello of a link negotiated at
+//! 3 arrives: an
+//! end whose link moves up to 3 sends its own right after its switch (the accepting end after its accept, the
+//! offering end after it read the accept), so the link has them as one negotiated at 3 does.
 
 use serde::{Deserialize, Serialize};
 
@@ -125,6 +129,9 @@ impl Node {
                         l.known.forget_topologies();
                     }
                     self.counters.protocol_switches += 1;
+                    if version.carries_msg_positions() {
+                        self.send_msg_positions(link);
+                    }
                 }
                 _ if theirs.max > ours.max => {
                     self.send(link, &Frame::Protocol(ProtocolFrame::Offer(ours)));
@@ -141,6 +148,9 @@ impl Node {
                 l.decoder.set_version(version);
                 l.known.forget_topologies();
                 self.counters.protocol_switches += 1;
+                if version.carries_msg_positions() {
+                    self.send_msg_positions(link);
+                }
             }
             ProtocolFrame::Accept(version) => {
                 self.close(

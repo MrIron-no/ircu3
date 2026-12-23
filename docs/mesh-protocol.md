@@ -205,9 +205,11 @@ highest mesh protocol version it speaks, and its build name (for diagnostics). T
 any two builds can read each other's. Each side picks the highest version both speak and the link uses that version.
 If the ranges do not overlap, the link is refused and the reason is logged.
 
-This build speaks **protocols 1 and 2**. Protocol 1 is the preamble and frame kinds 1 to 13 below, with the `Echo`
-frame and link reports. Protocol 2 has the same frames, and adds each server's version string to its topology
-([Server versions](#server-versions)). A link between this build and one that speaks protocol 1 only uses protocol 1.
+This build speaks **protocols 1, 2 and 3**. Protocol 1 is the preamble and frame kinds 1 to 13 below, with the
+`Echo` frame and link reports. Protocol 2 has the same frames, and adds each server's version string to its topology
+([Server versions](#server-versions)). Protocol 3 has protocol 2's frames and adds kind 14, `MsgPositions`
+([Message stream positions](#message-stream-positions)). A link between this build and one that speaks protocol 1
+only uses protocol 1, and with one that speaks 1 and 2, protocol 2.
 
 **The version rule.** A build that introduces a new protocol also speaks the one before it, so a network is upgraded
 one server at a time: old and new builds link at the old version, and links between upgraded servers use the new
@@ -242,15 +244,17 @@ offer that would not raise it is not accepted, and an accept below the link's ve
 does not speak, closes the link. A link that drops mid-switch is redialled and negotiates from the preambles as any
 new link does. A hot upgrade during a pending switch carries the switch with the link; the successor completes it.
 
-The mechanism is part of protocol 1, so a link between a protocol 1 build and this one moves to protocol 2 as soon as
-the older end is hot upgraded, without a reconnect.
+The mechanism is part of protocol 1, so a link between an older build and this one moves to protocol 3 as soon as
+the older end is hot upgraded to this build, without a reconnect.
 
 **Resending after a switch.** What a link carried in the older layout is not what the newer one would have carried:
 a topology sent over protocol 1 lacks the server's version. Both ends of a link that moves up therefore forget which
 topologies it carried, and the next digests carry each again: the end's own topology with its next beacon, every
 other server's with that server's next beacon. A link counts a topology as carried only when it crossed with an entry,
 not when an entry merely names its revision (that belief may date from the older protocol), and not when it crossed in
-a frame of the older protocol that the accepting end read after its accept.
+a frame of the older protocol that the accepting end read after its accept. A link that moves up to protocol 3
+gets each end's message stream positions right after the switch: the accepting end sends its own after its accept,
+the offering end after it read the accept.
 
 ### Frame kinds
 
@@ -267,6 +271,7 @@ a frame of the older protocol that the accepting end read after its accept.
 | 10, 11 | `Query`, `QueryReply` | A remote query (`WHOIS`, `ADMIN`, `INFO`, ...) flooded towards a server, and its answer. |
 | 12 | `Echo` | A hub's immediate acknowledgement of a beacon it just received from the server at the other end of the link. Never relayed. |
 | 13 | `Protocol` | Renegotiation of the link's protocol version: an `Offer` of the sender's range or an `Accept` of a version (above). Never relayed. |
+| 14 | `MsgPositions` | Protocol 3 on: per origin, the client message sequence number below which the sender relays nothing more on this link. Sent once, when the peer's `Hello` arrived (or after a switch to protocol 3). Never relayed. |
 
 On connect, the two sides send `Hello`, then exchange the events the other lacks according to the `Hello`'s record of
 what each holds. A reconnect is a replay of the difference, not a new burst.
@@ -640,6 +645,32 @@ Other bounds on messages in ordinary operation: a message that arrives behind a 
 (2 s), and one whose dependency is still unapplied after `msg_dep_timeout_ms` (10 s) is dropped. No message is delivered
 twice.
 
+### Message stream positions
+
+Each server numbers the client messages it originates (`msg_seq`, from 1 for each incarnation), and every receiver
+delivers them in that order, once each. A server that has just started, or restarted, does not know where another
+server's stream stands: the first message it sees may have overtaken earlier ones on another path, so without more it
+waits `msg_gap_timeout_ms` for them before delivering. After a cold start that held the first message from every
+other server for about two seconds (a service's first command to a pseudo-user, for example), while every later one
+took milliseconds. A hot upgrade carries the message buffer and never had the delay.
+
+Protocol 3 removes the wait. When the peer's `Hello` arrives, which is when a link starts relaying messages, each end
+sends `MsgPositions`: for its own server the next `msg_seq` it will give, and for every other server whose stream it
+has, the lowest `msg_seq` it may still accept as new. A server relays a message only when it accepts it as new, and
+from then on on that link, so nothing below those positions can ever come over it. (The `Hello` itself goes out
+earlier, before the link relays anything; positions in it could name a message the link never carries.) For a server whose messages it has never seen, a node takes the lowest
+position over all its established links, a link without one (a protocol 1 or 2 link, or a peer that has not seen that
+server's messages either) counting as "from 1". A first message at that position is delivered at once; one above it
+waits the gap timeout for the messages in between only.
+
+Nothing that could still arrive is given up: with the links it has, a node delivers exactly the messages it would have
+delivered before, only without waiting for ones that cannot come. The only messages it does not wait for are those
+that every one of its neighbours had already passed before it linked with them: they went round the mesh before this
+server joined it, as in ircu2, where a server gets what is sent after its link is up and nothing from before. The
+frame holds at most one entry per server (and at most 1024), is checked on decode, and its positions are used only for
+a server the node has no state for; they change nothing else in how messages are ordered, held or dropped. On a mesh
+of 50 servers the frame is a few hundred bytes, once per link.
+
 ### What operators and users see
 
 By how long a server X has been silent, with the defaults:
@@ -786,8 +817,9 @@ Details: [gateway.md](gateway.md) (setup, compatibility, numerics, hub lease and
 
 - Messages: anything sent into a link that then closes; a message to a soft server's user when no live link leads there;
   a message that waits behind a gap or an unapplied dependency past its timeout; messages held for a server when the
-  hold cap is reached, or when its `Netsplit` comes. As in ircu2, no server retries a message, and no server buffers
-  its own for later.
+  hold cap is reached, or when its `Netsplit` comes; for a server that has just started, a message that every one of
+  its neighbours had passed before linking with it ([Message stream positions](#message-stream-positions)). As in
+  ircu2, no server retries a message, and no server buffers its own for later.
 - Hydra: commands held on a primary that is replaced, demoted or isolated. A command sent just before a failover.
 - Events: an event is durable once one other server has acked it, so a confirmed event survives one server crash, not
   the simultaneous loss of several servers. The history is held in memory, with no on-disk log.
@@ -870,7 +902,7 @@ link is in its state, its hold-down, and its failing dials.
 
 **Probe dial.** A second connection opened alongside a silent link to see whether the peer can still be reached.
 
-**Protocol version.** How frames are laid out on a mesh link; this build speaks protocols 1 and 2. Negotiated per
+**Protocol version.** How frames are laid out on a mesh link; this build speaks protocols 1, 2 and 3. Negotiated per
 link from the preambles, and raised in-band after a hot upgrade (renegotiation).
 
 **Reachable.** A server whose beacon has been heard within the reachability timeout.

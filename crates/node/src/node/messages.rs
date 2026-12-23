@@ -7,7 +7,7 @@ use ircu3_core::ids::{Incarnation, OriginId, ServerId, SessionId};
 use ircu3_core::state::{Membership, State, User};
 
 use super::{MAX_FUTURE_SKEW_MS, Node};
-use crate::frame::Frame;
+use crate::frame::{Frame, MsgPosition, MsgPositions};
 use crate::io::{
     AtRelease, LinkId, Message, MsgKind, MsgTarget, Output, msg_shape_ok, msg_within_limits,
 };
@@ -236,7 +236,12 @@ impl Node {
         }
         self.hlc.observe(&m.stamp);
         let frame = Frame::Message(m.clone());
-        match self.msgbuf.offer_at(m, self.now.mono_ns) {
+        let peers_low = if self.msgbuf.knows(m.origin) {
+            None
+        } else {
+            self.peers_low(m.origin)
+        };
+        match self.msgbuf.offer_with(m, self.now.mono_ns, peers_low) {
             Offered::New => self.flood_message(&frame, Some(from)),
             Offered::Duplicate => self.counters.msg_duplicates += 1,
             Offered::Overflow => self.counters.msg_overflow += 1,
@@ -262,6 +267,61 @@ impl Node {
         let reachable = self.liveness.reachable();
         self.msgbuf
             .forget_unreachable(|server| reachable.contains(&server));
+    }
+
+    /// The lowest position for `origin` over every established link (`msgbuf.rs`, "Peer positions"): a link without
+    /// one counts as 1. `None` when that is 1, or there is no established link.
+    fn peers_low(&self, origin: OriginId) -> Option<u64> {
+        self.links
+            .values()
+            .filter(|l| l.hello.is_some())
+            .map(|l| {
+                l.msg_positions
+                    .as_ref()
+                    .and_then(|p| p.get(origin))
+                    .unwrap_or(1)
+            })
+            .min()
+            .filter(|&low| low > 1)
+    }
+
+    /// This node's message stream positions for its peers (frame kind 14): its own next `msg_seq`, and per origin of
+    /// a current member it buffers messages of, the lowest `msg_seq` it may still take as new. An origin older than
+    /// its server's current incarnation is left out: its stream has ended.
+    pub(super) fn msg_positions(&self) -> MsgPositions {
+        let own = MsgPosition {
+            origin: self.me,
+            next: self.own.next_msg_seq,
+        };
+        let others = self
+            .msgbuf
+            .positions()
+            .filter(|(o, _)| {
+                o.server != self.me.server
+                    && self.network.member_by_id(o.server).is_some()
+                    && self
+                        .current_incarnation(o.server)
+                        .is_none_or(|i| o.incarnation >= i)
+            })
+            .map(|(origin, next)| MsgPosition { origin, next });
+        MsgPositions::new(std::iter::once(own).chain(others))
+    }
+
+    /// A peer's message stream positions arrived: every stream that still waits for messages below its first one
+    /// waits no longer for those no link can bring now (`MsgBuf::raise_start`).
+    pub(super) fn on_msg_positions(&mut self) {
+        for origin in self.msgbuf.waiting() {
+            if let Some(low) = self.peers_low(origin) {
+                self.msgbuf.raise_start(origin, low);
+            }
+        }
+    }
+
+    /// Sends this node's message stream positions on `link` (protocol 3 on: when the peer's Hello arrived, or after a
+    /// switch).
+    pub(super) fn send_msg_positions(&mut self, link: LinkId) {
+        let positions = self.msg_positions();
+        self.send(link, &Frame::MsgPositions(positions));
     }
 
     fn current_incarnation(&self, server: ServerId) -> Option<Incarnation> {

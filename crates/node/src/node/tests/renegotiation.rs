@@ -192,9 +192,12 @@ fn the_switch_happens_at_a_frame_boundary() {
         [ProtocolFrame::Accept(NEXT)],
         "{answer:?}"
     );
+    // The accept at the old protocol, then the message stream positions at the new one.
     assert_eq!(
-        sent.last().map(|d| u16::from(d[4])),
-        Some(CUR.0),
+        sent.iter()
+            .map(|d| (u16::from(d[4]), d[5]))
+            .collect::<Vec<_>>()[sent.len() - 2..],
+        [(CUR.0, 13), (NEXT.0, 14)],
         "the accept, at the old protocol"
     );
     assert_eq!(link_protocols(&m.nodes[1]), [Some(NEXT.0)]);
@@ -358,16 +361,10 @@ fn a_link_never_moves_down_in_band() {
     );
     assert_eq!(out, vec![]);
     assert_eq!(link_protocols(&n), [Some(NEXT.0)]);
-    for (version, reason) in [
-        (
-            2,
-            "protocol 2 accepted, but the link speaks 3 and this server 1 to 3",
-        ),
-        (
-            4,
-            "protocol 4 accepted, but the link speaks 3 and this server 1 to 3",
-        ),
-    ] {
+    for version in [CUR.0, NEXT.0 + 1] {
+        let reason = format!(
+            "protocol {version} accepted, but the link speaks {NEXT} and this server {UPGRADED}"
+        );
         let mut n = node_at_next();
         let accept =
             Frame::Protocol(ProtocolFrame::Accept(ProtocolVersion(version))).encode_as(NEXT);
@@ -378,7 +375,7 @@ fn a_link_never_moves_down_in_band() {
                 data: accept,
             },
         );
-        assert_eq!(closes(&out), [(LinkId(1), reason.to_string())]);
+        assert_eq!(closes(&out), [(LinkId(1), reason)]);
     }
     // Before the Hello a renegotiation frame is a protocol error like any other frame.
     let mut n = node(1, 3);

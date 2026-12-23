@@ -236,6 +236,101 @@ scenario!(
     }
 );
 
+/// Budget of the first message a restarted server gets from another server: well under the message gap timeout
+/// (`DEFAULT_MSG_GAP_TIMEOUT_MS`, 2 s), which the first message of every origin waited for before mesh protocol 3.
+const FIRST_MESSAGE: Duration = Duration::from_millis(1_000);
+
+scenario!(
+    seeds = 5,
+    /// alice on the first leaf has talked in #warm for a while when the second leaf restarts. Once the network shows
+    /// it again, bob on it joins #warm and gets alice's next message at once: its hubs told it where her server's
+    /// message stream stands (mesh protocol 3), so it does not wait for messages that will never come.
+    async fn irc_first_message_after_a_restart_is_not_held(ctx: &mut Ctx) -> anyhow::Result<()> {
+        start(ctx).await?;
+        let leaves: Vec<String> = ctx
+            .net
+            .nodes()
+            .into_iter()
+            .filter(|n| n.starts_with("leaf"))
+            .collect();
+        let [talker, restarted, ..] = leaves.as_slice() else {
+            anyhow::bail!("two leaves needed: {leaves:?}");
+        };
+        let (talker, restarted) = (talker.clone(), restarted.clone());
+        let mut lines = IrcLines::new();
+        let net = ctx.net.as_mut();
+
+        let alice = net
+            .irc_connect(&talker, IrcConnectOpts::new("alice"))
+            .await?;
+        let carol = net
+            .irc_connect("hub2", IrcConnectOpts::new("carol"))
+            .await?;
+        net.irc_send(alice, "JOIN #warm").await?;
+        lines
+            .expect(
+                net,
+                alice,
+                "own JOIN",
+                LINE,
+                user_cmd("JOIN", "alice", "#warm"),
+            )
+            .await?;
+        net.irc_send(carol, "JOIN #warm").await?;
+        lines
+            .expect(
+                net,
+                alice,
+                "carol's JOIN",
+                LINE,
+                user_cmd("JOIN", "carol", "#warm"),
+            )
+            .await?;
+        for i in 1..=3 {
+            net.irc_send(alice, &format!("PRIVMSG #warm :before {i}"))
+                .await?;
+            lines
+                .expect(net, carol, "alice's PRIVMSG", LINE, |l| {
+                    user_cmd("PRIVMSG", "alice", "#warm")(l)
+                        && l.params.get(1).is_some_and(|t| *t == format!("before {i}"))
+                })
+                .await?;
+        }
+
+        ctx.net.kill(&restarted).await?;
+        ctx.net
+            .restart(&restarted, ircu3_harness::NodeOverrides::default())
+            .await?;
+        ctx.wait_ready().await?;
+        let net = ctx.net.as_mut();
+        let bob = net
+            .irc_connect(&restarted, IrcConnectOpts::new("bob"))
+            .await?;
+        net.irc_send(bob, "JOIN #warm").await?;
+        lines
+            .expect(
+                net,
+                alice,
+                "bob's JOIN",
+                LINE,
+                user_cmd("JOIN", "bob", "#warm"),
+            )
+            .await?;
+        net.irc_send(alice, "PRIVMSG #warm :after the restart")
+            .await?;
+        lines
+            .expect(net, bob, "alice's first PRIVMSG", FIRST_MESSAGE, |l| {
+                user_cmd("PRIVMSG", "alice", "#warm")(l)
+                    && l.params.get(1).is_some_and(|t| t == "after the restart")
+            })
+            .await?;
+        for c in [bob, carol, alice] {
+            net.irc_close(c).await?;
+        }
+        Ok(())
+    }
+);
+
 scenario!(
     seeds = 1,
     /// SASL success and failure, TLS 1.2 and 1.3 client handshakes, and a node rendered like a

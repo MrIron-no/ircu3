@@ -25,7 +25,9 @@ use ircu3_core::hlc::Stamp;
 use ircu3_core::ids::{Incarnation, OriginId, ServerId, SessionId};
 use ircu3_core::rules::casefold_rfc1459;
 use ircu3_node::config::NodeConfig;
-use ircu3_node::frame::{Frame, FrameDecoder, FrameError, Hello, MAX_FRAME_LEN};
+use ircu3_node::frame::{
+    Frame, FrameDecoder, FrameError, Hello, MAX_FRAME_LEN, MsgPosition, MsgPositions,
+};
 use ircu3_node::io::{
     InjectOp, Input, LinkId, MAX_MSG_TAG_BYTES, MAX_MSG_TAGS, MAX_MSG_TEXT_BYTES, Message, MsgKind,
     MsgTarget, NodeSnapshot, RequestId,
@@ -1181,6 +1183,7 @@ fn sample_frames() -> Vec<Frame> {
             text: "h\u{e9}llo \u{1f600}".into(),
             tags: BTreeMap::from([("+k".to_string(), "v".to_string())]),
         }),
+        Frame::MsgPositions(MsgPositions::new([MsgPosition { origin, next: 2 }])),
     ]
 }
 
@@ -1246,11 +1249,12 @@ fn frame_decoder_rejects_malformed_streams_at_any_chunking() {
         (u32::MAX.to_be_bytes().to_vec(), "too-large"),
         (vec![0, 0, 0, 1, V, 1], "decode"),
         (vec![0, 0, 0, 0], "decode"),
-        // Any version but the negotiated one (1: the protocol before this build's newest; 5: a development build).
+        // Any version but the negotiated one (1 and 2: protocols before this build's newest; 5: a development build).
         (vec![0, 0, 0, 4, 1, 1, 0, 0], "bad-version"),
+        (vec![0, 0, 0, 4, 2, 1, 0, 0], "bad-version"),
         (vec![0, 0, 0, 4, 5, 1, 0, 0], "bad-version"),
         (vec![0, 0, 0, 4, V, 0, 0, 0], "unknown-kind"),
-        (vec![0, 0, 0, 4, V, 14, 0, 0], "unknown-kind"),
+        (vec![0, 0, 0, 4, V, 15, 0, 0], "unknown-kind"),
         (vec![0, 0, 0, 4, V, 255, 0, 0], "unknown-kind"),
         (vec![0, 0, 0, 5, V, 2, 0xff, 0xff, 0xff], "decode"),
     ];

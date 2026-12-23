@@ -197,6 +197,7 @@ pub fn kind_name(frame: &Frame) -> &'static str {
         Frame::QueryReply(_) => "QueryReply",
         Frame::Echo(_) => "Echo",
         Frame::Protocol(_) => "Protocol",
+        Frame::MsgPositions(_) => "MsgPositions",
     }
 }
 
@@ -246,6 +247,7 @@ pub fn render_body(frame: &Frame, full: bool) -> String {
         }
         Frame::Echo(b) => json(b),
         Frame::Protocol(b) => json(b),
+        Frame::MsgPositions(b) => json(b),
     }
 }
 

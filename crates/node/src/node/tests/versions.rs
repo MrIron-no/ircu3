@@ -135,7 +135,8 @@ fn a_topology_heard_first_without_its_version_takes_it_from_another_path() {
     }
 }
 
-/// A rolling hot upgrade from protocol 1: a link moves to protocol 2 once both its ends run this build, and then
+/// A rolling hot upgrade from protocol 1: a link moves to this build's newest protocol (2 or later, which carry
+/// versions) once both its ends run this build, and then
 /// carries every topology again, so after the last upgrade every server shows every version.
 #[test]
 fn a_rolling_upgrade_to_protocol_2_brings_every_version() {
@@ -167,7 +168,12 @@ fn a_rolling_upgrade_to_protocol_2_brings_every_version() {
     for at in 0..3 {
         assert_eq!(versions(&m, at), all_known(3), "at hub{}", at + 1);
         for l in m.nodes[at].snapshot().links {
-            assert_eq!(l.protocol, Some(2), "at hub{}: {l:?}", at + 1);
+            assert_eq!(
+                l.protocol,
+                Some(ProtocolVersion::CURRENT.0),
+                "at hub{}: {l:?}",
+                at + 1
+            );
         }
     }
     assert!(m.closed.is_empty(), "{:?}", m.closed);

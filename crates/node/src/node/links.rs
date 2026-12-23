@@ -58,6 +58,7 @@ impl Node {
                 relayed_wall_ms: 0,
                 renegotiation: Default::default(),
                 stages: Default::default(),
+                msg_positions: None,
             },
         );
         // Both ends send their preamble first; the Hello follows once the peer's preamble settled the version.
@@ -165,6 +166,10 @@ impl Node {
             (true, Frame::QueryReply(r)) => self.on_query_reply_frame(link, r),
             (true, Frame::Echo(e)) => self.on_echo(link, &e),
             (true, Frame::Protocol(p)) => self.on_protocol_frame(link, p),
+            (true, Frame::MsgPositions(p)) => {
+                l.msg_positions = Some(p);
+                self.on_msg_positions();
+            }
         }
     }
 
@@ -197,6 +202,14 @@ impl Node {
         if let Some(l) = self.links.get_mut(&link) {
             l.hello = Some(h);
             l.established_wall_ms = Some(self.now.wall_ms);
+        }
+        // From now on every message this node takes as new is relayed on the link: its positions as of now tell the
+        // peer exactly what it will never get here (`msgbuf.rs`, "Peer positions").
+        if self
+            .link_version(link)
+            .is_some_and(ProtocolVersion::carries_msg_positions)
+        {
+            self.send_msg_positions(link);
         }
         self.link_down_since.remove(&peer);
         self.dials.remove(&peer);

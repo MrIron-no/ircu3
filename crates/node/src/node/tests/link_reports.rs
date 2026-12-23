@@ -175,8 +175,12 @@ fn a_mixed_mesh_carries_reports_over_every_link() {
     );
     tick_to(&mut m, 3_500, 6_000);
     assert!(m.closed.is_empty(), "{:?}", m.closed);
-    assert_eq!(link_protocols(&m.nodes[0]), [(2, Some(3)), (3, Some(2))]);
-    assert_eq!(link_protocols(&m.nodes[2]), [(1, Some(2)), (2, Some(2))]);
+    let (cur, next) = (
+        Some(ProtocolVersion::CURRENT.0),
+        Some(ProtocolVersion::TEST_NEXT.0),
+    );
+    assert_eq!(link_protocols(&m.nodes[0]), [(2, next), (3, cur)]);
+    assert_eq!(link_protocols(&m.nodes[2]), [(1, cur), (2, cur)]);
     for (at, of) in [(0, 2), (0, 3), (2, 1), (2, 2)] {
         let s = seen(&m, at, of);
         assert!(s.links.as_ref().is_some_and(|l| l.len() == 2), "{s:?}");
@@ -185,7 +189,7 @@ fn a_mixed_mesh_carries_reports_over_every_link() {
     assert_eq!(
         report(&seen(&m, 2, 2), 3).dial.map(|d| d.step),
         Some(DialStep::Identify),
-        "over protocol 2"
+        "over this build's protocol"
     );
     for n in &m.nodes {
         assert_eq!(reachable(n), vec![1, 2, 3]);

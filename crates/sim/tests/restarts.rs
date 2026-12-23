@@ -569,10 +569,26 @@ fn a_server_stranded_on_a_branch_rejoins_and_becomes_visible() {
 /// they cannot be taken in while l2's group stands apart (the leader takes no one in while a heal is held), nor can
 /// that heal go on (l2 has no side to offer). l2 must take its peers' snapshot anyway: the branch they are on has a
 /// server of its side in reach, whose leader takes l2 in. Before, it waited for a peer inside its side, which only an
-/// unrelated periodic checkpoint (10 minutes) brought about. Seed 650 of the random runs.
+/// unrelated periodic checkpoint (10 minutes) brought about. The script of seed 650 of the random runs, played on a
+/// few world seeds: where l2 ends up stranded depends on the exact frame timing, so at least one of them must strand
+/// it, and every one must end with every server visible.
 #[test]
 fn a_server_stranded_behind_peers_outside_their_side_rejoins() {
-    let seed = 650;
+    let mut stranded = Vec::new();
+    for seed in 650..=653 {
+        if stranded_behind_peers_outside_their_side(seed) {
+            stranded.push(seed);
+        }
+    }
+    assert!(
+        !stranded.is_empty(),
+        "l2 was never stranded: the scenario no longer covers the case"
+    );
+}
+
+/// The script of [`a_server_stranded_behind_peers_outside_their_side_rejoins`] on world seed `seed`: asserts that
+/// every server ends visible everywhere and registers a client; returns whether l2 was stranded.
+fn stranded_behind_peers_outside_their_side(seed: u64) -> bool {
     let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut w = world(seed);
     hydra_session(&mut w, seed, "l2", &["l1", "h3"]);
@@ -600,21 +616,17 @@ fn a_server_stranded_behind_peers_outside_their_side_rejoins() {
     }
     assert!(
         await_all_visible(&mut w, 30_000).is_some(),
-        "not every server visible everywhere\n{}",
-        visibility(&w)
-    );
-    assert!(
-        w.snapshot("l2").expect("alive").counters.stranded_rejoins > 0,
-        "l2 was not stranded: the scenario no longer covers the case\n{}",
+        "seed {seed}: not every server visible everywhere\n{}",
         visibility(&w)
     );
     for (i, (n, _)) in NODES.iter().enumerate() {
         assert!(
             registers(&mut w, n, &format!("u{i}")),
-            "{n} registers no client\n{}",
+            "seed {seed}: {n} registers no client\n{}",
             visibility(&w)
         );
     }
+    w.snapshot("l2").expect("alive").counters.stranded_rejoins > 0
 }
 
 /// Random restart sequences of any servers end with every server visible everywhere and registering clients.

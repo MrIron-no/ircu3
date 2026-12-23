@@ -315,3 +315,41 @@ fn a_protocol_switch_is_noted_once() {
         );
     }
 }
+
+/// A link of a build of protocol 1 or 2 that moves up to this build's protocol 3 in-band is noted once on each end,
+/// with 3, although the switch to 3 also sends the message stream positions on the link.
+#[test]
+fn a_switch_up_to_protocol_3_is_noted_once() {
+    for old in [ProtocolVersion::V1, ProtocolVersion::V2] {
+        let mut m = Mesh::new(2, &[]);
+        for n in &mut m.nodes {
+            n.set_protocols(ProtocolRange {
+                min: ProtocolVersion::V1,
+                max: old,
+            });
+        }
+        m.connect(0, 1);
+        m.run();
+        for n in &mut m.nodes {
+            let blob = ircu3_core::encoding::encode(&*n);
+            *n = ircu3_core::encoding::decode(&blob).expect("the handover decodes");
+            n.set_protocols(ProtocolRange::BUILD);
+        }
+        m.notes = vec![Vec::new(); 2];
+        for ms in (500..=6_000).step_by(500) {
+            m.tick_all(ms);
+        }
+        for (i, peer) in [(0, 2), (1, 1)] {
+            assert_eq!(
+                link_notes(&m, i),
+                [MeshNote::ProtocolSwitched {
+                    peer: ServerId(peer),
+                    protocol: ProtocolVersion::V3.0
+                }],
+                "from {old}, node {i}"
+            );
+        }
+        assert_eq!(m.kinds_in[0].get(&14), Some(&1), "from {old}");
+        assert_eq!(m.kinds_in[1].get(&14), Some(&1), "from {old}");
+    }
+}

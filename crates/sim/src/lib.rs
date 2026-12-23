@@ -1140,8 +1140,8 @@ mod tests {
 
     /// A rolling upgrade's mixed mesh: nodes `b` and `d` run a build that also speaks the test-only protocol after
     /// the current one, `a` and `c` this one, under the usual partitions, flaps, crashes and clock faults. Links
-    /// between the two builds speak protocol 1, the link between the new ones the next protocol, and the mesh
-    /// converges as a single-build one does: no frame of either build closes a link of the other.
+    /// between the two builds speak this build's newest protocol, the link between the new ones the next protocol,
+    /// and the mesh converges as a single-build one does: no frame of either build closes a link of the other.
     #[test]
     fn run_seeds_converge_in_a_mixed_protocol_mesh() {
         use ircu3_node::frame::ProtocolVersion;

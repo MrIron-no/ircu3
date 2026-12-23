@@ -50,7 +50,10 @@ fn hello_from_peer_holding_everything_sends_nothing() {
     feed(&mut n, 1, 3, 3);
     inject(&mut n, 1, InjectOp::Probe { value: 1 });
     let vector = n.snapshot().seq_vector;
-    assert_eq!(establish_with(&mut n, 2, 2, vector), vec![]);
+    assert_eq!(
+        without_positions(establish_with(&mut n, 2, 2, vector)),
+        vec![]
+    );
 }
 
 #[test]

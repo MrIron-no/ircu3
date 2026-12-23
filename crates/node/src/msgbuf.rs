@@ -16,7 +16,8 @@
 //! Guarantees. Every message is delivered at most once: `next` only grows, everything below it was
 //! moved to `blocked` or skipped, and `blocked` is filled in seq order only, so delivery is FIFO per
 //! origin. A message is lost only if it does not arrive within the gap timeout of a later one, or
-//! its head waits past the dependency timeout, or a bound below drops it. A held server's messages
+//! it lies below the peer positions its stream started from (below), or its head waits past the
+//! dependency timeout, or a bound below drops it. A held server's messages
 //! (below) are lost only at the hold cap or when its hold ends without the server becoming visible.
 //!
 //! Holds. The node holds the servers whose users clients are shown but that this node does not show
@@ -42,6 +43,33 @@
 //! and after the timeout the gap is skipped. A stream that starts at that lowest `msg_seq` (an
 //! origin's first message, or the floor itself) has no gap and is released at once; one that
 //! starts above it waits up to the gap timeout for messages it may have overtaken.
+//!
+//! Peer positions. A node that just started (or restarted) has no state for any origin, so without more the first
+//! message of every origin that had sent before waits the whole gap timeout for messages that will never come. Over
+//! mesh protocol 3 each end of a link tells the other, once it has the other's Hello, per origin the `msg_seq` below
+//! which it will never relay anything on the link (`frame::MsgPositions`: its `next` or `floor`, and its own next `msg_seq`).
+//! A link sends only what its peer offers as new after the positions frame, and the peer offers nothing below its
+//! `next` or `floor` as new, so no message below the position can come over that link any more. The node takes the
+//! lowest position over all its established links, a link without one for the origin (a protocol 1 or 2 link, a peer
+//! without a stream of it) counting as 1, and only for an origin it has no state for (no `next`, no `floor`): the
+//! stream starts as above with that position as the lowest `msg_seq` that may still come (`peers_low`, in place of
+//! 1). A first message at the position is released at once; one above it waits the gap timeout for the messages in
+//! between, which any of the links may still bring; nothing that may still come is given up. Positions that arrive
+//! later (a link established when its peer's positions are still on the way counts as 1 until they come) shorten a
+//! stream that still waits for messages below its first one ([`MsgBuf::raise_start`]): `next` moves up to the new
+//! lowest position, never past a message held, so the wait ends at once when nothing between can come any more.
+//!
+//! Why this loses nothing that should be delivered. The position is the lowest over the links the node has when the
+//! stream starts, so with those links, nothing below it can arrive at all: the node delivers exactly what it would
+//! without the positions, only without waiting for what cannot come. A message below it could arrive only over a
+//! link established later, whose peer had not passed it yet; every peer linked when the stream started had already
+//! passed it (released, skipped or, for its own, sent it) before it linked with this node. Such a message reached the
+//! mesh around this node before the node joined it, as in IRCu, where a server gets what is sent after its link is
+//! up and nothing from before; arriving after a later one was released, it is a duplicate, as any message is that
+//! arrives after one following it. A message arriving below the position (which no link sends) starts the stream
+//! as without positions. The same holds when later positions shorten a waiting stream: the lowest position over the
+//! links of that moment, none of which can bring anything below it. Positions are not kept by the buffer and move
+//! `next` only up, over messages that never arrived, so the guarantees below hold as they are.
 //!
 //! Bounds. Each origin holds at most `cap` (default `MSG_CAP`) pending plus blocked messages and
 //! at most `MSG_ORIGIN_BYTES` of their payload (`Message::payload_bytes`); beyond either the
@@ -404,13 +432,61 @@ impl MsgBuf {
         self.offer_at(m, 0)
     }
 
-    /// Buffers a received message at monotonic time `now` (see the module docs).
+    /// [`MsgBuf::offer_with`] without peer positions.
+    #[cfg(test)]
     pub(crate) fn offer_at(&mut self, m: Message, now: u64) -> Offered {
+        self.offer_with(m, now, None)
+    }
+
+    /// Whether `origin` has a stream or a floor here: peer positions are not used for it ("Peer positions" in the
+    /// module docs).
+    pub(crate) fn knows(&self, origin: OriginId) -> bool {
+        self.next.contains_key(&origin) || self.floor.contains_key(&origin)
+    }
+
+    /// Per origin with a stream or a floor, the lowest `msg_seq` this buffer may still take as new: `next`, or the
+    /// `floor`. What this node tells its peers (`frame::MsgPositions`).
+    pub(crate) fn positions(&self) -> impl Iterator<Item = (OriginId, u64)> + '_ {
+        self.next
+            .iter()
+            .chain(self.floor.iter())
+            .map(|(&o, &p)| (o, p))
+    }
+
+    /// Origins whose stream started above `next` and still waits for messages below its first one: the streams
+    /// later peer positions may shorten ([`MsgBuf::raise_start`]).
+    pub(crate) fn waiting(&self) -> Vec<OriginId> {
+        self.first.keys().copied().collect()
+    }
+
+    /// The node's links now bring nothing of `origin` below `low` ("Peer positions" in the module docs): a stream
+    /// still waiting for messages below its first one stops waiting for those below `low`. `next` moves up to `low`,
+    /// or to the lowest message held if that is lower; it never moves down, and nothing held is skipped.
+    pub(crate) fn raise_start(&mut self, origin: OriginId, low: u64) {
+        if !self.first.contains_key(&origin) {
+            return;
+        }
+        let Some(next) = self.next.get_mut(&origin) else {
+            return;
+        };
+        let head = self
+            .pending
+            .get(&origin)
+            .and_then(|p| p.keys().next().copied());
+        let to = head.map_or(low, |h| h.min(low));
+        if to > *next {
+            *next = to;
+        }
+    }
+
+    /// Buffers a received message at monotonic time `now` (see the module docs). `peers_low` is the lowest position
+    /// the node's links gave for the message's origin ("Peer positions"), used only when the origin has no state here.
+    pub(crate) fn offer_with(&mut self, m: Message, now: u64, peers_low: Option<u64>) -> Offered {
         if m.msg_seq == u64::MAX {
             return Offered::OutOfWindow;
         }
         let (origin, seq) = (m.origin, m.msg_seq);
-        if !self.next.contains_key(&origin) && !self.start_stream(origin, seq, now) {
+        if !self.next.contains_key(&origin) && !self.start_stream(origin, seq, now, peers_low) {
             return Offered::Duplicate;
         }
         let next = self.next.get(&origin).copied().unwrap_or(seq);
@@ -449,13 +525,21 @@ impl MsgBuf {
 
     /// The first message of `origin`'s stream (first seen, or first since it was forgotten) is
     /// `seq`: sets `next` to the lowest `msg_seq` that may still come before it (see "Stream
-    /// start" in the module docs). False if `seq` is below the floor: a duplicate.
-    fn start_stream(&mut self, origin: OriginId, seq: u64, now: u64) -> bool {
-        let low = match self.floor.get(&origin) {
-            Some(&floor) if seq < floor => return false,
-            Some(&floor) => floor,
+    /// start" and "Peer positions" in the module docs). False if `seq` is below the floor: a duplicate.
+    fn start_stream(
+        &mut self,
+        origin: OriginId,
+        seq: u64,
+        now: u64,
+        peers_low: Option<u64>,
+    ) -> bool {
+        let low = match (self.floor.get(&origin), peers_low) {
+            (Some(&floor), _) if seq < floor => return false,
+            (Some(&floor), _) => floor,
+            // No link brings anything below the peers' position.
+            (None, Some(peers)) if (1..=seq).contains(&peers) => peers,
             // An origin's `msg_seq`s are contiguous from 1.
-            None => 1,
+            (None, _) => 1,
         };
         self.floor.remove(&origin);
         let next = if seq <= low {
@@ -1156,6 +1240,175 @@ mod tests {
         let current = |_: ServerId| Some(Incarnation(8));
         assert_eq!(b.prune_stale(current), 0);
         assert_eq!(b.origins(), BTreeSet::new());
+    }
+
+    // ---- Peer positions ----
+
+    /// [`MsgBuf::offer_with`] at monotonic time `ms` with the peers' position `low`.
+    fn offer_low(b: &mut MsgBuf, m: Message, ms: u64, low: u64) -> Offered {
+        b.offer_with(m, ms * MS, Some(low))
+    }
+
+    /// A stream whose first message is at the peers' position has nothing to wait for: released at once, and
+    /// what follows comes in order.
+    #[test]
+    fn a_first_message_at_the_peers_position_is_released_at_once() {
+        let (mut b, log) = (MsgBuf::default(), empty_log());
+        assert!(!b.knows(o(2)));
+        assert_eq!(offer_low(&mut b, msg(o(2), 42, 0), 0, 42), Offered::New);
+        assert!(b.knows(o(2)));
+        assert_eq!(seqs(&release(&mut b, &log, 0)), vec![(2, 42)]);
+        assert_eq!(b.offer(msg(o(2), 43, 0)), Offered::New);
+        assert_eq!(seqs(&release(&mut b, &log, 1)), vec![(2, 43)]);
+        assert_eq!(b.offer(msg(o(2), 42, 0)), Offered::Duplicate);
+        // Without the position, the same first message waits the gap timeout.
+        let mut without = MsgBuf::default();
+        assert_eq!(without.offer(msg(o(2), 42, 0)), Offered::New);
+        assert!(release(&mut without, &log, GAP - 1).delivered.is_empty());
+        assert_eq!(seqs(&release(&mut without, &log, GAP)), vec![(2, 42)]);
+    }
+
+    /// A first message above the peers' position waits for the messages between, and only for those: one that
+    /// arrives within the gap timeout is delivered in its place, before the first; past the timeout the rest of the
+    /// gap is skipped, never more than down to the position.
+    #[test]
+    fn a_first_message_above_the_peers_position_waits_down_to_it_only() {
+        let (mut b, log) = (MsgBuf::default(), empty_log());
+        assert_eq!(offer_low(&mut b, msg(o(2), 8, 0), 0, 5), Offered::New);
+        assert!(release(&mut b, &log, 1).delivered.is_empty());
+        // Below the position: no link brings it, and the stream does not wait for it.
+        assert_eq!(b.offer(msg(o(2), 4, 0)), Offered::Duplicate);
+        // Within the gap: nothing is lost, everything comes in order.
+        assert_eq!(b.offer_at(msg(o(2), 5, 0), 10 * MS), Offered::New);
+        assert_eq!(b.offer_at(msg(o(2), 6, 0), 11 * MS), Offered::New);
+        assert_eq!(
+            seqs(&release(&mut b, &log, 11)),
+            vec![(2, 5), (2, 6)],
+            "7 is still awaited"
+        );
+        assert!(release(&mut b, &log, GAP - 1).delivered.is_empty());
+        let r = release(&mut b, &log, GAP + 11);
+        assert_eq!((seqs(&r), r.gaps_skipped), (vec![(2, 8)], 1));
+        assert_eq!(b.offer(msg(o(2), 7, 0)), Offered::Duplicate);
+    }
+
+    /// Every message between the position and the first one that arrives within the gap timeout is delivered, in
+    /// order, once each, and the stream is released as soon as the last of them is in.
+    #[test]
+    fn nothing_between_the_peers_position_and_the_first_message_is_lost() {
+        let (mut b, log) = (MsgBuf::default(), empty_log());
+        assert_eq!(offer_low(&mut b, msg(o(2), 10, 0), 0, 7), Offered::New);
+        for (seq, ms) in [(9, 100), (7, 200), (7, 300), (8, 400)] {
+            b.offer_at(msg(o(2), seq, 0), ms * MS);
+        }
+        assert_eq!(
+            seqs(&release(&mut b, &log, 400)),
+            vec![(2, 7), (2, 8), (2, 9), (2, 10)]
+        );
+        let r = release(&mut b, &log, 10 * GAP);
+        assert_eq!((r.delivered.len(), r.gaps_skipped), (0, 0));
+    }
+
+    /// A first message below the peers' position (no link sends one) starts its stream as without positions, so it
+    /// is not lost; a position of 1 is no position.
+    #[test]
+    fn a_first_message_below_the_peers_position_starts_as_without_it() {
+        let (mut b, log) = (MsgBuf::default(), empty_log());
+        assert_eq!(offer_low(&mut b, msg(o(2), 3, 0), 0, 9), Offered::New);
+        assert!(release(&mut b, &log, GAP - 1).delivered.is_empty());
+        assert_eq!(b.offer(msg(o(2), 1, 0)), Offered::New);
+        assert_eq!(b.offer(msg(o(2), 2, 0)), Offered::New);
+        assert_eq!(
+            seqs(&release(&mut b, &log, GAP - 1)),
+            vec![(2, 1), (2, 2), (2, 3)]
+        );
+        assert_eq!(offer_low(&mut b, msg(o(3), 4, 0), 0, 1), Offered::New);
+        assert_eq!(b.offer(msg(o(3), 1, 0)), Offered::New);
+        assert_eq!(
+            seqs(&release(&mut b, &log, 0)),
+            vec![(3, 1)],
+            "2 and 3 awaited"
+        );
+    }
+
+    /// Positions are only for an origin without state: a stream goes on from its `next`, a forgotten one from its
+    /// `floor`, whatever the peers say.
+    #[test]
+    fn peer_positions_do_not_override_a_stream_or_a_floor() {
+        let (mut b, log) = (MsgBuf::with_cap(4), empty_log());
+        b.offer(msg(o(2), 1, 0));
+        assert_eq!(seqs(&release(&mut b, &log, 0)), vec![(2, 1)]);
+        // A running stream: the position is not looked at, 3 waits for 2.
+        assert_eq!(offer_low(&mut b, msg(o(2), 3, 0), 1, 3), Offered::New);
+        assert!(release(&mut b, &log, 1).delivered.is_empty());
+        assert_eq!(b.offer(msg(o(2), 2, 0)), Offered::New);
+        assert_eq!(seqs(&release(&mut b, &log, 2)), vec![(2, 2), (2, 3)]);
+        // A forgotten stream restarts from its floor (4), not from a higher position.
+        assert_eq!(b.forget_unreachable(none_reachable), 1);
+        assert!(b.knows(o(2)));
+        assert_eq!(offer_low(&mut b, msg(o(2), 6, 0), 3, 6), Offered::New);
+        assert!(release(&mut b, &log, 3).delivered.is_empty());
+        assert_eq!(b.offer(msg(o(2), 4, 0)), Offered::New);
+        assert_eq!(b.offer(msg(o(2), 5, 0)), Offered::New);
+        assert_eq!(
+            seqs(&release(&mut b, &log, 4)),
+            vec![(2, 4), (2, 5), (2, 6)]
+        );
+    }
+
+    /// Positions that arrive after a stream started cut its wait short, down to the lowest message held: what arrived
+    /// still comes, in order, and nothing that never arrived is waited for below the position.
+    #[test]
+    fn later_positions_shorten_a_waiting_stream() {
+        let (mut b, log) = (MsgBuf::default(), empty_log());
+        assert_eq!(b.offer_at(msg(o(2), 9, 0), 0), Offered::New);
+        assert_eq!(b.offer_at(msg(o(2), 6, 0), MS), Offered::New);
+        assert_eq!(b.waiting(), vec![o(2)]);
+        // 6 is held: the raise stops there; 6 goes at once, 7 and 8 are still awaited.
+        b.raise_start(o(2), 9);
+        assert_eq!(seqs(&release(&mut b, &log, 1)), vec![(2, 6)]);
+        assert_eq!(b.offer(msg(o(2), 3, 0)), Offered::Duplicate);
+        assert_eq!(b.offer(msg(o(2), 7, 0)), Offered::New);
+        assert_eq!(b.offer(msg(o(2), 8, 0)), Offered::New);
+        let r = release(&mut b, &log, 2);
+        assert_eq!(
+            (seqs(&r), r.gaps_skipped),
+            (vec![(2, 7), (2, 8), (2, 9)], 0)
+        );
+        assert_eq!(b.waiting(), Vec::<OriginId>::new());
+        // Nothing held below the first message: a raise to it releases the stream at once, a lower one does not, and
+        // a raise never moves `next` down.
+        assert_eq!(b.offer_at(msg(o(3), 5, 0), 0), Offered::New);
+        b.raise_start(o(3), 4);
+        assert!(release(&mut b, &log, 1).delivered.is_empty(), "4 may come");
+        b.raise_start(o(3), 2);
+        b.raise_start(o(3), 5);
+        let r = release(&mut b, &log, 1);
+        assert_eq!((seqs(&r), r.gaps_skipped), (vec![(3, 5)], 0));
+        // A running stream is not moved.
+        b.raise_start(o(3), 50);
+        assert_eq!(b.offer(msg(o(3), 6, 0)), Offered::New);
+        assert_eq!(seqs(&release(&mut b, &log, 2)), vec![(3, 6)]);
+    }
+
+    /// What this buffer tells its peers: per origin its `next`, or the `floor` of a forgotten stream.
+    #[test]
+    fn positions_are_next_and_floor() {
+        let (mut b, log) = (MsgBuf::default(), empty_log());
+        b.offer(msg(o(2), 1, 0));
+        b.offer(msg(o(2), 2, 0));
+        b.offer(msg(o(3), 5, 0));
+        release(&mut b, &log, 0);
+        assert_eq!(
+            b.positions().collect::<Vec<_>>(),
+            vec![(o(2), 3), (o(3), 1)],
+            "o(3) waits for 1..=4"
+        );
+        b.forget_unreachable(|s| s != ServerId(2));
+        assert_eq!(
+            b.positions().collect::<BTreeSet<_>>(),
+            BTreeSet::from([(o(2), 3), (o(3), 1)])
+        );
     }
 
     // ---- Holds ----

@@ -1726,7 +1726,7 @@ no common mesh protocol: the peer speaks 3 to 4, this server 1 (peer build "ircu
 and counts the refusal in `GET /state` (`counters.protocol_mismatches`); the other sees the link go down. `GET /summary` shows the version every link runs
 (`links[].protocol`), so you can watch a rollout move links to the new protocol as both ends are upgraded.
 
-This release speaks mesh protocols **1 and 2**. A network on an earlier development build (which spoke protocols
+This release speaks mesh protocols **1, 2 and 3**. A network on an earlier development build (which spoke protocols
 numbered 3 to 5) does not link with it: restart the whole network onto this release (see
 [Restarting the whole network](#restarting-the-whole-network)). Protocol 1 carries the topology each server sends
 with its beacons with **link reports**: for each of its link neighbours since when the link is up or down, its
@@ -1737,10 +1737,17 @@ link of the mesh, not only its own.
 Protocol 2 adds each server's **version string** to its topology ([Versions](#versions)), so every server knows which
 build every other one runs.
 
-**Mixed versions are fine.** This release also speaks protocol 1: during a rolling upgrade from a release of protocol
-1 only, links between an upgraded server and one not yet upgraded speak protocol 1, links between upgraded servers
-protocol 2. Until a path of protocol 2 links joins two servers, neither knows the other's version (`null` in
-`/summary`, "unknown" in the admin); once every server is upgraded, every server shows every version. Neither the
+Protocol 3 adds the **message stream positions** (mesh-protocol.md, "Message stream positions"): right after a link
+comes up each end tells the other where every server's client messages stand, so a server that has just started or
+restarted delivers each other server's next `PRIVMSG` or `NOTICE` at once. Over a link of protocol 2 or below, the
+first message from each server after a cold start waits `msg_gap_timeout_ms` (2 s) for messages it may have
+overtaken; a server gets the positions only when all its links speak protocol 3.
+
+**Mixed versions are fine.** This release also speaks protocols 1 and 2: during a rolling upgrade from a release of
+protocol 1 or 2, a link between an upgraded server and one not yet upgraded speaks the older server's newest
+protocol, links between upgraded servers protocol 3. Until a path of protocol 2 or later links joins two servers,
+neither knows the other's version (`null` in `/summary`, "unknown" in the admin); once every server is upgraded, every
+server shows every version. Neither the
 rules version nor the replicated state changes with the mesh protocol, so nothing has to be activated or signed.
 
 `GET /summary` also gives the hub's own established links their establishment time (`links[].established_ms`), so the
@@ -1773,7 +1780,7 @@ The same string shows everywhere, so one value identifies a build wherever you l
   and `004`; `VERSION <server>` of another member is answered by that member with its own, and a P10 user's
   `VERSION` of a member's P10 server with that member's (as the mesh reports it);
 - `GET /summary`: `version` for the server itself and `mesh[].version` for every server it hears, over mesh protocol 2
-  links (`null` for a server of protocol 1, or one heard over protocol 1 links only);
+  or later links (`null` for a server of protocol 1, or one heard over protocol 1 links only);
 - `GET /upgrade/status` (`version`, next to the `build` id the upgrade's checks compare);
 - `/metrics`: `ircu3_build_info{version,build}`;
 - `ircu3-admin`: the members table, a member's panel and its card on the map; servers whose version differs from the

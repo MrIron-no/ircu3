@@ -108,9 +108,17 @@ fn link_up_sends_only_the_preamble_and_the_hello_follows_the_peers() {
         "{frames:?}"
     );
     assert_eq!(link_protocols(&n), [Some(ProtocolVersion::CURRENT.0)]);
-    // The peer's Hello in the negotiated version establishes the link.
+    // The peer's Hello in the negotiated version establishes the link, and (protocol 3 on) the link gets this node's
+    // message stream positions: only its own, nothing sent yet.
     let out = n.handle(t(3), bytes(1, &Frame::Hello(peer_hello(2))));
-    assert_eq!(out, vec![]);
+    let own = crate::frame::MsgPosition {
+        origin: n.origin(),
+        next: 1,
+    };
+    assert_eq!(
+        frames_at(&out, ProtocolVersion::CURRENT),
+        [Frame::MsgPositions(crate::frame::MsgPositions::new([own]))]
+    );
     assert!(n.snapshot().links[0].established);
 }
 
@@ -165,7 +173,7 @@ fn disjoint_builds_refuse_the_link() {
         [(
             1,
             format!(
-                "no common mesh protocol: the peer speaks 3, this server 1 (peer build {build:?})"
+                "no common mesh protocol: the peer speaks {NEXT}, this server 1 (peer build {build:?})"
             )
             .as_str()
         )],
@@ -193,8 +201,10 @@ fn disjoint_builds_refuse_the_link() {
         closes(&out),
         [(
             LinkId(1),
-            "no common mesh protocol: the peer speaks 6 to 7, this server 1 to 2 (peer build \"peer build\")"
-                .to_string()
+            format!(
+                "no common mesh protocol: the peer speaks 6 to 7, this server {} (peer build \"peer build\")",
+                ProtocolRange::BUILD
+            )
         )]
     );
     assert_eq!(n.snapshot().counters.protocol_mismatches, 1);
@@ -250,7 +260,10 @@ fn frames_of_another_version_close_the_link() {
     let out = n.handle(t(3), bytes(1, &Frame::Hello(peer_hello(2))));
     assert_eq!(
         closes(&out),
-        [(LinkId(1), "bad protocol version 2".to_string())]
+        [(
+            LinkId(1),
+            format!("bad protocol version {}", ProtocolVersion::CURRENT)
+        )]
     );
 }
 

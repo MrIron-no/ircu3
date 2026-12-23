@@ -36,7 +36,7 @@ use crate::buffer::Buffer;
 use crate::config::{NetworkConfig, NodeConfig};
 use crate::delivery::Delivery;
 use crate::frame::{
-    DialReport, FrameDecoder, Hello, ProtocolRange, ProtocolVersion, ServerVersion,
+    DialReport, FrameDecoder, Hello, MsgPositions, ProtocolRange, ProtocolVersion, ServerVersion,
 };
 use crate::io::{Input, LinkId, Output, Phase, TimerId};
 use crate::lease::{self, OwnBeacons};
@@ -310,6 +310,10 @@ struct Link {
     /// The link's stages for operators (`node/stages.rs`).
     #[serde(default)]
     stages: stages::LinkStages,
+    /// The peer's message stream positions (frame kind 14, protocol 3 on; `msgbuf.rs`, "Peer positions"), the latest
+    /// it sent; `None` before it sent any and on a link below protocol 3.
+    #[serde(default)]
+    msg_positions: Option<MsgPositions>,
 }
 
 impl Link {

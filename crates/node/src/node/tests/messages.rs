@@ -12,7 +12,7 @@ use super::*;
 fn establish_peer(n: &mut Node, link: u64, peer: u32) {
     n.up_with_preamble(t(1), LinkId(link), ServerId(peer));
     let out = n.handle(t(1), bytes(link, &Frame::Hello(peer_hello(peer))));
-    assert_eq!(out, vec![]);
+    assert_eq!(without_positions(out), vec![]);
 }
 
 /// A message from hub`s`'s current origin, stamped at `T0 + 5`.

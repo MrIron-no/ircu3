@@ -124,10 +124,24 @@ fn establish(n: &mut Node, link: u64, peer: u32) {
     n.up_with_preamble(t(1), LinkId(link), ServerId(peer));
     let out = n.handle(t(1), bytes(link, &Frame::Hello(peer_hello(peer))));
     assert_eq!(
-        out,
+        without_positions(out),
         vec![],
         "a hello with nothing to replay must not trigger output"
     );
+}
+
+/// `out` without the `Send` of this node's message stream positions (protocol 3 on), which the peer's Hello
+/// triggers; asserts there is one at most.
+fn without_positions(out: Vec<Output>) -> Vec<Output> {
+    let is_positions = |o: &Output| {
+        matches!(o, Output::Send { data, .. }
+            if Preamble::parse(data).is_none() && data.get(5) == Some(&14))
+    };
+    assert!(
+        out.iter().filter(|o| is_positions(o)).count() <= 1,
+        "{out:?}"
+    );
+    out.into_iter().filter(|o| !is_positions(o)).collect()
 }
 
 /// Stamps increase with `seq` (as an origin's HLC guarantees): `(T0 + 5, seq - 1)`.
@@ -283,7 +297,7 @@ fn link_up_sends_hello() {
             lowest_hub: ServerId(1),
             branch: None,
             side: None,
-        })])
+        }),])
     );
     let snap = n.snapshot();
     assert_eq!(snap.links.len(), 1);
@@ -1650,6 +1664,8 @@ mod protocol;
 mod renegotiation;
 
 mod versions;
+
+mod msg_positions;
 
 mod rebase;
 

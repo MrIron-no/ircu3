@@ -31,6 +31,12 @@
 //! bytes of printable ASCII). Protocol 1 leaves it out, so a server learns another's version only over paths of
 //! protocol 2 links; a link that moves to 2 carries each topology again (`node/renegotiation.rs`).
 //!
+//! **Protocol 3** has protocol 2's frame kinds and bodies, and adds kind 14, [`Frame::MsgPositions`]: sent once on
+//! a link when the peer's Hello arrived (and after an in-band switch up to 3), it tells the peer, per origin, the
+//! `msg_seq` below which the sender will never relay a client message on the link. A node that has never seen an
+//! origin's messages uses it to start that origin's stream without waiting for messages that cannot come
+//! (`msgbuf.rs`, "Peer positions").
+//!
 //! **Renegotiation.** A link keeps its version until both ends agree on a higher one, without dropping: after a hot
 //! upgrade the end whose build now speaks a higher version than the link's offers its range
 //! ([`ProtocolFrame::Offer`]); a peer that speaks a higher common version answers [`ProtocolFrame::Accept`] with it.
@@ -54,7 +60,7 @@ use serde::{Deserialize, Serialize};
 use crate::io::{HoldCause, Message, RequestId};
 
 /// The version byte of frames at [`ProtocolVersion::CURRENT`].
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 3;
 /// Maximum value of the length prefix (= 2 + body len).
 pub const MAX_FRAME_LEN: u32 = 1 << 20;
 /// Maximum value of a preamble's length prefix.
@@ -65,8 +71,10 @@ const PREAMBLE_MAGIC: [u8; 4] = *b"MESH";
 const MAX_BUILD_LEN: usize = 64;
 /// Bytes of the u32 BE length prefix.
 const LEN_PREFIX: usize = 4;
-/// Highest frame kind of protocol 1 ([`Frame::Protocol`]).
+/// Highest frame kind of protocols 1 and 2 ([`Frame::Protocol`]).
 const MAX_KIND_V1: u8 = 13;
+/// Highest frame kind of protocol 3 ([`Frame::MsgPositions`]).
+const MAX_KIND_V3: u8 = 14;
 /// Length prefix + version + kind.
 const HEADER_LEN: usize = LEN_PREFIX + 2;
 /// Most `SnapshotChunk.data` bytes per chunk. The rest of a chunk frame (version, kind and the
@@ -84,17 +92,24 @@ impl ProtocolVersion {
     pub const V1: ProtocolVersion = ProtocolVersion(1);
     /// Protocol 2: protocol 1 with each server's version string in its topology.
     pub const V2: ProtocolVersion = ProtocolVersion(2);
+    /// Protocol 3: protocol 2 with frame kind 14, [`Frame::MsgPositions`].
+    pub const V3: ProtocolVersion = ProtocolVersion(3);
     /// The newest protocol this build speaks.
     pub const CURRENT: ProtocolVersion = ProtocolVersion(PROTOCOL_VERSION as u16);
     /// A protocol after [`ProtocolVersion::CURRENT`] that exists only in tests (and with the `test-protocol` feature,
     /// for the simulator), with its own frame encoding (every body followed by [`TEST_NEXT_MARKER`]): two nodes given
     /// different ranges act as two builds, and a node given a wider range after a handover as an upgraded one.
     #[cfg(any(test, feature = "test-protocol"))]
-    pub const TEST_NEXT: ProtocolVersion = ProtocolVersion(3);
+    pub const TEST_NEXT: ProtocolVersion = ProtocolVersion(4);
 
     /// Whether frames of this version carry a server's version string in its topology (protocol 2 on).
     pub fn carries_versions(self) -> bool {
         self >= ProtocolVersion::V2
+    }
+
+    /// Whether links of this version carry [`Frame::MsgPositions`] (protocol 3 on).
+    pub fn carries_msg_positions(self) -> bool {
+        self >= ProtocolVersion::V3
     }
 
     /// Whether this build speaks the version (has its frame layout).
@@ -107,6 +122,7 @@ impl ProtocolVersion {
         match self {
             ProtocolVersion::V1 => Some(Codec::V1),
             ProtocolVersion::V2 => Some(Codec::V2),
+            ProtocolVersion::V3 => Some(Codec::V3),
             #[cfg(any(test, feature = "test-protocol"))]
             ProtocolVersion::TEST_NEXT => Some(Codec::TestNext),
             _ => None,
@@ -135,6 +151,7 @@ pub const TEST_NEXT_MARKER: u8 = 0xa5;
 enum Codec {
     V1,
     V2,
+    V3,
     #[cfg(any(test, feature = "test-protocol"))]
     TestNext,
 }
@@ -144,8 +161,9 @@ impl Codec {
     fn max_kind(self) -> u8 {
         match self {
             Codec::V1 | Codec::V2 => MAX_KIND_V1,
+            Codec::V3 => MAX_KIND_V3,
             #[cfg(any(test, feature = "test-protocol"))]
-            Codec::TestNext => MAX_KIND_V1,
+            Codec::TestNext => MAX_KIND_V3,
         }
     }
 }
@@ -158,8 +176,8 @@ pub struct ProtocolRange {
 }
 
 impl ProtocolRange {
-    /// What this build speaks: its own protocol and the one before it (1 and 2), so it links with the build before
-    /// it during a rolling upgrade.
+    /// What this build speaks: its own protocol and the ones before it (1 to 3), so it links with the builds before
+    /// it during a rolling upgrade, those that speak protocol 1 only included.
     pub const BUILD: ProtocolRange = ProtocolRange {
         min: ProtocolVersion::V1,
         max: ProtocolVersion::CURRENT,
@@ -311,6 +329,8 @@ pub enum Frame {
     Echo(EchoFrame),
     /// Kind 13: in-band renegotiation of the link's protocol version (module docs). Never relayed.
     Protocol(ProtocolFrame),
+    /// Kind 14, protocol 3 on: the sender's message stream positions (module docs). Never relayed.
+    MsgPositions(MsgPositions),
 }
 
 impl Frame {
@@ -329,6 +349,7 @@ impl Frame {
             Frame::QueryReply(_) => 11,
             Frame::Echo(_) => 12,
             Frame::Protocol(_) => 13,
+            Frame::MsgPositions(_) => 14,
         }
     }
 
@@ -341,16 +362,22 @@ impl Frame {
     /// The body is the postcard of the inner struct only, not the Frame enum.
     ///
     /// # Panics
-    /// If this build does not speak `version`: frames are only encoded at a version negotiated with the peer.
+    /// If this build does not speak `version`, or `version` has no such kind: frames are only encoded at a version
+    /// negotiated with the peer, and only the kinds it carries.
     pub fn encode_as(&self, version: ProtocolVersion) -> Vec<u8> {
         let codec = version
             .codec()
             .unwrap_or_else(|| panic!("protocol {version} is not spoken by this build"));
+        assert!(
+            self.kind() <= codec.max_kind(),
+            "protocol {version} has no frame kind {}",
+            self.kind()
+        );
         let body = match codec {
-            Codec::V1 | Codec::V2 => self.postcard_body(codec),
+            Codec::V1 | Codec::V2 | Codec::V3 => self.postcard_body(codec),
             #[cfg(any(test, feature = "test-protocol"))]
             Codec::TestNext => {
-                let mut body = self.postcard_body(Codec::V2);
+                let mut body = self.postcard_body(Codec::V3);
                 body.push(TEST_NEXT_MARKER);
                 body
             }
@@ -364,7 +391,7 @@ impl Frame {
         out
     }
 
-    /// The postcard body of this frame as `codec` (protocol 1 or 2) lays it out.
+    /// The postcard body of this frame as `codec` (protocol 1, 2 or 3) lays it out.
     fn postcard_body(&self, codec: Codec) -> Vec<u8> {
         match self {
             Frame::Hello(b) => encode(b),
@@ -380,22 +407,23 @@ impl Frame {
             Frame::QueryReply(b) => encode(b),
             Frame::Echo(b) => encode(b),
             Frame::Protocol(b) => encode(b),
+            Frame::MsgPositions(b) => encode(b),
         }
     }
 
     /// Decodes a body of the given kind as `codec` lays it out. The kind must be one of the codec's.
     fn decode_body(codec: Codec, kind: u8, body: &[u8]) -> Result<Frame, FrameError> {
         match codec {
-            Codec::V1 | Codec::V2 => Frame::decode_postcard(codec, kind, body),
+            Codec::V1 | Codec::V2 | Codec::V3 => Frame::decode_postcard(codec, kind, body),
             #[cfg(any(test, feature = "test-protocol"))]
             Codec::TestNext => match body.split_last() {
-                Some((&TEST_NEXT_MARKER, body)) => Frame::decode_postcard(Codec::V2, kind, body),
+                Some((&TEST_NEXT_MARKER, body)) => Frame::decode_postcard(Codec::V3, kind, body),
                 _ => Err(FrameError::Decode("missing test protocol marker".into())),
             },
         }
     }
 
-    /// A postcard body of protocol 1 or 2 (`codec`).
+    /// A postcard body of protocol 1, 2 or 3 (`codec`); the kind is one of the codec's.
     fn decode_postcard(codec: Codec, kind: u8, body: &[u8]) -> Result<Frame, FrameError> {
         fn body_of<T: DeserializeOwned>(body: &[u8]) -> Result<T, FrameError> {
             decode(body).map_err(|e| FrameError::Decode(e.0))
@@ -414,6 +442,7 @@ impl Frame {
             11 => Frame::QueryReply(body_of(body)?),
             12 => Frame::Echo(body_of(body)?),
             13 => Frame::Protocol(body_of(body)?),
+            14 if codec.max_kind() >= 14 => Frame::MsgPositions(body_of(body)?),
             other => return Err(FrameError::UnknownKind(other)),
         })
     }
@@ -430,6 +459,88 @@ pub enum ProtocolFrame {
     Offer(ProtocolRange),
     /// The link moves to this version: every later frame of the sender is encoded at it. Answers an offer.
     Accept(ProtocolVersion),
+}
+
+/// One origin's entry of [`MsgPositions`]: the sender relays no client message of `origin` below `next` on the
+/// link any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MsgPosition {
+    pub origin: OriginId,
+    /// At least 1.
+    pub next: u64,
+}
+
+/// Frame kind 14 (protocol 3 on): per origin, the `msg_seq` below which the sender will never relay a client
+/// message (frame kind 9) on this link: for an origin whose messages it buffers, its `next` (or the `floor` of a
+/// forgotten stream, `msgbuf.rs`); for its own server, its next own `msg_seq`. Everything below was relayed already
+/// (before this frame) or never will be. Sent once on a link, when the peer's Hello arrived (from then on the link
+/// relays every message the sender takes as new, so the positions are exact), and again after an in-band switch to a
+/// version that carries it; never relayed. Not in the Hello: that goes out before the link relays anything, and a
+/// message taken as new in between would be below the Hello's positions without ever coming over the link.
+///
+/// At most one entry per server (the newest incarnation the sender has a stream of), in ascending server order, at
+/// most [`MsgPositions::MAX`] of them, each `next` at least 1: checked on decode (a frame with anything else does not
+/// decode). On the wire, postcard: the entry count, then per entry the server, the incarnation and `next`, each a
+/// varint.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct MsgPositions(Vec<MsgPosition>);
+
+impl MsgPositions {
+    /// Most entries: more servers than any mesh has. A sender with more keeps the lowest server ids; an origin
+    /// missing from the frame only means that the receiver waits for it as it would without the frame.
+    pub const MAX: usize = 1024;
+
+    /// The positions of `entries`: per server the newest incarnation's (and of one incarnation the lowest
+    /// position), entries with `next` 0 left out, cut at [`MsgPositions::MAX`] servers.
+    pub fn new(entries: impl IntoIterator<Item = MsgPosition>) -> MsgPositions {
+        let mut by_server: BTreeMap<ServerId, MsgPosition> = BTreeMap::new();
+        for e in entries.into_iter().filter(|e| e.next > 0) {
+            let slot = by_server.entry(e.origin.server).or_insert(e);
+            if e.origin.incarnation > slot.origin.incarnation
+                || (e.origin == slot.origin && e.next < slot.next)
+            {
+                *slot = e;
+            }
+        }
+        MsgPositions(by_server.into_values().take(MsgPositions::MAX).collect())
+    }
+
+    /// The position of `origin`, if the sender gave one (of that very incarnation).
+    pub fn get(&self, origin: OriginId) -> Option<u64> {
+        let i = self
+            .0
+            .binary_search_by_key(&origin.server, |e| e.origin.server)
+            .ok()?;
+        let e = self.0[i];
+        (e.origin == origin).then_some(e.next)
+    }
+
+    /// The entries, in ascending server order.
+    pub fn entries(&self) -> &[MsgPosition] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for MsgPositions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<MsgPositions, D::Error> {
+        use serde::de::Error;
+        let entries = Vec::<MsgPosition>::deserialize(d)?;
+        if entries.len() > MsgPositions::MAX {
+            return Err(D::Error::custom("too many message positions"));
+        }
+        if entries.iter().any(|e| e.next == 0) {
+            return Err(D::Error::custom("message position 0"));
+        }
+        if entries
+            .windows(2)
+            .any(|w| w[0].origin.server >= w[1].origin.server)
+        {
+            return Err(D::Error::custom(
+                "message positions not one per server in ascending order",
+            ));
+        }
+        Ok(MsgPositions(entries))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,7 +835,7 @@ mod wire {
         }
     }
 
-    /// The body of a digest frame of protocol 1 or 2 (`codec`).
+    /// The body of a digest frame of protocol 1, 2 or 3 (`codec`; 3 lays it out as 2).
     pub(super) fn encode_digest(d: &Digest, codec: Codec) -> Vec<u8> {
         match codec {
             Codec::V1 => encode(&out(d, |t| TopologyV1Out {
@@ -741,7 +852,7 @@ mod wire {
         }
     }
 
-    /// A digest frame's body of protocol 1 or 2 (`codec`).
+    /// A digest frame's body of protocol 1, 2 or 3 (`codec`; 3 lays it out as 2).
     pub(super) fn decode_digest(body: &[u8], codec: Codec) -> Result<Digest, FrameError> {
         let err = |e: ircu3_core::encoding::DecodeError| FrameError::Decode(e.0);
         Ok(match codec {
@@ -890,7 +1001,7 @@ pub struct SnapshotData {
 
 impl SnapshotData {
     /// The bytes a snapshot's chunks concatenate to, as protocol `version` lays them out (postcard in protocols 1
-    /// and 2).
+    /// to 3).
     /// A snapshot is encoded at the version the serving end encodes the link's frames at, and decoded at the version
     /// of its chunk frames.
     ///
@@ -898,7 +1009,7 @@ impl SnapshotData {
     /// If this build does not speak `version` (see [`Frame::encode_as`]).
     pub fn encode_as(&self, version: ProtocolVersion) -> Vec<u8> {
         match version.codec() {
-            Some(Codec::V1 | Codec::V2) => encode(self),
+            Some(Codec::V1 | Codec::V2 | Codec::V3) => encode(self),
             #[cfg(any(test, feature = "test-protocol"))]
             Some(Codec::TestNext) => encode(self),
             None => panic!("protocol {version} is not spoken by this build"),
@@ -908,7 +1019,9 @@ impl SnapshotData {
     /// The snapshot in `bytes`, received in chunk frames of protocol `version`.
     pub fn decode_as(bytes: &[u8], version: ProtocolVersion) -> Result<SnapshotData, FrameError> {
         match version.codec() {
-            Some(Codec::V1 | Codec::V2) => decode(bytes).map_err(|e| FrameError::Decode(e.0)),
+            Some(Codec::V1 | Codec::V2 | Codec::V3) => {
+                decode(bytes).map_err(|e| FrameError::Decode(e.0))
+            }
             #[cfg(any(test, feature = "test-protocol"))]
             Some(Codec::TestNext) => decode(bytes).map_err(|e| FrameError::Decode(e.0)),
             None => Err(FrameError::Unsupported(version.0)),
@@ -1046,7 +1159,7 @@ impl FrameDecoder {
     /// Ok(None) = needs more bytes. Check order: no version negotiated -> NotNegotiated; a version this build does
     /// not speak -> Unsupported; length > MAX -> FrameTooLarge (checked as soon as 4 bytes are present); length < 2
     /// -> Decode("frame too short"); version neither the link's nor the one it is switching to -> BadVersion; kind
-    /// not one of the version's (1..=13 in protocol 1) -> UnknownKind; body decode failure -> Decode. After an Err
+    /// not one of the version's (1..=13 in protocols 1 and 2, 1..=14 in 3) -> UnknownKind; body decode failure -> Decode. After an Err
     /// the decoder is poisoned (keeps returning it).
     ///
     /// Poisoning needs no extra state: on error the offending bytes stay at the head of the buffer,
@@ -1438,6 +1551,169 @@ mod tests {
         assert_eq!(
             dec.next_frame(),
             Ok(Some(Frame::Digest(digest_with_reports())))
+        );
+    }
+
+    /// Message stream positions of three servers: small and large ids, incarnations and positions.
+    fn positions() -> MsgPositions {
+        MsgPositions::new([
+            MsgPosition {
+                origin: origin(300, 1_767_225_600_000),
+                next: 70_000,
+            },
+            MsgPosition {
+                origin: origin(1, 2),
+                next: 5,
+            },
+            MsgPosition {
+                origin: origin(3, 4),
+                next: 1,
+            },
+        ])
+    }
+
+    /// Protocol 3 frames: protocol 2's, one per kind of [`all_frames`] and the digest whose topology has a version,
+    /// with kind 14 after them, with positions and without. A build that speaks protocol 3 must keep its encoding to
+    /// the byte.
+    const PROTOCOL_3_FRAMES: [&str; 17] = [
+        "000000200301010202010201020a030407010103040503ffffffff0f0103040901020103",
+        "0000000d0302010201e807000102000009",
+        "000000050303010201",
+        "000000930304020102040ae807010102de070001020202010402090001010203010101010205de070201020909090909090909090909090909090909090909090909090909090909090909010909090909090909090909090909090909090909090909090909090909090909000304040ae807010102de07000102020000000001d00f01020304050607082a0403010101010201020000",
+        "00000006030501020102",
+        "0000000403060300",
+        "00000009030703000103010203",
+        "0000000403080162",
+        "0000002f0309010204e80701010207b4240005236368616e010568656c6c6f010c2b64726166742f7265706c7905312d322d33",
+        "00000013030a01020703040b57484f495320616c696365",
+        "0000000d030b03040102070404000102ff",
+        "00000009030c03040101020911",
+        "00000005030d000102",
+        "00000004030d0102",
+        "000000d90304020102040ae807010102de070001020202010402090001010203010101010205de070201020909090909090909090909090909090909090909090909090909090909090909010909090909090909090909090909090909090909090909090909090909090909000304040ae807010102de07000102020000000001d00f01020304050607082a04030101010102010201030180d0eab6b733000002c080c6b6b7330100e0f7fcb6b73300040000010012436f6e6e656374696f6e20726566757365640ce0c2e4b6b733010c69726375332d76302e312e30",
+        "00000014030e03010205030401ac0280d0eab6b733f0a204",
+        "00000003030e00",
+    ];
+
+    #[test]
+    fn protocol_3_encodings_are_frozen() {
+        let mut frames = all_frames();
+        frames.push(Frame::Digest(digest_with_version()));
+        frames.push(Frame::MsgPositions(positions()));
+        frames.push(Frame::MsgPositions(MsgPositions::default()));
+        assert_eq!(frames.len(), PROTOCOL_3_FRAMES.len());
+        for (f, want) in frames.iter().zip(PROTOCOL_3_FRAMES) {
+            let bytes = f.encode_as(ProtocolVersion::V3);
+            assert_eq!(hex(&bytes), want, "{f:?}");
+            let mut dec = FrameDecoder::at(ProtocolVersion::V3);
+            dec.push(&bytes);
+            assert_eq!(dec.next_frame().as_ref(), Ok(&Some(f.clone())));
+        }
+        // Protocol 2's kinds keep protocol 2's bodies.
+        for (v3, v2) in PROTOCOL_3_FRAMES.iter().zip(PROTOCOL_2_FRAMES) {
+            assert_eq!(v3[..8], v2[..8]);
+            assert_eq!(&v3[8..10], "03");
+            assert_eq!(v3[10..], v2[10..]);
+        }
+    }
+
+    /// The positions frame's body: the entry count, then per entry the server, the incarnation and the position,
+    /// each a varint, in ascending server order.
+    #[test]
+    fn msg_positions_body_bytes() {
+        let bytes = encode(&positions());
+        let want = concat!("03", "010205", "030401", "ac02", "80d0eab6b733", "f0a204");
+        assert_eq!(hex(&bytes), want);
+        roundtrip(&positions());
+        assert_eq!(encode(&MsgPositions::default()), vec![0]);
+        // Three servers, about 4 bytes each with small numbers: a mesh of 50 servers with busy streams and
+        // timestamp incarnations takes well under 1 KiB.
+        let fifty = MsgPositions::new((1..=50).map(|s| MsgPosition {
+            origin: origin(s, 1_767_225_600_000 + u64::from(s)),
+            next: 1_000_000,
+        }));
+        assert_eq!(fifty.entries().len(), 50);
+        assert!(Frame::MsgPositions(fifty).encode().len() <= 50 * 11 + 8);
+    }
+
+    /// The sender keeps one entry per server, the newest incarnation's, and at most `MAX`; a lookup matches the
+    /// incarnation exactly.
+    #[test]
+    fn msg_positions_are_one_per_server_and_bounded() {
+        let p = MsgPositions::new([
+            MsgPosition {
+                origin: origin(2, 7),
+                next: 9,
+            },
+            MsgPosition {
+                origin: origin(2, 8),
+                next: 3,
+            },
+            MsgPosition {
+                origin: origin(2, 6),
+                next: 1,
+            },
+            MsgPosition {
+                origin: origin(1, 1),
+                next: 0,
+            },
+        ]);
+        assert_eq!(
+            p.entries(),
+            [MsgPosition {
+                origin: origin(2, 8),
+                next: 3
+            }]
+        );
+        assert_eq!(p.get(origin(2, 8)), Some(3));
+        assert_eq!(p.get(origin(2, 7)), None);
+        assert_eq!(p.get(origin(1, 1)), None);
+        let many = MsgPositions::new((0..=MsgPositions::MAX as u32).rev().map(|s| MsgPosition {
+            origin: origin(s, 1),
+            next: 1,
+        }));
+        assert_eq!(many.entries().len(), MsgPositions::MAX);
+        assert_eq!(many.entries()[0].origin.server, ServerId(0));
+        let json = serde_json::to_value(positions()).expect("json");
+        assert_eq!(
+            serde_json::from_value::<MsgPositions>(json).expect("handover"),
+            positions()
+        );
+    }
+
+    /// A positions frame with two entries of one server, out of order, a position 0 or more than `MAX` entries does
+    /// not decode.
+    #[test]
+    fn msg_positions_are_checked_on_decode() {
+        let entry = |s: u32, i: u64, n: u64| MsgPosition {
+            origin: origin(s, i),
+            next: n,
+        };
+        let bad: [Vec<MsgPosition>; 4] = [
+            vec![entry(2, 7, 1), entry(2, 8, 1)],
+            vec![entry(3, 1, 1), entry(2, 1, 1)],
+            vec![entry(2, 1, 0)],
+            (1..=MsgPositions::MAX as u32 + 1)
+                .map(|s| entry(s, 1, 1))
+                .collect(),
+        ];
+        for entries in bad {
+            let body = encode(&entries);
+            let mut dec = FrameDecoder::at(ProtocolVersion::V3);
+            dec.push(&raw(3, 14, &body));
+            assert!(
+                matches!(dec.next_frame(), Err(FrameError::Decode(_))),
+                "{entries:?}"
+            );
+        }
+        let most: Vec<MsgPosition> = (1..=MsgPositions::MAX as u32)
+            .map(|s| entry(s, 1, 1))
+            .collect();
+        let mut dec = FrameDecoder::at(ProtocolVersion::V3);
+        dec.push(&raw(3, 14, &encode(&most)));
+        assert_eq!(
+            dec.next_frame(),
+            Ok(Some(Frame::MsgPositions(MsgPositions::new(most))))
         );
     }
 
@@ -1869,9 +2145,9 @@ mod tests {
     }
 
     #[test]
-    fn this_build_speaks_protocols_1_and_2_and_has_a_codec_for_its_range() {
-        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion(2));
-        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion::V2);
+    fn this_build_speaks_protocols_1_to_3_and_has_a_codec_for_its_range() {
+        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion(3));
+        assert_eq!(ProtocolVersion::CURRENT, ProtocolVersion::V3);
         assert_eq!(ProtocolVersion::CURRENT.byte(), PROTOCOL_VERSION);
         let ProtocolRange { min, max } = ProtocolRange::BUILD;
         assert_eq!(min, ProtocolVersion::V1);
@@ -1880,10 +2156,13 @@ mod tests {
             assert!(ProtocolVersion(v).codec().is_some(), "{v}");
         }
         assert_eq!(ProtocolVersion(0).codec(), None);
-        assert_eq!(ProtocolVersion(4).codec(), None);
+        assert_eq!(ProtocolVersion(5).codec(), None);
         assert!(ProtocolRange::BUILD.contains(ProtocolVersion::V1));
         assert!(ProtocolRange::BUILD.contains(ProtocolVersion::V2));
+        assert!(ProtocolRange::BUILD.contains(ProtocolVersion::V3));
         assert!(!ProtocolRange::BUILD.contains(ProtocolVersion::TEST_NEXT));
+        assert!(!ProtocolVersion::V2.carries_msg_positions());
+        assert!(ProtocolVersion::V3.carries_msg_positions());
     }
 
     fn range(min: u16, max: u16) -> ProtocolRange {
@@ -2026,23 +2305,26 @@ mod tests {
         );
     }
 
-    /// Each version has its own encoding: protocol 2 adds a topology's version to protocol 1, the test protocol's
-    /// frames are protocol 2's with a marker, and a decoder accepts only the version it was set to.
+    /// Each version has its own encoding: protocol 2 adds a topology's version to protocol 1, protocol 3 lays out
+    /// protocol 2's kinds as 2 does, the test protocol's frames are protocol 3's with a marker, and a decoder accepts
+    /// only the version it was set to.
     #[test]
     fn frames_are_encoded_and_decoded_per_version() {
-        const VERSIONS: [ProtocolVersion; 3] = [
+        const VERSIONS: [ProtocolVersion; 4] = [
             ProtocolVersion::V1,
             ProtocolVersion::V2,
+            ProtocolVersion::V3,
             ProtocolVersion::TEST_NEXT,
         ];
         let mut frames = all_frames();
         frames.push(Frame::Digest(digest_with_reports()));
         for f in frames {
-            let [v1, v2, next] = VERSIONS.map(|v| f.encode_as(v));
-            assert_eq!(v2, f.encode());
-            assert_eq!((v1[4], v2[4], next[4]), (1, 2, 3));
+            let [v1, v2, v3, next] = VERSIONS.map(|v| f.encode_as(v));
+            assert_eq!(v3, f.encode());
+            assert_eq!((v1[4], v2[4], v3[4], next[4]), (1, 2, 3, 4));
+            assert_eq!(v3[5..], v2[5..]);
             assert_eq!(next.last(), Some(&TEST_NEXT_MARKER));
-            assert_eq!(next[5..next.len() - 1], v2[5..]);
+            assert_eq!(next[5..next.len() - 1], v3[5..]);
             // Protocol 2 differs only in a topology's version (here none: one byte, the option's tag).
             let topologies = match &f {
                 Frame::Digest(d) => d
@@ -2053,7 +2335,7 @@ mod tests {
                 _ => 0,
             };
             assert_eq!(v2.len(), v1.len() + topologies, "{f:?}");
-            for (bytes, v) in [&v1, &v2, &next].into_iter().zip(VERSIONS) {
+            for (bytes, v) in [&v1, &v2, &v3, &next].into_iter().zip(VERSIONS) {
                 for at in VERSIONS {
                     let mut dec = FrameDecoder::at(at);
                     dec.push(bytes);
@@ -2080,8 +2362,8 @@ mod tests {
             assert_eq!(SnapshotData::decode_as(&bytes, v), Ok(snapshot.clone()));
         }
         assert_eq!(
-            SnapshotData::decode_as(&[], ProtocolVersion(4)),
-            Err(FrameError::Unsupported(4))
+            SnapshotData::decode_as(&[], ProtocolVersion(5)),
+            Err(FrameError::Unsupported(5))
         );
     }
 
@@ -2112,7 +2394,7 @@ mod tests {
         assert_eq!(dec.next_frame(), Ok(None));
         // Back to the old version after the switch: refused.
         dec.push(&ack.encode());
-        assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(2)));
+        assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(3)));
         // Neither version while switching.
         let mut dec = FrameDecoder::new();
         dec.expect_switch(ProtocolVersion::TEST_NEXT);
@@ -2131,7 +2413,7 @@ mod tests {
         assert_eq!(copy, dec);
         // A decoder from a build without the field reads as not switching.
         let old: FrameDecoder =
-            serde_json::from_value(serde_json::json!({ "buf": [], "version": 2 })).expect("old");
+            serde_json::from_value(serde_json::json!({ "buf": [], "version": 3 })).expect("old");
         assert_eq!(old, FrameDecoder::new());
     }
 
@@ -2189,13 +2471,15 @@ mod tests {
         assert_eq!(encode(&unbranched), vec![3, 4, 0, 17]);
     }
 
-    /// Every kind is spoken in every version this build speaks; encoding at another version panics.
+    /// Every kind of protocol 1 is spoken in every version this build speaks, and kind 14 from protocol 3 on;
+    /// encoding at another version, or a kind at a version without it, panics.
     #[test]
     fn every_kind_is_spoken_in_every_version_of_the_build() {
         for g in all_frames() {
             for v in [
                 ProtocolVersion::V1,
                 ProtocolVersion::V2,
+                ProtocolVersion::V3,
                 ProtocolVersion::TEST_NEXT,
             ] {
                 let mut dec = FrameDecoder::at(v);
@@ -2203,9 +2487,19 @@ mod tests {
                 assert_eq!(dec.next_frame(), Ok(Some(g.clone())), "{g:?} at {v}");
             }
         }
+        let p = Frame::MsgPositions(positions());
+        for v in [ProtocolVersion::V3, ProtocolVersion::TEST_NEXT] {
+            let mut dec = FrameDecoder::at(v);
+            dec.push(&p.encode_as(v));
+            assert_eq!(dec.next_frame(), Ok(Some(p.clone())), "at {v}");
+        }
+        for v in [ProtocolVersion::V1, ProtocolVersion::V2] {
+            let r = std::panic::catch_unwind(|| p.encode_as(v));
+            assert!(r.is_err(), "protocol {v} has no kind 14");
+        }
         let f = Frame::Echo(echo());
-        let r = std::panic::catch_unwind(|| f.encode_as(ProtocolVersion(4)));
-        assert!(r.is_err(), "protocol 4 is not spoken");
+        let r = std::panic::catch_unwind(|| f.encode_as(ProtocolVersion(5)));
+        assert!(r.is_err(), "protocol 5 is not spoken");
     }
 
     fn query() -> QueryFrame {
@@ -2364,9 +2658,9 @@ mod tests {
             origin: origin(1, 2),
             seq: 3,
         });
-        assert_eq!(f.encode(), vec![0, 0, 0, 5, 2, 3, 1, 2, 3]);
+        assert_eq!(f.encode(), vec![0, 0, 0, 5, 3, 3, 1, 2, 3]);
         let f = Frame::Bye(Bye { reason: "x".into() });
-        assert_eq!(f.encode(), vec![0, 0, 0, 4, 2, 8, 1, b'x']);
+        assert_eq!(f.encode(), vec![0, 0, 0, 4, 3, 8, 1, b'x']);
         // Body is the inner struct, not the enum: matches the body encoding exactly.
         for f in all_frames() {
             let bytes = f.encode();
@@ -2470,7 +2764,7 @@ mod tests {
     #[test]
     fn bad_version_rejected() {
         // Any version but the negotiated one: another protocol, and 0 (the preamble's).
-        for version in [0, 1, 3, 4, 5, 6] {
+        for version in [0, 1, 2, 4, 5, 6] {
             let mut dec = FrameDecoder::new();
             dec.push(&raw(version, 8, &[1, b'x']));
             assert_eq!(dec.next_frame(), Err(FrameError::BadVersion(version)));
@@ -2486,10 +2780,16 @@ mod tests {
 
     #[test]
     fn unknown_kind_rejected() {
-        for kind in [0, 14, 255] {
+        for kind in [0, 15, 255] {
             let mut dec = FrameDecoder::new();
             dec.push(&raw(PROTOCOL_VERSION, kind, &[1, b'x']));
             assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(kind)));
+        }
+        // Kind 14 is protocol 3's: protocols 1 and 2 do not know it.
+        for version in [ProtocolVersion::V1, ProtocolVersion::V2] {
+            let mut dec = FrameDecoder::at(version);
+            dec.push(&raw(version.byte(), 14, &[0]));
+            assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(14)));
         }
     }
 
@@ -2508,7 +2808,7 @@ mod tests {
     #[test]
     fn empty_body_is_decode_error() {
         // Header only: every body except an empty struct needs bytes.
-        for kind in 1..=13 {
+        for kind in 1..=14 {
             let mut dec = FrameDecoder::new();
             dec.push(&raw(PROTOCOL_VERSION, kind, &[]));
             assert!(
@@ -2550,15 +2850,15 @@ mod tests {
         let good = Frame::Bye(Bye { reason: "x".into() }).encode();
         let mut dec = FrameDecoder::new();
         dec.push(&good);
-        dec.push(&raw(PROTOCOL_VERSION, 14, &[0]));
+        dec.push(&raw(PROTOCOL_VERSION, 15, &[0]));
         dec.push(&good);
         assert_eq!(
             dec.next_frame(),
             Ok(Some(Frame::Bye(Bye { reason: "x".into() })))
         );
-        assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(14)));
+        assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(15)));
         dec.push(&good);
-        assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(14)));
-        assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(14)));
+        assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(15)));
+        assert_eq!(dec.next_frame(), Err(FrameError::UnknownKind(15)));
     }
 }
