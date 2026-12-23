@@ -1101,9 +1101,10 @@ impl Server {
                 && c.conn.session == Some(m.from)
                 && c.conn.caps().has(Cap::EchoMessage)
         };
-        // A member of this server that a later event of the node call that released the message removed from the
-        // channel (a `KICK`) or whose status it changed gets the message as it was a member then (at the message's
-        // place, the state has its membership then).
+        // A member of this server whose status a later event of the node call that released the message changed gets
+        // the message with its status then (at the message's place, the state has its membership then). One that such
+        // an event removed from the channel (a `KICK`) gets it only while still shown the channel: this delivery comes
+        // after the views, and a message after the `KICK` that took it out is one IRCu never sends.
         let members_then = q
             .at_release
             .as_ref()
@@ -1125,10 +1126,7 @@ impl Server {
                             if !member_recipient(state, m.kind, to, then) {
                                 return None;
                             }
-                            shown
-                                .map(|s| s.name.clone())
-                                .or_else(|| state.channels.get(key).map(|ch| ch.name.clone()))
-                                .unwrap_or_else(|| key.clone())
+                            shown?.name.clone()
                         }
                         None => {
                             if !channel_recipient(state, m.kind, key, to) {

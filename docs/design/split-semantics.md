@@ -731,9 +731,11 @@ kicked right behind a message still gets it, as in IRCu.
   shown the channel then, resolved against the state then (`Output::Deliver::before`, `Queued::step`). So a client
   kicked right behind a message reads the message and then the `KICK`, and nothing sent after the `KICK`, also if it
   rejoined before the flush; a message before a `NICK` carries the old prefix and comes before the `NICK`. A flush
-  that shows the net change (a heal, a split, a burst) delivers after the views: a sender the state still has is
-  rendered from the state (after a `NICK` the new prefix), and a client that was a member when the message was
-  released gets it with its status then (a `KICK` behind the message, a `WALLCHOPS` before a deop), after the `KICK`.
+  that shows the net change (a heal, a split, a burst, a rewind) delivers after the views: a sender the state still
+  has is rendered from the state (after a `NICK` the new prefix), and a client that was a member when the message was
+  released and is still shown the channel gets it with its status then (a `WALLCHOPS` before a deop). One a `KICK`
+  behind the message took out was shown the `KICK` already and does not get it: a channel line after the `KICK` that
+  removed the client is one IRCu never sends.
 - **Other targets.** A private message targets a session, so a later rename of the target does not matter. `+n` and
   `+m` are checked where the message is sent: a message that the sender's server accepted before its `PART` is
   delivered, and one sent after a `PART` to a `+n` channel never left that server.

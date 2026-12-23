@@ -251,3 +251,72 @@ fn a_wallchops_before_a_deop_reaches_the_operator() {
         "{lines:?}"
     );
 }
+
+/// `TOPIC` lines enough for a flush to show the net change of the batch they end (`MAX_VIEW_STEPS`), as a flush does
+/// after a rewind, a heal or a burst.
+fn past_the_view_steps() -> String {
+    (0..=crate::server::MAX_VIEW_STEPS)
+        .map(|i| format!("TOPIC #c :t{i}\r\n"))
+        .collect()
+}
+
+/// The kick of a recipient right behind the message in a flush that shows the net change: the views come first, so
+/// bob is shown the `KICK` before any delivery, and the message after it would be one IRCu never sends (a server
+/// relays a channel line to the members it has when it reads it). He does not get it; a member still shown the channel
+/// does.
+#[test]
+fn a_kick_of_the_recipient_in_a_net_change_flush_never_delivers_after_it() {
+    let mut m = Mesh::new(2);
+    let (alice, bob) = alice_and_bob(&mut m);
+    let carol = m.plain(1, "198.51.100.3", "carol");
+    m.paused.clear();
+    m.send(carol, "JOIN #c\r\n");
+    m.run(300);
+    m.take(bob);
+    m.take(carol);
+    m.pause(0, 1);
+    let batch = format!(
+        "PRIVMSG #c :before\r\nKICK #c bob :out\r\n{}",
+        past_the_view_steps()
+    );
+    m.send(alice, &batch);
+    resume_as_one_batch(&mut m, 0, 1);
+    let lines = m.take(bob);
+    let kick = lines.iter().position(|l| l.contains(" KICK #c bob :out"));
+    assert!(kick.is_some(), "{lines:?}");
+    assert!(
+        !has(&lines, "PRIVMSG #c :before"),
+        "the message after the KICK that took bob out: {lines:?}"
+    );
+    let lines = m.take(carol);
+    assert!(
+        has(&lines, ":alice!alice@198.51.100.1 PRIVMSG #c :before"),
+        "{lines:?}"
+    );
+    let last = crate::server::MAX_VIEW_STEPS;
+    assert!(has(&lines, &format!("TOPIC #c :t{last}")), "{lines:?}");
+}
+
+/// A WALLCHOPS before a deop in a flush that shows the net change: the operator, still shown the channel, gets it with
+/// its status at the message's place.
+#[test]
+fn a_wallchops_before_a_deop_in_a_net_change_flush_reaches_the_operator() {
+    let mut m = Mesh::new(2);
+    let (alice, bob) = alice_and_bob(&mut m);
+    m.paused.clear();
+    m.send(alice, "MODE #c +o bob\r\n");
+    m.run(300);
+    m.take(bob);
+    m.pause(0, 1);
+    let batch = format!(
+        "WALLCHOPS #c :ops\r\nMODE #c -o bob\r\n{}",
+        past_the_view_steps()
+    );
+    m.send(alice, &batch);
+    resume_as_one_batch(&mut m, 0, 1);
+    let lines = m.take(bob);
+    assert!(
+        has(&lines, ":alice!alice@198.51.100.1 NOTICE @#c :@ ops"),
+        "{lines:?}"
+    );
+}

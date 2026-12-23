@@ -51,8 +51,10 @@
 //!   was sent before the `KICK`, ahead of it, and nothing sent after it, also if it rejoined before the flush. A flush
 //!   that shows the net change delivers after the views, from the views as then shown: while such a flush is deferred
 //!   (settling, not Ready) a client that joins the channel before the flush receives the message and one that left
-//!   does not, unless a later event of the node call that released the message removed it (a `KICK` right behind the
-//!   message): it was a member at the message's place, and gets it with its status then.
+//!   does not, also when a later event of the node call that released the message removed it (a `KICK` right behind
+//!   the message): it was already shown that `KICK`, and IRCu never sends a channel line after it. A member a later
+//!   event of that call left in the channel gets the message with its status at the message's place (a `WALLCHOPS`
+//!   before a deop).
 //! - **Invites**: a `ChannelInvite`, a service member's `ServiceAct::Invite` or a P10 user's `P10Op::Invite` in
 //!   `StateChanged.inserted` whose target is a local client and that apply let through (the target is in the channel's
 //!   invite list) is rendered `:inviter INVITE <target> :<#chan>` after the deliveries,
