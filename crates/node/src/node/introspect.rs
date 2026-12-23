@@ -120,6 +120,8 @@ impl Node {
                 established: l.hello.is_some(),
                 protocol: l.send_version().map(|v| v.0),
                 established_ms: l.established_wall_ms.filter(|_| l.hello.is_some()),
+                synced_ms: l.stages.synced_from_ms.filter(|_| l.hello.is_some()),
+                peer_synced_ms: l.stages.synced_to_ms.filter(|_| l.hello.is_some()),
             })
             .collect()
     }

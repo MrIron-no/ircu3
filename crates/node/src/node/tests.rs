@@ -845,6 +845,8 @@ struct Mesh {
     parked: Vec<(usize, usize, LinkId, Vec<u8>)>,
     /// Per node: every `HeldMessagesDropped` output, in order.
     held_dropped: Vec<Vec<Output>>,
+    /// Per node: every operator note (`Node::take_mesh_notes`), in order.
+    notes: Vec<Vec<MeshNote>>,
 }
 
 impl Mesh {
@@ -896,6 +898,7 @@ impl Mesh {
             paused: BTreeSet::new(),
             parked: Vec::new(),
             held_dropped: vec![Vec::new(); n],
+            notes: vec![Vec::new(); n],
         };
         for (k, &(a, b)) in edges.iter().enumerate() {
             let (la, lb) = (LinkId(k as u64 * 2), LinkId(k as u64 * 2 + 1));
@@ -911,6 +914,8 @@ impl Mesh {
     }
 
     fn absorb(&mut self, from: usize, out: Vec<Output>) {
+        let notes = self.nodes[from].take_mesh_notes();
+        self.notes[from].extend(notes);
         for o in out {
             match o {
                 Output::Send { link, data } => {
@@ -1655,6 +1660,8 @@ mod rules;
 mod split;
 
 mod soft_split;
+
+mod link_stages;
 
 mod stage2;
 

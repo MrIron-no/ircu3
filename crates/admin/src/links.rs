@@ -934,6 +934,8 @@ mod tests {
                     state: LinkState::Established,
                     protocol: Some(4),
                     established_ms: None,
+                    synced_ms: None,
+                    peer_synced_ms: None,
                 })
                 .collect(),
             reachable: all.clone(),

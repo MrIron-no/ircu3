@@ -166,8 +166,13 @@ IRCu's notice masks and texts are used wherever IRCu has one. Differences:
 - `connexit_notices` (IRCu's `CONNEXIT_NOTICES`) is off by default; with it on, the `Client connecting` text has no
   connection class and no P10 numeric.
 - Three operator-only snomask bits are added and belong to no default mask: `SNO_NICKCHG` (nick changes of every
-  visible user), `SNO_REMOTECONNEXIT` (clients connecting and exiting on other servers) and `SNO_MESH` (`Partition: …`
-  and `Merge: …`).
+  visible user), `SNO_REMOTECONNEXIT` (clients connecting and exiting on other servers) and `SNO_MESH` (details of the
+  mesh links' stages, restarted servers and network config versions).
+- Mesh links have their own notices instead of IRCu's server link lines: `Link with <server> established.` on
+  `SNO_OLDSNO` (IRCu's `server_estab` text), and on `SNO_NETWORK` a refused handshake, a link closed with its reason,
+  `Synced from <server>: <n> events in <t> s.` (where IRCu says `Completed net.burst from <server>.`), this server
+  becoming ready or no longer ready, and `Partition: …` and `Merge: …`
+  ([Server notices of mesh links](operating.md#server-notices-of-mesh-links)).
 
 ## Opt-in extras
 

@@ -10,7 +10,7 @@ How to configure, run, upgrade and try out an ircu3 server. To install one for t
 - [Build and test](#build-and-test)
 - [Configuring a server (`node.toml`)](#configuring-a-server-nodetoml)
   - [Naming servers](#naming-servers) · [Mesh links and dial addresses](#mesh-links-and-dial-addresses) · [Pinning a member's certificate or key](#pinning-a-members-certificate-or-key) · [Member addresses](#member-addresses) · [Startup checks](#startup-checks) · [Accounts](#accounts) · [Connection limits](#connection-limits) · [Client listeners: WebSocket and proxies](#client-listeners-websocket-and-proxies-port) · [DNS, ident and WebIRC](#dns-ident-and-webirc) · [Operators](#operators) ·
-    [Admin API](#admin-api) · [Metrics (Prometheus)](#metrics-prometheus) · [Files](#files) · [Client certificate](#client-certificate)
+    [Server notices of mesh links](#server-notices-of-mesh-links) · [Admin API](#admin-api) · [Metrics (Prometheus)](#metrics-prometheus) · [Files](#files) · [Client certificate](#client-certificate)
 - [P10 gateway (`ircu3-gateway`)](#p10-gateway-ircu3-gateway): see [gateway.md](gateway.md)
 - [Network config and membership changes (`network.toml`)](#network-config-and-membership-changes-networktoml)
   - [Editing the running config: export, diff and lost updates](#editing-the-running-config-export-diff-and-lost-updates) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
@@ -580,9 +580,50 @@ need `"network"`). Services may grant any class with a SASL login (the policy se
 logs in only. Server notices are
 `:<server> NOTICE * :*** Notice -- <text>` to the local clients whose mask asks for them
 (`MODE <nick> +s <mask>`, `+<bits>` to add, `-<bits>` to remove; IRCu's bits, plus ircu3's
-`262144` nick changes, `524288` other servers' clients and `1048576` mesh events). Each server
+`262144` nick changes, `524288` other servers' clients and `1048576` mesh details, see
+[Server notices of mesh links](#server-notices-of-mesh-links)). Each server
 derives them from what it sees; none travel the mesh. Operator status is replicated (it
 survives a hot reload and follows a migrating Hydra session).
+
+### Server notices of mesh links
+
+Each server tells its own operators how its mesh links progress, from what its node sees; like IRCu's
+`sendto_opmask_butone`, none of these notices crosses the mesh. The lines that matter in daily operation are on
+the default masks: `SNO_NETWORK` (`1024`, in every `+s` without a mask) and `SNO_OLDSNO` (`1`, in an operator's
+default). The details are on ircu3's opt-in `SNO_MESH` (`1048576`, operators only: `MODE <nick> +s +1048576`).
+
+| Stage | Mask | Example |
+|---|---|---|
+| A link refused before its handshake completed (no common protocol version, a Hello from another server than the certificate's, a hold-down, a Hello timeout, the connection lost during the handshake) | `SNO_NETWORK` | `Link with hub2.example.net refused: hello timeout.` |
+| The handshake completed (the peer's Hello was accepted) | `SNO_OLDSNO` | `Link with hub2.example.net established.` |
+| The same, with the protocol version the link speaks, the peer's active rules version, and whether the peer is ready or still joining | `SNO_MESH` | `Handshake with hub2.example.net complete: protocol 2, rules 1, hub2.example.net is ready.` |
+| This server holds everything the peer held at the handshake: the events it lacked then, and the time since the handshake (the mesh's counterpart of IRCu's `Completed net.burst from <server>.`) | `SNO_NETWORK` | `Synced from hub2.example.net: 1842 events in 0.6 s.` |
+| The peer holds everything this server replayed to it at the handshake | `SNO_MESH` | `hub2.example.net synced from us: 12 events in 0.7 s.` |
+| The link moved to another mesh protocol version without being dropped (after a hot upgrade of both ends) | `SNO_MESH` | `Link with hub2.example.net now on protocol 3.` |
+| The established link went down, with the reason when this server closed it (`Ping timeout`, `peer not keeping up`, `superseded by a new link`, `link dropped by operator`, `peer bye: shutdown`, …); without one when the connection was lost | `SNO_NETWORK` | `Link with hub2.example.net closed: Ping timeout.` |
+| This server became ready (it serves clients on the network's state), after a start, a rejoin or a snapshot adopted | `SNO_NETWORK` | `This server is ready: joined with 2 linked servers in 2.3 s.` |
+| The same, when no ready server answered in time and it started the network on its own | `SNO_NETWORK` | `This server is ready: no ready server answered, started on its own in 5.0 s.` |
+| This server stopped being ready: it rejoins (a genesis that met a network ahead of it), adopts a snapshot, or halted | `SNO_NETWORK` | `This server is no longer ready: halted: removed from network.` |
+| The branch lost servers (a `Partition`) or merged with another (a `Merge`) | `SNO_NETWORK` | `Partition: this branch continues with hub1.example.net leaf1.example.net` |
+
+Each link stage is noticed once per link: a new link to the same peer starts over. A link with nothing to catch up
+on is synced both ways right after its handshake (`0 events`). "Synced from" counts the peer's events this server
+lacked, as a joining server's join target counts them (events of another branch only once a `Merge` places them on
+this one); "synced from us" counts the events this server replayed to the peer and comes once the peer acked the last
+of them, or its beacons show it holds everything up to them (a joining peer only once it is ready). Clients register
+only once a server is ready, so the readiness lines are also written to the server's log (target `ircu3::log`). A
+config halt keeps its own notice on `SNO_OLDSNO` ([Network config notices](#network-config-and-membership-changes-networktoml)).
+
+A link that keeps failing does not flood `SNO_NETWORK`: per peer, at most one refused or closed line a minute. Those
+within the minute are held back and counted, and the next one shown tells how many: `Link with hub2.example.net
+closed: Ping timeout. (3 more in the last 75 s)`. While lines are held back, the same peer's other link lines are
+held back too, until the minute is over, so a link that comes and goes shows one close and then nothing until it
+settles. Flap damping limits how often such a link can come back at all ([Netsplits](#netsplits)). The P10 gateway
+keeps IRCu's own texts for its P10 link: `Completed net.burst from <server>.` and `<server> acknowledged end of
+net.burst.` (`SNO_NETWORK`), on every server ([gateway.md](gateway.md)).
+
+`/summary` has the same stages per link: `links[].synced_ms` (when this server synced from the peer) and
+`links[].peer_synced_ms` (when the peer synced from it), wall times in ms, `null` before.
 
 ### Admin API
 
@@ -2040,7 +2081,7 @@ Clients see splits and merges as on IRCu ([docs/design/split-semantics.md](desig
   before the split merges both sides' changes. A nick taken on both sides during the split: the older claim stays,
   the other client gets `436` and `ERROR :Closing Link: nick by *.<net> (Killed (*.<net> (overruled by older
   nick)))`, and everyone else sees it quit with that reason. A netjoin may queue up to twice a client's SendQ.
-- **Operators** see the mesh's `Partition: …` and `Merge: …` notices (`SNO_MESH`) at stage 1 and its heal, `Net
+- **Operators** see the mesh's `Partition: …` and `Merge: …` notices (`SNO_NETWORK`) at stage 1 and its heal, `Net
   break: <this server> <server> (no longer visible)` (`SNO_NETWORK`) at the `Netsplit`, and `Net junction` when a
   server is first seen linked. `/summary` and `/state` list the servers of a soft split as `soft_split: [{server,
   since_ms, netsplit_in_ms}]` (`since_ms`: wall time of the `Partition`; `netsplit_in_ms`: the countdown to the
@@ -2120,7 +2161,7 @@ What users and operators see, by how long a server is silent (defaults):
 |---|---|---|---|
 | under 2 s | nothing | nothing | nothing; W trails by the lag |
 | 2 s | nothing | nothing | beacons stop counting (unreachable) |
-| about 4 s | nothing: its users stay shown, their messages wait | `Partition: …` (`SNO_MESH`); `soft_split` in `/summary` with `netsplit_in_ms` | stage 1: `Partition`, Hydra promotes, W and checkpoints move on; probe dials from 4 s |
+| about 4 s | nothing: its users stay shown, their messages wait | `Partition: …` (`SNO_NETWORK`); `soft_split` in `/summary` with `netsplit_in_ms` | stage 1: `Partition`, Hydra promotes, W and checkpoints move on; probe dials from 4 s |
 | back before 180 s | its users' held messages arrive in order | `Merge: …` | heal (Merge), later heals of a flapping server held 15 s, 30 s, … |
 | 180 s | `QUIT :*.net *.split` of its users | `Net break` (`SNO_NETWORK`) | stage 2: `Netsplit`; its links close ("Ping timeout") |
 | back after 180 s | netjoin (`JOIN`, `MODE +ov`) | `Net junction` | heal (Merge) |

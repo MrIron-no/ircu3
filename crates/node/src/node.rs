@@ -249,6 +249,12 @@ pub struct Node {
     changes: Changes,
     /// Scratch, drained at the end of `handle`.
     out: Vec<Output>,
+    /// Since when (monotonic ns) the node is not ready, after it was (`node/stages.rs`); `None`: since it started.
+    #[serde(default)]
+    unready_since_mono_ns: Option<u64>,
+    /// The operator notes of the current `handle` call (`Node::take_mesh_notes`), reset at its start.
+    #[serde(skip)]
+    notes: Vec<stages::MeshNote>,
 }
 
 /// What the current `handle` call did to the state.
@@ -301,6 +307,9 @@ struct Link {
     /// In-band renegotiation of the link's protocol version (`node/renegotiation.rs`).
     #[serde(default)]
     renegotiation: renegotiation::Renegotiation,
+    /// The link's stages for operators (`node/stages.rs`).
+    #[serde(default)]
+    stages: stages::LinkStages,
 }
 
 impl Link {
@@ -546,6 +555,8 @@ impl Node {
             at_release: BTreeMap::new(),
             changes: Changes::default(),
             out: Vec::new(),
+            unready_since_mono_ns: None,
+            notes: Vec::new(),
         };
         node.refresh_shown();
         let out = vec![
@@ -564,10 +575,12 @@ impl Node {
     pub fn handle(&mut self, now: Time, input: Input) -> Vec<Output> {
         self.now = now;
         self.changes = Changes::default();
+        self.notes.clear();
         // A log decoded from a handover blob carries no derived indexes: rebuilt at the first input (a size check
         // per state after that).
         self.log.sync_derived();
         let phase_before = self.phase;
+        let halted_before = self.halted.is_some();
         // Addendum B: what ends the idle back-off (ingested and created events are checked below).
         let active = matches!(
             input,
@@ -582,6 +595,7 @@ impl Node {
             Input::LinkDown { link } => {
                 if let Some(l) = self.links.remove(&link) {
                     self.note_link_gone(&l);
+                    self.note_link_closed(&l, None);
                 }
                 self.delivery.on_link_down(link);
                 self.rebase.on_link_down(link);
@@ -652,6 +666,7 @@ impl Node {
         }
         self.note_hub_lease();
         self.notify_state_change(phase_before);
+        self.note_stages(phase_before, halted_before);
         // After `StateChanged`, so a client sees the state a message depends on (e.g. its
         // sender's JOIN) before the message itself. This one call covers every point design
         // §4.1 names (after an offer, after each ingest batch, every tick).
@@ -873,6 +888,7 @@ mod rebuild;
 mod renegotiation;
 mod resume;
 mod service;
+mod stages;
 mod tick;
 mod visibility;
 
@@ -888,6 +904,7 @@ pub use p10::{
 pub use parity::ParityRefusal;
 pub use resume::ResumeRefusal;
 pub use service::{INVALID_ACCOUNT_REFUSED, SERVER_BURST_JOIN_REFUSED, SERVER_INVITE_REFUSED};
+pub use stages::MeshNote;
 
 #[cfg(test)]
 mod tests;

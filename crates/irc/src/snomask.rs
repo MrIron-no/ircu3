@@ -53,8 +53,8 @@ pub const SNO_NICKCHG: u32 = 0x40000;
 /// ircu3: other servers' clients connecting and exiting and gaining or losing operator status, and any client losing
 /// it, as this node sees them (IRCu's `SNO_CONNEXIT` and its `OPER` notice are local only).
 pub const SNO_REMOTECONNEXIT: u32 = 0x80000;
-/// ircu3: mesh diagnostics: links of this node, partitions and merges, restarted servers, network config versions,
-/// rules activations.
+/// ircu3: mesh details: the handshake and sync stages of this node's links beyond those on [`SNO_NETWORK`] and
+/// [`SNO_OLDSNO`], protocol switches, restarted servers, network config versions.
 pub const SNO_MESH: u32 = 0x100000;
 
 /// IRCu's `SNO_ALL` (without DEBUGMODE) plus ircu3's bits.
@@ -326,17 +326,102 @@ pub mod text {
         format!("Net break: {uplink} {server} ({reason})")
     }
 
-    /// IRCu `server_estab` (`SNO_OLDSNO` there, `SNO_MESH` here): a link of this node came up.
+    /// IRCu `server_estab` (`SNO_OLDSNO`): the handshake of a link of this node completed (the peer's Hello was
+    /// accepted).
     pub fn link_established(server: &str) -> String {
         format!("Link with {server} established.")
     }
 
-    /// ircu3 (`SNO_MESH`): a link of this node went down.
-    pub fn link_closed(server: &str) -> String {
-        format!("Link with {server} closed.")
+    /// ircu3 (`SNO_MESH`): the handshake details of a link that was just established: the protocol version it speaks,
+    /// the peer's active rules version, and whether the peer is ready or still joining.
+    pub fn link_handshake(server: &str, protocol: u16, rules: u16, ready: bool) -> String {
+        let state = if ready { "ready" } else { "joining" };
+        format!(
+            "Handshake with {server} complete: protocol {protocol}, rules {rules}, {server} is {state}."
+        )
     }
 
-    /// ircu3 (`SNO_MESH`): a `Partition` left this branch with `servers`.
+    /// ircu3 (`SNO_NETWORK`): a link of this node was refused or closed before its handshake completed.
+    pub fn link_refused(server: &str, reason: &str) -> String {
+        format!("Link with {server} refused: {reason}.")
+    }
+
+    /// ircu3 (`SNO_NETWORK`): an established link of this node went down, with the reason this server closed it
+    /// for (none when the connection was reported gone).
+    pub fn link_closed(server: &str, reason: Option<&str>) -> String {
+        match reason {
+            Some(reason) => format!("Link with {server} closed: {reason}."),
+            None => format!("Link with {server} closed."),
+        }
+    }
+
+    /// ircu3 (`SNO_NETWORK`, the mesh's counterpart of IRCu's `Completed net.burst from <server>.`): this server holds
+    /// everything `server` held when their link was established: `events` it lacked then, `ms` after the handshake.
+    pub fn synced_from(server: &str, events: u64, ms: u64) -> String {
+        format!(
+            "Synced from {server}: {} in {}.",
+            count(events, "event"),
+            secs(ms)
+        )
+    }
+
+    /// ircu3 (`SNO_MESH`): `server` holds the `events` this server replayed to it at the handshake, `ms` after it.
+    pub fn synced_to(server: &str, events: u64, ms: u64) -> String {
+        format!(
+            "{server} synced from us: {} in {}.",
+            count(events, "event"),
+            secs(ms)
+        )
+    }
+
+    /// ircu3 (`SNO_MESH`): an established link moved to another mesh protocol version without being dropped.
+    pub fn link_protocol(server: &str, protocol: u16) -> String {
+        format!("Link with {server} now on protocol {protocol}.")
+    }
+
+    /// ircu3 (`SNO_NETWORK`): this server became ready (it serves clients on the network's state), `ms` after it
+    /// started or stopped being ready: joined over established links to `servers` servers, or, `alone`, started on
+    /// its own log as no ready server answered in time.
+    pub fn server_ready(servers: u64, ms: u64, alone: bool) -> String {
+        if alone {
+            format!(
+                "This server is ready: no ready server answered, started on its own in {}.",
+                secs(ms)
+            )
+        } else {
+            format!(
+                "This server is ready: joined with {} in {}.",
+                count(servers, "linked server"),
+                secs(ms)
+            )
+        }
+    }
+
+    /// ircu3 (`SNO_NETWORK`): this server stopped being ready (it rejoins, adopts a snapshot, or halted).
+    pub fn server_not_ready(reason: &str) -> String {
+        format!("This server is no longer ready: {reason}.")
+    }
+
+    /// The tail of a link line after `held` lines for the same server were held back in the last `ms`.
+    pub fn held_back(held: u32, ms: u64) -> String {
+        format!(" ({held} more in the last {} s)", ms.div_ceil(1000))
+    }
+
+    /// `n` and `what`, plural unless one.
+    fn count(n: u64, what: &str) -> String {
+        if n == 1 {
+            format!("1 {what}")
+        } else {
+            format!("{n} {what}s")
+        }
+    }
+
+    /// `ms` as seconds with one decimal: `0.6 s`.
+    fn secs(ms: u64) -> String {
+        format!("{}.{} s", ms / 1000, ms % 1000 / 100)
+    }
+
+    /// ircu3 (`SNO_NETWORK`): a `Partition` left this branch with `servers`.
     pub fn partition(servers: &[String]) -> String {
         format!(
             "Partition: this branch continues with {}",
@@ -344,7 +429,7 @@ pub mod text {
         )
     }
 
-    /// ircu3 (`SNO_MESH`): a `Merge` joined branches; this one now spans `servers`.
+    /// ircu3 (`SNO_NETWORK`): a `Merge` joined branches; this one now spans `servers`.
     pub fn merge(servers: &[String]) -> String {
         format!("Merge: this branch now spans {}", servers.join(" "))
     }

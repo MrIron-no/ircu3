@@ -123,7 +123,7 @@ impl Server {
         }
         self.check_ready();
         self.notice_config(config);
-        self.observe_links();
+        self.notice_mesh_notes();
         for (message, before) in delivered {
             // Released before an event of this call (`before`), else after all of them.
             let kept = self.step_events.len();

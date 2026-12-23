@@ -648,7 +648,7 @@ By how long a server X has been silent, with the defaults:
 | --- | --- | --- | --- |
 | under 2 s | Nothing. | Nothing. | Nothing; W trails by the lag. |
 | 2 s | Nothing. | Nothing. | X's beacons stop counting. |
-| about 4 s | Nothing. X's users stay shown, messages from them wait. | A `Partition` notice (`SNO_MESH`); X appears in `soft_split` in `/summary` and `/state` with a countdown to its `Netsplit`. | Stage 1: `Partition`; W, checkpoints and Hydra promotions go on; probe dials from 4 s. |
+| about 4 s | Nothing. X's users stay shown, messages from them wait. | A `Partition` notice (`SNO_NETWORK`); X appears in `soft_split` in `/summary` and `/state` with a countdown to its `Netsplit`. | Stage 1: `Partition`; W, checkpoints and Hydra promotions go on; probe dials from 4 s. |
 | X back before 180 s | Held messages arrive in order after the state they depend on; changes made to its users meanwhile show as `NICK`, `MODE`, `KICK`. No `QUIT`, no `JOIN`. | A `Merge` notice. | Heal, damped to 15 s, 30 s, ... if it keeps happening. |
 | 180 s, or at once after a clean shutdown | `QUIT :*.net *.split` for X's users. | `Net break` (`SNO_NETWORK`). | Stage 2: `Netsplit`; X's links close ("Ping timeout") if still open. |
 | X back after the `Netsplit` | A netjoin: `JOIN`s and server `MODE +o`/`+v`; Net Riders kicked, collisions killed. | `Net junction`. | Heal. |

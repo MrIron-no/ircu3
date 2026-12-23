@@ -208,6 +208,8 @@ fn snapshot() -> NodeSnapshot {
         established: true,
         protocol: Some(3),
         established_ms: None,
+        synced_ms: None,
+        peer_synced_ms: None,
     }];
     s.reachable = vec![ServerId(2), ServerId(4)];
     s.majority = true;

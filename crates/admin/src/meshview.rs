@@ -753,6 +753,8 @@ mod tests {
             state,
             protocol: (state == LinkState::Established).then_some(3),
             established_ms: None,
+            synced_ms: None,
+            peer_synced_ms: None,
         }
     }
 

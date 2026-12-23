@@ -113,6 +113,7 @@ mod flood;
 pub(crate) mod handover;
 mod hydra;
 mod label;
+mod link_notices;
 pub(crate) mod local_stats;
 mod lookup;
 pub(crate) mod monitor;
@@ -961,6 +962,9 @@ pub struct Server {
     /// a client's modes change or a client goes.
     #[serde(skip)]
     listeners: Option<bool>,
+    /// Per peer, the link lines held back on `SNO_NETWORK` (`server/link_notices.rs`).
+    #[serde(skip)]
+    link_quiet: BTreeMap<ServerId, link_notices::Quiet>,
     /// Hydra bookkeeping of this server (`server/hydra.rs`): the token seed, counters and attach rates.
     #[serde(default)]
     hydra: hydra::HydraState,
@@ -1089,6 +1093,7 @@ impl Server {
             seen: notices::MeshSeen::default(),
             config_seen,
             listeners: None,
+            link_quiet: BTreeMap::new(),
             hydra: hydra::HydraState::default(),
             resumes: resume::ResumeServer::default(),
             auth_failures: Default::default(),

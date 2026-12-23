@@ -160,3 +160,61 @@ fn network_config_change_texts() {
         "Network config version 5 (head 0b1c2d3e4f50) not applied: halted: network config chain does not verify"
     );
 }
+
+#[test]
+fn link_stage_texts() {
+    assert_eq!(
+        text::link_established("hub2"),
+        "Link with hub2 established."
+    );
+    assert_eq!(
+        text::link_handshake("hub2", 2, 1, true),
+        "Handshake with hub2 complete: protocol 2, rules 1, hub2 is ready."
+    );
+    assert_eq!(
+        text::link_handshake("hub2", 3, 4, false),
+        "Handshake with hub2 complete: protocol 3, rules 4, hub2 is joining."
+    );
+    assert_eq!(
+        text::link_refused("hub2", "hello timeout"),
+        "Link with hub2 refused: hello timeout."
+    );
+    assert_eq!(text::link_closed("hub2", None), "Link with hub2 closed.");
+    assert_eq!(
+        text::link_closed("hub2", Some("Ping timeout")),
+        "Link with hub2 closed: Ping timeout."
+    );
+    assert_eq!(
+        text::synced_from("hub2", 1842, 640),
+        "Synced from hub2: 1842 events in 0.6 s."
+    );
+    assert_eq!(
+        text::synced_from("hub2", 1, 12_345),
+        "Synced from hub2: 1 event in 12.3 s."
+    );
+    assert_eq!(
+        text::synced_to("hub2", 0, 0),
+        "hub2 synced from us: 0 events in 0.0 s."
+    );
+    assert_eq!(
+        text::link_protocol("hub2", 3),
+        "Link with hub2 now on protocol 3."
+    );
+    assert_eq!(
+        text::server_ready(6, 2_345, false),
+        "This server is ready: joined with 6 linked servers in 2.3 s."
+    );
+    assert_eq!(
+        text::server_ready(1, 100, false),
+        "This server is ready: joined with 1 linked server in 0.1 s."
+    );
+    assert_eq!(
+        text::server_ready(0, 5_000, true),
+        "This server is ready: no ready server answered, started on its own in 5.0 s."
+    );
+    assert_eq!(
+        text::server_not_ready("halted: removed from network"),
+        "This server is no longer ready: halted: removed from network."
+    );
+    assert_eq!(text::held_back(3, 74_100), " (3 more in the last 75 s)");
+}

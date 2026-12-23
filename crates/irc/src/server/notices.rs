@@ -13,13 +13,14 @@
 //!   visible before is a remote connect, one that vanished while its server stays visible a remote exit (with the
 //!   quit reason when the quit event was seen); users coming and going with their server are part of the junction or
 //!   break. A changed nick of any visible user is a nick change.
-//! - **Mesh** (`SNO_MESH`): the branch's side shrinking (a `Partition`) or growing (a `Merge`), a server's new
-//!   incarnation (`ServerRestarted`), a newer signed network config (members added and removed).
+//! - **Branch** (`SNO_NETWORK`): the branch's side shrinking (a `Partition`) or growing (a `Merge`).
+//! - **Mesh** (`SNO_MESH`): a server's new incarnation (`ServerRestarted`), a newer signed network config (members
+//!   added and removed).
 //! - **Rules** (`SNO_NETWORK`, with the junctions and breaks, so operators see it by default): a higher rules version
 //!   is `Network rules version <n> activated`, on every server from its own state (nothing crosses the mesh).
 //!
-//! Links are compared after every node call: a peer whose link gained its `Hello` is `Link with <server>
-//! established.`, one whose established link went away `Link with <server> closed.` (`SNO_MESH`).
+//! The stages of this node's own links and its readiness come from the node's notes of each call
+//! (`server/link_notices.rs`).
 //!
 //! `HACK(4)` notices (`SNO_HACK4`) of forced channel mode changes are given where the change enters the network,
 //! before it applies, as only then is it known what it changes: the operator's server for `OPMODE` and `CLEARMODE`,
@@ -97,9 +98,6 @@ pub(crate) struct MeshSeen {
     side: Option<BTreeSet<ServerId>>,
     #[serde(default)]
     restarted: BTreeMap<ServerId, Incarnation>,
-    /// Peers with an established link, and whether they were recorded (links are watched apart from the rest).
-    #[serde(default)]
-    links: Option<BTreeSet<ServerId>>,
     /// The P10 servers behind a visible border, by numeric: their name and their uplink's.
     #[serde(default)]
     p10_servers: BTreeMap<u16, (String, String)>,
@@ -273,35 +271,8 @@ impl Server {
         if !self.has_listeners() {
             return;
         }
-        if self.seen.links.is_none() {
-            self.seen.links = Some(self.node.linked_peers());
-        }
         if !self.seen.primed {
-            let links = self.seen.links.take();
-            self.seen = MeshSeen {
-                links,
-                ..self.mesh_now()
-            };
-        }
-    }
-
-    /// Compare the established links with the last call's (see the module docs).
-    pub(super) fn observe_links(&mut self) {
-        if !self.has_listeners() {
-            self.seen.links = None;
-            return;
-        }
-        let now = self.node.linked_peers();
-        let Some(before) = self.seen.links.replace(now.clone()) else {
-            return;
-        };
-        for id in now.difference(&before) {
-            let t = text::link_established(&self.server_name_of(*id));
-            self.snotice(SNO_MESH, &t);
-        }
-        for id in before.difference(&now) {
-            let t = text::link_closed(&self.server_name_of(*id));
-            self.snotice(SNO_MESH, &t);
+            self.seen = self.mesh_now();
         }
     }
 
@@ -309,16 +280,11 @@ impl Server {
     /// since, for quit reasons.
     pub(super) fn observe_mesh(&mut self, events: &[Event]) {
         if !self.has_listeners() {
-            let links = self.seen.links.take();
-            self.seen = MeshSeen {
-                links,
-                ..MeshSeen::default()
-            };
+            self.seen = MeshSeen::default();
             return;
         }
         let now = self.mesh_now();
         let before = std::mem::replace(&mut self.seen, now.clone());
-        self.seen.links = before.links.clone();
         if !before.primed {
             return;
         }
@@ -474,7 +440,7 @@ impl Server {
             } else {
                 text::merge(&names)
             };
-            notices.push((SNO_MESH, t));
+            notices.push((SNO_NETWORK, t));
         }
         for (id, inc) in &now.restarted {
             if before.restarted.get(id) != Some(inc) {
@@ -532,7 +498,6 @@ impl Server {
             }),
             side: state.side.clone(),
             restarted: state.restarted.clone(),
-            links: None,
             p10_servers: self.p10_seen(),
         }
     }

@@ -18,6 +18,7 @@ impl Node {
             "LinkUp reuses existing {link:?}"
         );
         if peer == self.me.server || self.network.member_by_id(peer).is_none() {
+            self.note_link_refused(peer, "unknown server");
             self.out.push(Output::Close {
                 link,
                 reason: "unknown server".into(),
@@ -25,6 +26,7 @@ impl Node {
             return;
         }
         if self.is_stopping() {
+            self.note_link_refused(peer, "shutting down");
             self.out.push(Output::Close {
                 link,
                 reason: "shutting down".into(),
@@ -33,6 +35,7 @@ impl Node {
         }
         if self.is_held_down(peer) {
             self.counters.links_held_down += 1;
+            self.note_link_refused(peer, "held down");
             self.out.push(Output::Close {
                 link,
                 reason: "held down".into(),
@@ -54,6 +57,7 @@ impl Node {
                 behind_since_mono_ns: None,
                 relayed_wall_ms: 0,
                 renegotiation: Default::default(),
+                stages: Default::default(),
             },
         );
         // Both ends send their preamble first; the Hello follows once the peer's preamble settled the version.
@@ -150,7 +154,10 @@ impl Node {
             (true, Frame::Event(ev)) => self.on_event(link, ev),
             (true, Frame::Digest(d)) => self.on_digest(link, d),
             (true, Frame::ReplayRequest(req)) => self.on_replay_request(link, &req),
-            (true, Frame::Ack(a)) => self.on_ack(a),
+            (true, Frame::Ack(a)) => {
+                self.note_link_ack(link, &a);
+                self.on_ack(a);
+            }
             (true, Frame::SnapshotRequest(r)) => self.on_snapshot_request(link, &r),
             (true, Frame::Snapshot(c)) => self.on_snapshot_chunk(link, c),
             (true, Frame::Message(m)) => self.on_message(link, m),
@@ -184,6 +191,7 @@ impl Node {
                 self.replay_limit(h.branch, h.side.as_ref(), o)
             });
         let ready = h.ready;
+        self.note_handshake(link, &h, &missing);
         // Step 1: the link is established.
         let peer = h.server;
         if let Some(l) = self.links.get_mut(&link) {
@@ -594,6 +602,7 @@ impl Node {
             return;
         };
         self.note_link_gone(&l);
+        self.note_link_closed(&l, Some(&reason));
         self.delivery.on_link_down(link);
         self.rebase.on_link_down(link);
         self.out.push(Output::Close { link, reason });

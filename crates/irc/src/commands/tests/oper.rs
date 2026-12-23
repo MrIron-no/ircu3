@@ -147,6 +147,8 @@ impl H {
     pub(crate) fn ready(cfg: ServerConfig) -> H {
         let mut h = H::with(node_cfg(1), cfg);
         h.advance(300);
+        // The log's line that the server became ready.
+        h.logs.clear();
         h
     }
 

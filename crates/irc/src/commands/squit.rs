@@ -6,9 +6,9 @@
 //! drops this server's direct link to the server and holds it down for [`SQUIT_HOLD_MS`] (`LinkDrop`; a
 //! `CONNECT` ends the hold): the server stays a member and stays reachable through other links, so nothing like
 //! IRCu's net break of its users follows unless this was the only path. Other operators get IRCu's `Local SQUIT by
-//! <nick> [<server>]:` (`SNO_OLDSNO`); the link's end is noticed as `Link with <server> closed.` (`SNO_MESH`). A
-//! refusal (not a configured link) is noticed `*** SQUIT of <server> failed: <reason>`. The
-//! comment (default: the operator's nick) is not sent anywhere: mesh links carry no SQUIT message.
+//! <nick> [<server>]:` (`SNO_OLDSNO`); the link's end is noticed as `Link with <server> closed: link dropped by
+//! operator.` (`SNO_NETWORK`). A refusal (not a configured link) is noticed `*** SQUIT of <server> failed: <reason>`.
+//! The comment (default: the operator's nick) is not sent anywhere: mesh links carry no SQUIT message.
 
 use ircu3_core::oper::Target;
 use ircu3_core::privs::Priv;

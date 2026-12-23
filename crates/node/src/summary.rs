@@ -193,6 +193,12 @@ pub struct SummaryLink {
     /// Wall time (ms since the epoch) the link was established; `None` while it is not (or not recorded).
     #[serde(default)]
     pub established_ms: Option<u64>,
+    /// Wall time (ms) the server came to hold everything the peer held at the handshake; `None` before.
+    #[serde(default)]
+    pub synced_ms: Option<u64>,
+    /// Wall time (ms) the peer came to hold what the server replayed to it at the handshake; `None` before.
+    #[serde(default)]
+    pub peer_synced_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +513,8 @@ fn build(src: &Source<'_>, lists: bool) -> Summary {
                 peer_incarnation: l.peer_incarnation,
                 protocol: l.protocol,
                 established_ms: l.established_ms,
+                synced_ms: l.synced_ms,
+                peer_synced_ms: l.peer_synced_ms,
                 state: if l.established {
                     LinkState::Established
                 } else {
@@ -775,6 +783,8 @@ mod tests {
                 established: true,
                 protocol: Some(3),
                 established_ms: Some(1_767_225_600_000),
+                synced_ms: None,
+                peer_synced_ms: None,
             },
             LinkInfo {
                 link: LinkId(2),
@@ -783,6 +793,8 @@ mod tests {
                 established: false,
                 protocol: None,
                 established_ms: None,
+                synced_ms: None,
+                peer_synced_ms: None,
             },
         ];
         s.reachable = vec![ServerId(2), ServerId(1)];
@@ -903,6 +915,8 @@ mod tests {
                     state: LinkState::Established,
                     protocol: Some(3),
                     established_ms: Some(1_767_225_600_000),
+                    synced_ms: None,
+                    peer_synced_ms: None,
                 },
                 SummaryLink {
                     peer: ServerId(3),
@@ -910,6 +924,8 @@ mod tests {
                     state: LinkState::Handshake,
                     protocol: None,
                     established_ms: None,
+                    synced_ms: None,
+                    peer_synced_ms: None,
                 },
             ]
         );

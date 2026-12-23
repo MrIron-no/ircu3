@@ -760,6 +760,14 @@ pub struct LinkInfo {
     /// and for a link handed over by a build that did not record it.
     #[serde(default)]
     pub established_ms: Option<u64>,
+    /// Wall time (ms since the epoch) this server came to hold everything the peer's Hello said it held
+    /// (`MeshNote::SyncedFrom`); `None` before, and for a link handed over by a build that did not record it.
+    #[serde(default)]
+    pub synced_ms: Option<u64>,
+    /// Wall time (ms since the epoch) the peer came to hold what this server replayed to it at the handshake
+    /// (`MeshNote::SyncedTo`); `None` before, and for a link handed over by a build that did not record it.
+    #[serde(default)]
+    pub peer_synced_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1505,6 +1513,8 @@ mod tests {
                 established: true,
                 protocol: Some(3),
                 established_ms: Some(1_767_225_600_000),
+                synced_ms: Some(1_767_225_600_500),
+                peer_synced_ms: None,
             }],
             counters: Counters {
                 bytes_sent: 10,
@@ -1588,7 +1598,7 @@ mod tests {
         assert_eq!(v["reachable"], json!([1, 2]));
         assert_eq!(
             v["links"],
-            json!([{"link":4,"peer":2,"peer_incarnation":7,"established":true,"protocol":3,"established_ms":1_767_225_600_000u64}])
+            json!([{"link":4,"peer":2,"peer_incarnation":7,"established":true,"protocol":3,"established_ms":1_767_225_600_000u64,"synced_ms":1_767_225_600_500u64,"peer_synced_ms":null}])
         );
         assert_eq!(v["phase"], "ready");
         assert_eq!(v["unplaced"], json!({"3:9": 2}));

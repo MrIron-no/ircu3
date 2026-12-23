@@ -16,6 +16,7 @@ use crate::conn::{ConnEvent, derive_session_id};
 
 mod batched_messages;
 mod in_order_views;
+mod link_notices;
 mod nick_collision;
 mod soft_split;
 
