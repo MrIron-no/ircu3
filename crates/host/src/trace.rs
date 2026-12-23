@@ -927,9 +927,9 @@ mod tests {
         assert_eq!(s.push(&stream, true), [bytes, ack(1).encode()]);
         // A frame of a protocol this build does not speak is reported, not misread.
         let mut old = ack(1).encode();
-        old[LEN_PREFIX] = 2;
+        old[LEN_PREFIX] = 250;
         assert!(
-            render_frame(&old, false).contains("bad protocol version 2"),
+            render_frame(&old, false).contains("bad protocol version 250"),
             "{}",
             render_frame(&old, false)
         );
@@ -956,7 +956,11 @@ mod tests {
         let offer = Frame::Protocol(ProtocolFrame::Offer(ProtocolRange::BUILD));
         assert_eq!(
             render_frame(&offer.encode(), false),
-            r#"Protocol {"Offer":{"min":1,"max":1}}"#
+            format!(
+                r#"Protocol {{"Offer":{{"min":{},"max":{}}}}}"#,
+                ProtocolRange::BUILD.min.0,
+                ProtocolRange::BUILD.max.0
+            )
         );
         let accept = Frame::Protocol(ProtocolFrame::Accept(ProtocolVersion(2)));
         assert_eq!(
