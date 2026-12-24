@@ -217,3 +217,60 @@ fn a_lone_server() {
     let out = render_map(&servers, &[]);
     assert_eq!(out, ["           hub1", "hub1*  1u   -"]);
 }
+
+fn p10(name: &str, depth: u32, users: u64) -> P10Entry {
+    P10Entry {
+        numeric: ircu3_core::p10::ServerNumeric(0),
+        name: name.to_string(),
+        uplink: String::new(),
+        depth,
+        users,
+        description: String::new(),
+    }
+}
+
+#[test]
+fn the_p10_tree_is_drawn_as_ircu2_draws_its_map() {
+    let tree = [
+        p10("hub.eu", 1, 1),
+        p10("chainless", 2, 4),
+        p10("hub2.eu", 2, 1),
+        p10("Amsterdam", 3, 13),
+        p10("hub.us", 3, 0),
+        p10("Newark", 4, 12),
+        p10("shub", 3, 6),
+        p10("pylink", 4, 1),
+        p10("relay", 5, 22),
+        p10("uworld", 4, 8),
+        p10("spawn", 5, 0),
+    ];
+    assert_eq!(
+        render_p10_tree(&tree, |_| true),
+        [
+            "`-hub.eu 1u",
+            "  |-chainless 4u",
+            "  `-hub2.eu 1u",
+            "    |-Amsterdam 13u",
+            "    |-hub.us 0u",
+            "    | `-Newark 12u",
+            "    `-shub 6u",
+            "      |-pylink 1u",
+            "      | `-relay 22u",
+            "      `-uworld 8u",
+            "        `-spawn 0u",
+        ]
+    );
+    // A server the mask refuses goes with everything behind it, and its siblings close the branch without it.
+    assert_eq!(
+        render_p10_tree(&tree, |n| n != "uworld" && n != "hub.us"),
+        [
+            "`-hub.eu 1u",
+            "  |-chainless 4u",
+            "  `-hub2.eu 1u",
+            "    |-Amsterdam 13u",
+            "    `-shub 6u",
+            "      `-pylink 1u",
+            "        `-relay 22u",
+        ]
+    );
+}

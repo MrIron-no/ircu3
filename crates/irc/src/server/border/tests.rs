@@ -1186,8 +1186,9 @@ fn whois_shows_the_p10_server_and_links_lists_it() {
             format!(":{HUB} 015 alice :           hub2"),
             format!(":{HUB} 015 alice :hub2*  1u   -"),
             format!(":{HUB} 015 alice :hub1   0u   o"),
-            format!(":{HUB} 015 alice :  `-{PEER} 1u (P10, via {S})"),
-            format!(":{HUB} 015 alice :    `-fake.p10.example 1u (P10, via {PEER})"),
+            format!(":{HUB} 015 alice :{S} (P10)"),
+            format!(":{HUB} 015 alice :`-{PEER} 1u"),
+            format!(":{HUB} 015 alice :  `-fake.p10.example 1u"),
             format!(":{HUB} 017 alice :End of /MAP"),
         ]
     );

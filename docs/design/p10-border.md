@@ -395,7 +395,9 @@ Tests: `border/tests.rs` `p10_numerics_below_100_are_shifted_and_sasl_numerics_d
 
 **LINKS and MAP** on any server show the gateway like any other member: in LINKS one hop behind its hubs, with the P10
 tree below it (`<peer> <gateway's name> :<hops>`); in MAP a row whose user count leaves out the P10 users (they count on
-their P10 servers' rows), followed by the P10 tree (`` `-<server> <n>u (P10, via <uplink>) ``).
+their P10 servers' rows), followed by the P10 tree under a `<gateway's name> (P10)` line, drawn as ircu2's `dump_map` draws its map (`|-<server>
+<n>u` before a server with a later sibling, `` `- `` before the last, `| ` under an open branch; a server the mask refuses
+is left out with everything behind it).
 
 **Tests.** `crates/irc/src/server/border/tests.rs` drives the gateway's `Server` with a real hub (`hub2`, a second
 `Server` whose mesh bytes are carried at once) holding the test clients: the gateway refuses a client; the notices

@@ -1,7 +1,9 @@
 //! `MAP [<mask>]` — IRCu `m_map.c` `m_map` (line 171): a matrix of the mesh, not IRCu's spanning tree (see
 //! [`super::servers`] for the model and the head-in-sand rules).
 
-use crate::commands::servers::{MapLink, MapServer, disabled, mask_matches_name, mesh, p10_tree};
+use crate::commands::servers::{
+    MapLink, MapServer, P10Entry, disabled, mask_matches_name, mesh, p10_tree,
+};
 use crate::line::IrcLine;
 use crate::numeric;
 use crate::server::{ConnId, Server};
@@ -28,15 +30,58 @@ fn map(server: &Server, conn: ConnId, mask: Option<&str>) -> Vec<IrcLine> {
         .iter()
         .map(|text| numeric::rpl_map(s, nick, text))
         .collect();
-    // The P10 tree behind the border, indented by depth (p10-border.md §4.5).
-    for e in p10_tree(server) {
-        if mask_matches_name(mask, &e.name) {
-            let indent = "  ".repeat(e.depth as usize);
-            let text = format!("{indent}`-{} {}u (P10, via {})", e.name, e.users, e.uplink);
+    // The P10 tree behind the border (p10-border.md §4.5), drawn as ircu2's `dump_map` draws its tree.
+    let tree = p10_tree(server);
+    if let Some(root) = tree.first().map(|e| e.uplink.clone()) {
+        out.push(numeric::rpl_map(s, nick, &format!("{root} (P10)")));
+        for text in render_p10_tree(&tree, |name| mask_matches_name(mask, name)) {
             out.push(numeric::rpl_map(s, nick, &text));
         }
     }
     out.push(numeric::rpl_mapend(s, nick));
+    out
+}
+
+/// The MAP lines for the P10 tree `entries` (depth first, as `p10_tree` lists them), below a root line: `|-` before
+/// a server with a later sibling, `` `- `` before the last, `| ` under a branch still open (ircu2 `m_map.c`
+/// `dump_map`). As there, a server whose name `listed` refuses is left out with everything behind it.
+pub(crate) fn render_p10_tree(entries: &[P10Entry], listed: impl Fn(&str) -> bool) -> Vec<String> {
+    // The entries shown: a refused server hides its subtree (the entries after it that are deeper).
+    let mut shown: Vec<&P10Entry> = Vec::new();
+    let mut hidden_below: Option<u32> = None;
+    for e in entries {
+        match hidden_below {
+            Some(d) if e.depth > d => continue,
+            _ => hidden_below = None,
+        }
+        if listed(&e.name) {
+            shown.push(e);
+        } else {
+            hidden_below = Some(e.depth);
+        }
+    }
+    // Whether an entry is the last of its siblings: no later entry at its depth before one shallower.
+    let last: Vec<bool> = (0..shown.len())
+        .map(|i| {
+            let d = shown[i].depth;
+            shown[i + 1..]
+                .iter()
+                .find(|e| e.depth <= d)
+                .is_none_or(|e| e.depth < d)
+        })
+        .collect();
+    let mut open: Vec<bool> = Vec::new();
+    let mut out = Vec::new();
+    for (i, e) in shown.iter().enumerate() {
+        let depth = e.depth.max(1) as usize;
+        open.truncate(depth - 1);
+        open.resize(depth - 1, false);
+        let mut line: String = open.iter().map(|&o| if o { "| " } else { "  " }).collect();
+        line.push_str(if last[i] { "`-" } else { "|-" });
+        line.push_str(&format!("{} {}u", e.name, e.users));
+        out.push(line);
+        open.push(!last[i]);
+    }
     out
 }
 
