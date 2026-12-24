@@ -69,10 +69,12 @@ What the client does with it:
 
 ``undernet.org/resume`` (docs/design/resume.md, spec ``draft/resume-0.6``) is requested when offered.
 Every connection gets a ``RESUME TOKEN``; the primary's is the session's (a promoted standby's
-becomes it). When *every* connection is lost at once (so no standby can be promoted), the client
+becomes it). When *every* connection is lost at once, the client
 resumes the session with ``RESUME <token>`` -- sent after SASL, before ``CAP END`` -- on the server it
-last had as primary, then on the others (``FAIL RESUME INVALID_TOKEN`` ends the attempts: the
-session is gone). The new connection is the primary (``RESUME SUCCESS <nick>``, then the replay in a
+last had as primary, then on the others. ``FAIL RESUME INVALID_TOKEN`` moves on to the token of each
+other connection in turn (a standby promoted just as everything dropped made its token the
+session's, and its ``HYDRA PRIMARY`` was lost with it); once every token was refused the session is
+gone. The new connection is the primary (``RESUME SUCCESS <nick>``, then the replay in a
 batch). The first line after the batch tells what was resumed: ``HYDRA SESSION`` (then ``HYDRA
 PRIMARY`` and a new token) for a Hydra session -- the session id is taken from it, so a client that
 kept only its resume token can attach standbys again, and the others re-attach as standbys -- and
@@ -1171,13 +1173,28 @@ class HydraClient:
         first = self.resume_prefer or self.last_primary or self.labels[0]
         return [first] + [x for x in self.labels if x != first]
 
-    async def resume(self, label: str) -> None:
-        """One resume attempt on server ``label``; raises ``HydraFail`` on refusal."""
-        assert self.resume_token is not None
+    def resume_tokens(self) -> List[Tuple[str, str]]:
+        """The tokens to resume with, as (token, the server whose connection got it): the session's first, then those of
+        the other connections. A standby the server promoted after the client lost it made its own token the session's,
+        and the ``HYDRA PRIMARY`` that would have told the client never arrived: when every connection drops at once,
+        the primary's server can still hand off to a standby whose server has not noticed its loss yet."""
+        tokens: List[Tuple[str, str]] = []
+        if self.resume_token is not None:
+            tokens.append((self.resume_token, self.last_primary or "-"))
+        for label, c in self.conns.items():
+            if c.resume_token is not None and all(c.resume_token != t for t, _ in tokens):
+                tokens.append((c.resume_token, label))
+        return tokens
+
+    async def resume(self, label: str, token: Optional[str] = None) -> None:
+        """One resume attempt on server ``label`` with ``token`` (default: the session's); raises ``HydraFail`` on
+        refusal."""
+        token = token if token is not None else self.resume_token
+        assert token is not None
         conn = Connection(self, self.addrs[label], label)
         try:
             await conn.open()
-            await conn.negotiate(None, resume=self.resume_token)
+            await conn.negotiate(None, resume=token)
         except BaseException:
             conn.close()
             raise
@@ -1197,23 +1214,37 @@ class HydraClient:
     async def _resume_loop(self) -> None:
         attempt = 0
         started = time.monotonic()
+        # Taken before the first attempt: a successful resume replaces the connection it was made on.
+        tokens = self.resume_tokens()
+        current = 0
         try:
             while not self.stop.is_set() and not self.quit_sent:
                 if self.live():
                     return
                 for label in self.resume_order():
-                    try:
-                        await self.resume(label)
-                        return
-                    except HydraFail as e:
-                        self.counters["resume_failures"] += 1
-                        self.event(label, f"resume failed: {e}")
-                        if e.code == "RESUME_INVALID_TOKEN":
-                            self.event("client", "the session cannot be resumed (token not valid)")
+                    while True:
+                        try:
+                            await self.resume(label, tokens[current][0])
                             return
-                    except (OSError, ssl.SSLError) as e:
-                        self.counters["resume_failures"] += 1
-                        self.event(label, f"cannot connect to resume: {e}")
+                        except HydraFail as e:
+                            self.counters["resume_failures"] += 1
+                            self.event(label, f"resume failed: {e}")
+                            if e.code != "RESUME_INVALID_TOKEN":
+                                break
+                            # The state is the same on every server: a token one refuses is refused everywhere.
+                            current += 1
+                            if current >= len(tokens):
+                                self.event("client", "the session cannot be resumed (token not valid)")
+                                return
+                            self.event(
+                                "client",
+                                f"trying the token of the connection to {tokens[current][1]} (a standby promoted"
+                                " after the drop makes its token the session's)",
+                            )
+                        except (OSError, ssl.SSLError) as e:
+                            self.counters["resume_failures"] += 1
+                            self.event(label, f"cannot connect to resume: {e}")
+                            break
                 if time.monotonic() - started > RESUME_GIVE_UP:
                     return
                 await asyncio.sleep(backoff(attempt))

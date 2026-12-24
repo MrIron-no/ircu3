@@ -674,6 +674,26 @@ class ClientFlow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("RESUME tok-leaf1-1", self.s1.received)
         self.assertIn("token not valid", self.out.getvalue())
 
+    async def test_resume_falls_back_to_a_standbys_token(self):
+        resume_caps = "sasl=PLAIN message-tags echo-message server-time undernet.org/hydra undernet.org/resume batch"
+        self.s1.caps = self.s2.caps = resume_caps
+        c = self.client
+        await c.start_primary()
+        label1, label2 = c.labels
+        await c.attach(label2)
+        # Every connection drops at once, but leaf1 handed the session off to the standby before leaf2 noticed that
+        # connection's loss too: the standby's token is the session's, and its HYDRA PRIMARY never reached the client.
+        self.s2.resume_ok = "tok-leaf2-1"
+        c.resume_prefer = label2
+        c.drop_all()
+        await self.until(lambda: c.counters["resumes"] == 1, "resumed with the standby's token")
+        r = self.s2.received
+        self.assertLess(r.index("RESUME tok-leaf1-1"), r.index("RESUME tok-leaf2-1"), "the session's token first")
+        self.assertEqual(c.counters["resume_failures"], 1)
+        self.assertEqual(c.primary().label, label2)
+        self.assertEqual(c.resume_token, "tok-leaf2-3", "rotated: the successful connection's token")
+        self.assertNotIn("cannot be resumed", self.out.getvalue())
+
     async def test_hydra_session_after_a_resume_restores_a_lost_session_id(self):
         resume_caps = "sasl=PLAIN message-tags echo-message server-time undernet.org/hydra undernet.org/resume batch"
         self.s1.caps = self.s2.caps = resume_caps
