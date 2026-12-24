@@ -951,13 +951,21 @@ fn cases() -> Vec<Case> {
         umodes_chain("dikz"),
         "Invalid",
     ));
-    // The spam filter: a service member with `sline` (and every scope, the newest included) beside an `[sline]`
+    // The spam filter: a service member with `sline` (and the 25 scopes of rules version 1) beside an `[sline]`
     // table; two members holding `sline` are refused.
-    out.push(ok("services-sline", doc(&with_spam_filter(false))));
+    out.push(ok(
+        "services-sline",
+        doc(&with_spam_filter(false, RULES_1_SCOPES)),
+    ));
     out.push(bad(
         "services-sline-twice",
-        doc(&with_spam_filter(true)),
+        doc(&with_spam_filter(true, RULES_1_SCOPES)),
         "Invalid",
+    ));
+    // Every scope, rules version 2's `channel.ts` and `user.tls.fingerprint` included.
+    out.push(ok(
+        "services-every-scope",
+        doc(&with_spam_filter(false, &ircu3_core::service::SCOPES)),
     ));
     // Gateway members: rich v2 as a first config verifies; a gateway with votes, one linked to a leaf, and a `p10`
     // table without uplinks are refused.
@@ -996,12 +1004,16 @@ fn cases() -> Vec<Case> {
     out
 }
 
-/// linear whose v2 adds leaf1, the service member `x.example.net` holding every scope (the spam filter's `sline`
-/// among them, `user.opmode` with class `oper`) and an `[sline]` table; with `twice` a second service member `y.example.net` also holds `sline`.
-fn with_spam_filter(twice: bool) -> Vec<ChainEntry> {
+/// The scopes of rules version 1, the first 25 bits.
+const RULES_1_SCOPES: &[Scope] = ircu3_core::service::SCOPES.split_at(25).0;
+
+/// linear whose v2 adds leaf1, the service member `x.example.net` holding `scopes` (the spam filter's `sline`
+/// among them, `user.opmode` with class `oper`) and an `[sline]` table; with `twice` a second service member
+/// `y.example.net` also holds `sline`.
+fn with_spam_filter(twice: bool, scopes: &[Scope]) -> Vec<ChainEntry> {
     let mut c = with_leaf(base(2, &ADMIN));
     add_service(&mut c);
-    c.services[0].scopes = Scopes::of(&ircu3_core::service::SCOPES);
+    c.services[0].scopes = Scopes::of(scopes);
     c.services[0].oper_classes = vec!["oper".into()];
     c.sline = Some(sline_table(30, true));
     if twice {

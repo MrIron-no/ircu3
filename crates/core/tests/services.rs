@@ -2193,7 +2193,7 @@ fn xquery_scope_name_and_bit() {
     assert_eq!(encoding::decode::<u64>(&bytes).expect("u64"), 1 << 23);
 }
 
-/// `account.lookup` (an account's id from the policy backend) is bit 24 (append-only); bit 25 is unknown.
+/// `account.lookup` (an account's id from the policy backend) is bit 24 (append-only).
 #[test]
 fn account_lookup_scope_name_and_bit() {
     assert_eq!(
@@ -2202,8 +2202,185 @@ fn account_lookup_scope_name_and_bit() {
     );
     let bytes = encoding::encode(&service::Scopes::of(&[Scope::AccountLookup]));
     assert_eq!(encoding::decode::<u64>(&bytes).expect("u64"), 1 << 24);
-    let all = encoding::encode(&((1u64 << 25) - 1));
+}
+
+/// `channel.ts` (a `MODE` with the channel timestamp) is bit 25 and `user.tls.fingerprint` bit 26 (append-only); bit
+/// 27 is unknown.
+#[test]
+fn channel_ts_and_fingerprint_scope_names_and_bits() {
+    assert_eq!(Scope::from_name("channel.ts"), Some(Scope::ChannelTs));
+    assert_eq!(
+        Scope::from_name("user.tls.fingerprint"),
+        Some(Scope::UserTlsFingerprint)
+    );
+    let bits = |s: Scope| {
+        encoding::decode::<u64>(&encoding::encode(&service::Scopes::of(&[s]))).expect("u64")
+    };
+    assert_eq!(bits(Scope::ChannelTs), 1 << 25);
+    assert_eq!(bits(Scope::UserTlsFingerprint), 1 << 26);
+    let all = encoding::encode(&((1u64 << 27) - 1));
     assert!(encoding::decode::<service::Scopes>(&all).is_ok());
-    let unknown = encoding::encode(&(1u64 << 25));
+    let unknown = encoding::encode(&(1u64 << 27));
     assert!(encoding::decode::<service::Scopes>(&unknown).is_err());
+}
+
+/// `burst_world` with `scopes` added at rules version `version` (`ActivateRules`), and `#ms`, which alice created at
+/// 5000.7 s, so its TS in whole seconds is 5000.
+fn mode_ts_world(scopes: &[Scope], version: u16) -> State {
+    let mut s = burst_world(scopes);
+    apply(
+        &mut s,
+        &ev(
+            1,
+            5_000_700,
+            Some(ALICE),
+            Payload::ChannelJoin {
+                session: ALICE,
+                channel: "#ms".into(),
+                key: None,
+            },
+        ),
+    );
+    apply(
+        &mut s,
+        &ev(1, 5_500_000, None, Payload::ActivateRules { version }),
+    );
+    assert_eq!(s.rules_version, version);
+    s
+}
+
+fn registered(on: bool) -> Vec<ModeChange> {
+    vec![ModeChange::Flag {
+        flag: ChanFlag::Registered,
+        on,
+    }]
+}
+
+/// A service `MODE` (`OpMode` with `opmode`) of `channel` with `ts`, from its server or pseudo-user `by`.
+fn mode_ts(
+    wall: u64,
+    by: Option<SessionId>,
+    opmode: bool,
+    channel: &str,
+    ts: Option<u64>,
+) -> Event {
+    let (channel, changes) = (channel.to_string(), registered(true));
+    let act = match (opmode, ts) {
+        (true, Some(ts)) => ServiceAct::OpModeTs {
+            channel,
+            changes,
+            ts,
+        },
+        (false, Some(ts)) => ServiceAct::ModeTs {
+            channel,
+            changes,
+            ts,
+        },
+        (true, None) => ServiceAct::OpMode { channel, changes },
+        (false, None) => ServiceAct::Mode { channel, changes },
+    };
+    ev(SVC, wall, None, Payload::ServiceAct { act, by })
+}
+
+/// GNUWorld's `Mode(chan, "+R", channelTS)` without joining: an older TS becomes the channel's (in seconds, as a P10
+/// server's `MODE` TS, `channel.c` 3525-3526) and the mode applies; nothing is wiped: the modes, ban, topic, op and
+/// voice stay.
+#[test]
+fn service_mode_with_an_older_ts_takes_it_without_a_wipe() {
+    let s = mode_ts_world(&[Scope::ChannelRegister, Scope::ChannelTs], 2);
+    let e = mode_ts(6_000_000, None, false, "#old", Some(4000));
+    assert_eq!(refused(&s, &e), None);
+    let mut t = s.clone();
+    apply(&mut t, &e);
+    let chan = &t.channels["#old"];
+    assert_eq!(chan.created.wall_ms, 4_000_000);
+    assert!(chan.modes.registered && chan.modes.moderated);
+    assert!(chan.members[&ALICE].op && chan.members[&OTHER].voice);
+    assert_eq!(chan.bans.len(), 1);
+    assert!(chan.topic.is_some());
+    let mut u = s.clone();
+    apply(&mut u, &e);
+    assert_eq!(u, t, "every node alike");
+}
+
+/// An equal TS, compared in whole seconds (`strict::ts_of`): the mode applies and the channel keeps its own stamp. A
+/// newer one is refused (ircu2 bounces it, `channel.c` 3527-3550) and changes nothing.
+#[test]
+fn service_mode_ts_equal_in_seconds_applies_and_newer_is_refused() {
+    let s = mode_ts_world(&[Scope::ChannelRegister, Scope::ChannelTs], 2);
+    let created = s.channels["#ms"].created;
+    let equal = mode_ts(6_000_000, None, false, "#ms", Some(5000));
+    assert_eq!(refused(&s, &equal), None);
+    let mut t = s.clone();
+    apply(&mut t, &equal);
+    assert!(t.channels["#ms"].modes.registered);
+    assert_eq!(t.channels["#ms"].created, created);
+
+    for newer in [
+        mode_ts(6_000_000, None, false, "#ms", Some(5001)),
+        mode_ts(6_000_000, None, false, "#old", Some(5001)),
+        mode_ts(6_000_000, Some(XUSER), false, "#old", Some(9000)),
+    ] {
+        assert_eq!(refused(&s, &newer), Some(Refusal::NewerTs));
+        let mut t = s.clone();
+        apply(&mut t, &newer);
+        assert_eq!(t.channels, s.channels);
+    }
+}
+
+/// `OPMODE` with a TS, and a pseudo-user's `MODE` with one (shown as the pseudo-user's): the older TS is taken as for
+/// the server's `MODE`.
+#[test]
+fn service_opmode_and_pseudo_user_mode_take_an_older_ts() {
+    let s = mode_ts_world(
+        &[
+            Scope::ChannelRegister,
+            Scope::ChannelTs,
+            Scope::ChannelOpmode,
+        ],
+        2,
+    );
+    for e in [
+        mode_ts(6_000_000, None, true, "#old", Some(4000)),
+        mode_ts(6_000_000, Some(XUSER), false, "#old", Some(4000)),
+    ] {
+        assert_eq!(refused(&s, &e), None);
+        let mut t = s.clone();
+        apply(&mut t, &e);
+        let chan = &t.channels["#old"];
+        assert_eq!(chan.created.wall_ms, 4_000_000, "{e:?}");
+        assert!(chan.modes.registered && chan.members[&ALICE].op);
+    }
+}
+
+/// A TS needs `channel.ts` and rules 2 (`ModeTs`); on rules 1 the act is refused and changes nothing, while a
+/// `Mode` applies as before; a `ModeTs` with 0 (ircu2's "no TS") needs no `channel.ts`.
+#[test]
+fn service_mode_ts_needs_the_scope_and_rules_2() {
+    let e = mode_ts(6_000_000, None, false, "#old", Some(4000));
+    let unscoped = mode_ts_world(&[Scope::ChannelRegister], 2);
+    assert_eq!(
+        refused(&unscoped, &e),
+        Some(Refusal::Scope(Scope::ChannelTs))
+    );
+    let mut t = unscoped.clone();
+    apply(&mut t, &e);
+    assert_eq!(t.channels, unscoped.channels);
+
+    let rules1 = mode_ts_world(&[Scope::ChannelRegister, Scope::ChannelTs], 1);
+    assert_eq!(refused(&rules1, &e), Some(Refusal::Rules(2)));
+    let mut t = rules1.clone();
+    apply(&mut t, &e);
+    assert_eq!(t.channels, rules1.channels);
+    // `ModeTs` with 0 (no timestamp) is refused on rules 1 too: no build below rules 2 ever applies the act.
+    let zero = mode_ts(6_000_000, None, false, "#old", Some(0));
+    assert_eq!(refused(&rules1, &zero), Some(Refusal::Rules(2)));
+    let plain = mode_ts(6_000_000, None, false, "#old", None);
+    for (s, e) in [(&rules1, &plain), (&unscoped, &plain), (&unscoped, &zero)] {
+        assert_eq!(refused(s, e), None);
+        let mut t = s.clone();
+        apply(&mut t, e);
+        assert!(t.channels["#old"].modes.registered);
+        assert_eq!(t.channels["#old"].created, s.channels["#old"].created);
+    }
 }

@@ -494,6 +494,11 @@ pub enum InjectOp {
         /// The flags (ircu2 `acc_flags`) of `account`, given with that login; 0: none.
         #[serde(default)]
         account_flags: u64,
+        /// The SHA-256 fingerprint of the connection's TLS client certificate (64 lowercase hex digits); `None`
+        /// without one. The introduction carries it only under `rules::TLS_FINGERPRINT_RULES`; refused from a service
+        /// member. JSON may omit it.
+        #[serde(default)]
+        tls_fingerprint: Option<String>,
     },
     /// `UserAccount`: the user logs in to `account`, or (same name) its account gets a first `id` or new `flags`
     /// (ircu2's `AC`; IRCu's account rules: no logout, no rename). JSON may omit `id` (0: none) and `flags` (kept).
@@ -577,6 +582,14 @@ pub enum InjectOp {
         session: SessionId,
         host: String,
         ip: String,
+    },
+    /// `UserTlsFingerprint`: this server took `session` over (a resume, a Hydra promotion) on a connection whose TLS
+    /// client certificate fingerprint is `fingerprint` (`None`: none). Refused for a user of another server, for a
+    /// fingerprint that is not 64 lowercase hex digits (`invalid TLS fingerprint`) and below
+    /// `rules::TLS_FINGERPRINT_RULES` (`needs rules version 2`).
+    TlsFingerprint {
+        session: SessionId,
+        fingerprint: Option<String>,
     },
     /// `ServiceAct` (service-members.md): a service member acts as its server (every
     /// `ircu3_core::event::ServiceAct`), or, with `by`, as one of its live pseudo-users (shown as that pseudo-user's

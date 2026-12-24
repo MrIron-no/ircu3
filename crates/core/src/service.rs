@@ -82,10 +82,16 @@ pub enum Scope {
     /// Look up an account by name in the network's policy backend (cservice-api), through a member that has one: its
     /// canonical name and id, or that it does not exist.
     AccountLookup,
+    /// With [`Scope::ChannelMode`] or [`Scope::ChannelOpmode`], a channel `MODE` or `OPMODE` carrying the channel's
+    /// timestamp (`ServiceAct::Mode`'s `ts`): an older one becomes the channel's, as a P10 server's `MODE` timestamp
+    /// does (ircu2 `channel.c` 3515-3526), without the wipe of an older `BURST`.
+    ChannelTs,
+    /// Read the users' TLS client certificate fingerprints (`User::tls_fingerprint`), which clients never see.
+    UserTlsFingerprint,
 }
 
 /// Every scope, in bit order.
-pub const SCOPES: [Scope; 25] = [
+pub const SCOPES: [Scope; 27] = [
     Scope::Pseudo,
     Scope::ChannelMode,
     Scope::ChannelOpmode,
@@ -111,6 +117,8 @@ pub const SCOPES: [Scope; 25] = [
     Scope::ChannelBurstTs,
     Scope::QueryXquery,
     Scope::AccountLookup,
+    Scope::ChannelTs,
+    Scope::UserTlsFingerprint,
 ];
 
 impl Scope {
@@ -142,6 +150,8 @@ impl Scope {
             Scope::ChannelBurstTs => "channel.burst.ts",
             Scope::QueryXquery => "query.xquery",
             Scope::AccountLookup => "account.lookup",
+            Scope::ChannelTs => "channel.ts",
+            Scope::UserTlsFingerprint => "user.tls.fingerprint",
         }
     }
 
@@ -520,6 +530,13 @@ pub enum Refusal {
     /// empty, or giving a class the applied config does not define.
     #[error("operator class not granted")]
     OperClass,
+    /// The act needs a rules version above the one the network runs (a `MODE` with a timestamp below
+    /// `rules::MODE_TS_RULES`).
+    #[error("needs rules version {0}")]
+    Rules(u16),
+    /// A channel `MODE` whose timestamp is newer than the channel's: ircu2 bounces it (`channel.c` 3527-3550).
+    #[error("channel timestamp newer than the channel's")]
+    NewerTs,
 }
 
 /// What a service member's event may do once [`check`] passed.
@@ -596,6 +613,7 @@ pub(crate) fn check(
         | Payload::ResumeTake { .. }
         | Payload::ResumeExpire { .. }
         | Payload::UserAddress { .. }
+        | Payload::UserTlsFingerprint { .. }
         | Payload::P10Ops { .. }
         | Payload::P10HandoffDone { .. } => Err(Refusal::NotForServices),
         Payload::UserIntroduce {
@@ -765,6 +783,28 @@ pub(crate) fn check(
                         need(Scope::ChannelRegister)?;
                     }
                 }
+                ServiceAct::ModeTs {
+                    channel,
+                    changes,
+                    ts,
+                } => {
+                    mode_ts_ok(state, grant, channel, *ts)?;
+                    need(Scope::ChannelMode)?;
+                    if touches_registered(changes) {
+                        need(Scope::ChannelRegister)?;
+                    }
+                }
+                ServiceAct::OpModeTs {
+                    channel,
+                    changes,
+                    ts,
+                } => {
+                    mode_ts_ok(state, grant, channel, *ts)?;
+                    need(Scope::ChannelOpmode)?;
+                    if touches_registered(changes) {
+                        need(Scope::ChannelRegister)?;
+                    }
+                }
                 ServiceAct::ClearMode { .. } => need(Scope::ChannelClearmode)?,
                 ServiceAct::Kill { target, .. } => {
                     need(Scope::UserKill)?;
@@ -842,6 +882,30 @@ pub(crate) fn check(
             Ok(Forced)
         }
     }
+}
+
+/// The timestamp of a service's channel `MODE` (`ServiceAct::ModeTs`, `ServiceAct::OpModeTs`): only from
+/// `rules::MODE_TS_RULES` on (whatever `ts`, so no build below it ever applies the act); 0 is no timestamp; any other
+/// needs `channel.ts` and is refused when it is newer, in whole seconds, than the channel's (`p10::strict::mode_ts`).
+/// A channel that does not exist takes no mode, so its timestamp is not checked.
+fn mode_ts_ok(state: &State, grant: &ServiceGrant, channel: &str, ts: u64) -> Result<(), Refusal> {
+    if !rules::service_mode_ts(state) {
+        return Err(Refusal::Rules(rules::MODE_TS_RULES));
+    }
+    if ts == 0 {
+        return Ok(());
+    }
+    if !grant.has(Scope::ChannelTs) {
+        return Err(Refusal::Scope(Scope::ChannelTs));
+    }
+    let newer = state
+        .channels
+        .get(&rules::casefold_rfc1459(channel))
+        .is_some_and(|c| {
+            crate::p10::strict::mode_ts(crate::p10::strict::ts_of(c.created), Some(ts))
+                == crate::p10::strict::ModeTs::Ignore
+        });
+    if newer { Err(Refusal::NewerTs) } else { Ok(()) }
 }
 
 /// `target` may be killed by service member `me`: not a channel service (`+k`, as ircu2's `m_kill` refuses) and not

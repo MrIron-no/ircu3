@@ -128,6 +128,14 @@ configuration are judged by the old grant, events after it by the new one, on ev
   `JOIN`. `channel.burst` lets a pseudo-user join as one member of an ircu2 `BURST` (`ServiceAct::BurstJoin`,
   GNUWorld's `xServer::JoinChannel`): opped or voiced and with modes, at the channel's TS; with `channel.burst.ts` at
   an older TS, which wipes the channel's modes, bans, topic and every member's status as an older `BURST` does.
+  From rules version 2, `channel.ts` lets a service set modes with the channel's timestamp (`ServiceAct::ModeTs`), as
+  GNUWorld's `Mode(chan, "+R", channelTS)` does: an older one becomes the channel's and nothing is wiped, a newer one
+  is refused.
+- **TLS fingerprints are for services only.** From rules version 2 the state holds the SHA-256 fingerprint of every
+  user's TLS client certificate (as ircu2 keeps it, 64 lowercase hex digits), recorded just before its introduction
+  and again after a resume or a Hydra promotion onto another certificate. Clients never see it and the admin API's
+  JSON leaves it out. Every replica holds them all, service members included; `ServiceCore::tls_fingerprint`, which
+  needs the `user.tls.fingerprint` scope, is the only check. A P10 user's comes from its `N` line.
 - **A service acts as a pseudo-user or as its server.** An act (`ServiceAct`: a forced mode, a kick, a kill, a
   G-line, ...) may name one of the service's pseudo-users as its source (`by`). It is then checked against the
   service's grant, not against anything the pseudo-user is in IRC terms, and shown to clients and to P10 as that

@@ -135,6 +135,33 @@ fn nick_introduction_maps_to_a_mesh_user() {
     // An unknown address (AAAAAA) is "" in the mesh (p10-border.md §3 "IP").
     let i = l.run("AF N Bob 1 947957852 b b.example AAAAAA AFAAB :b");
     assert!(matches!(&i.ops[0], P10Op::Nick { ip, .. } if ip.is_empty()));
+    // The fingerprint after `+z` (NETWORK_FEATURES) follows the `Nick` as its own op in the batch (core checks its
+    // form); `_` is none, and no op follows.
+    let fp = "0f".repeat(32);
+    let i = l.run(&format!(
+        "AF N Tls 1 947957852 t t.example +z {fp} B]AAAB AFAAC :t"
+    ));
+    match i.ops.as_slice() {
+        [
+            P10Op::Nick {
+                session, umodes, ..
+            },
+            P10Op::TlsFingerprint {
+                session: s,
+                fingerprint,
+            },
+        ] => {
+            assert!(umodes.tls);
+            assert_eq!((s, fingerprint), (session, &fp));
+        }
+        ops => panic!("{ops:?}"),
+    }
+    let i = l.run("AF N Plain 1 947957852 p p.example +z _ B]AAAB AFAAD :p");
+    assert!(
+        matches!(i.ops.as_slice(), [P10Op::Nick { .. }]),
+        "{:?}",
+        i.ops
+    );
 }
 
 #[test]

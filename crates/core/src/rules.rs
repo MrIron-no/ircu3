@@ -13,14 +13,43 @@ use crate::state::{Channel, ChannelModes, Gline, Membership, State, User};
 pub const INITIAL_RULES: u16 = 1;
 /// Highest rules version this build can apply and a node advertises by default.
 pub const SUPPORTED_MAX_RULES: u16 = 1;
-/// Highest rules version a node may advertise under the test-only `NodeConfig::allow_unreleased_rules`. No rule of
-/// this build depends on a version above [`SUPPORTED_MAX_RULES`]: the next version exists only so the activation
-/// mechanism (advertising, `ActivateRules`, the halt of a node that cannot run the network's version) stays exercised.
-/// A semantic change to `apply` gets a version above [`SUPPORTED_MAX_RULES`] here, gated on
-/// `state.rules_version`, and is released by raising [`SUPPORTED_MAX_RULES`] to it.
+/// Highest rules version a node may advertise under the test-only `NodeConfig::allow_unreleased_rules`. A semantic
+/// change to `apply` gets a version above [`SUPPORTED_MAX_RULES`] here, gated on `state.rules_version`, and is
+/// released by raising [`SUPPORTED_MAX_RULES`] to it. Rules 2, not released yet, holds [`TLS_FINGERPRINT_RULES`] and
+/// [`MODE_TS_RULES`]; on rules 1 every node applies as before.
 pub const UNRELEASED_MAX_RULES: u16 = 2;
 const _: () = assert!(INITIAL_RULES <= SUPPORTED_MAX_RULES);
 const _: () = assert!(SUPPORTED_MAX_RULES <= UNRELEASED_MAX_RULES);
+/// From this rules version users carry their TLS client certificate fingerprint ([`State::tls_fingerprints`]):
+/// `UserTlsFingerprint` (just before an introduction, after a resume or a Hydra promotion) and a P10 `NICK`'s
+/// (`P10Op::TlsFingerprint`) record it. Below it none is recorded, those events and ops are not sent, and the state
+/// encodes as in builds without fingerprints.
+pub const TLS_FINGERPRINT_RULES: u16 = 2;
+/// From this rules version a service may set a channel's modes with its timestamp (`ServiceAct::ModeTs`,
+/// `ServiceAct::OpModeTs`), applied as a P10 server's `MODE` timestamp ([`crate::p10::strict::mode_ts`]). Below it
+/// those acts are refused.
+pub const MODE_TS_RULES: u16 = 2;
+const _: () = assert!(TLS_FINGERPRINT_RULES <= UNRELEASED_MAX_RULES);
+const _: () = assert!(MODE_TS_RULES <= UNRELEASED_MAX_RULES);
+
+/// Users carry their TLS certificate fingerprint at `state`'s rules version ([`TLS_FINGERPRINT_RULES`]).
+pub fn tls_fingerprints(state: &State) -> bool {
+    state.rules_version >= TLS_FINGERPRINT_RULES
+}
+
+/// A service's `MODE` may carry a channel timestamp at `state`'s rules version ([`MODE_TS_RULES`]).
+pub fn service_mode_ts(state: &State) -> bool {
+    state.rules_version >= MODE_TS_RULES
+}
+
+/// A TLS client certificate fingerprint as ircu2 keeps one (`cli_tls_fingerprint`, written by `tls_openssl.c` with
+/// `%02x`): the SHA-256 of the certificate's DER, 64 lowercase hex digits, no separators.
+pub fn valid_tls_fingerprint(fingerprint: &str) -> bool {
+    fingerprint.len() == 64
+        && fingerprint
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 /// Most entries of a user's SILENCE list (IRCu `FEAT_MAXSILES`, `SILENCE=25`).
 pub const MAX_SILENCE: usize = 25;
 /// A G-line expires at most this long after it is set or modified (ircu2 `gline.h` `GLINE_MAX_EXPIRE`, 7

@@ -992,6 +992,7 @@ fn introduce_with_a_token_hash_starts_a_hydra_session() {
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session: sid(1),
             nick: "alice".into(),
             ident: "i".into(),
@@ -1042,6 +1043,7 @@ fn introduce_with_a_token_hash_drops_an_invalid_account() {
         InjectOp::Introduce {
             account_id: 5,
             account_flags: 2,
+            tls_fingerprint: None,
             session: sid(1),
             nick: "alice".into(),
             ident: "i".into(),

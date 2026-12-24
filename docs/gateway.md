@@ -415,14 +415,20 @@ network_time = false       # ircu2 FEATURE NETWORK_TIME (only with network_featu
   certificate fingerprint argument, and a user who is logged in gets no second `ACCOUNT` (a change of its account
   flags or a first account id is not sent). This differs from ircu2, whose default is on: a gateway must link to the
   P10 servers in production as they are.
-- **On**, the gateway sends them as ircu2 `main` does: `+z _` (the mesh does not replicate certificate fingerprints,
-  so `_`, ircu2's "no certificate"), and an `ACCOUNT` update when a logged-in user's flags change or it gets its first
-  id. A rename or a different id is never sent; ircu2 refuses both.
+- **On**, the gateway sends them as ircu2 `main` does: `+z <fingerprint>` (the SHA-256 of the user's TLS client
+  certificate, 64 lowercase hex digits, which the mesh replicates from rules version 2; `_`, ircu2's "no certificate",
+  for a user without one and on rules 1), and an `ACCOUNT` update when a logged-in user's flags change or it gets its
+  first id. A rename or a different id is never sent; ircu2 refuses both. A fingerprint that changes later (a resume
+  or a Hydra promotion onto a connection with another certificate) is not sent: P10 has no line for it. ircu2 relays a
+  user's mode change only for the flags that changed (`send_umode_out`), so a `+z <fingerprint>` of a user already
+  `+z` would reach no further than the gateway's peer, and `_` never clears one (`s_user.c` 1282-1284); the P10 side
+  keeps the fingerprint of the introduction until the user is introduced again.
 - **The other extensions ircu2 gates** (IRCv3 message tags on server links, `TAGMSG` (`TM`) to servers, relaying a
   remote `OPMODE +x` toward the user's server) are never sent by the gateway, whatever the setting, so
   `network_time` changes nothing yet. `ircd network sign` refuses `network_time = true` without `network_features`.
 - **Inbound** every extension is accepted whatever the setting, as ircu2 accepts it: a tag prefix, a fingerprint after
-  `+z`, a `TM` (delivered to mesh clients, never relayed back to P10).
+  `+z` (from rules version 2 the P10 user's fingerprint in the mesh, which service members with
+  `user.tls.fingerprint` read), a `TM` (delivered to mesh clients, never relayed back to P10).
 - **Switching.** The settings are part of the signed config, so every gateway the link is handed to behaves the same,
   and the P10 side never changes behaviour with a handoff. A newly signed config switches them on the running link: it
   changes what is sent from then on, as ircu2 applies a `FEATURE` change to later sends; what the peer already has is

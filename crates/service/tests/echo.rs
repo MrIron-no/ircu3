@@ -388,6 +388,7 @@ async fn the_echo_service_answers_a_message_over_an_in_process_mesh() {
                 op: InjectOp::Introduce {
                     account_id: 0,
                     account_flags: 0,
+                    tls_fingerprint: None,
                     session: ALICE,
                     nick: "alice".into(),
                     ident: "alice".into(),

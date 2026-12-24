@@ -674,8 +674,10 @@ fn mode_lines_carry_at_most_six_arguments() {
 }
 
 #[test]
-fn older_mesh_timestamp_is_sent_as_a_burst_then_corrected() {
-    // : the peer has #c at 3000 with its op; the mesh merged it at 1000 and kept Xavier opped.
+fn older_mesh_timestamp_is_sent_as_a_mode_then_corrected() {
+    // The peer has #c at 3000 with its op; the mesh merged it at 1000 and kept Xavier opped. A BURST with the older
+    // TS would wipe the peer's modes and Xavier's op (m_burst.c:281-360); a server MODE carrying it wipes nothing
+    // (channel.c:3516-3526), so the mode changes go with it and Alice joins and is opped explicitly.
     let mut m = mirror();
     run(&mut m, "AF N Xavier 1 900 x x.example B]AAAB AFAAA :x");
     run(&mut m, "AF B #c 3000 +n AFAAA:o");
@@ -687,14 +689,66 @@ fn older_mesh_timestamp_is_sent_as_a_burst_then_corrected() {
     assert_eq!(
         &lines[1..],
         &[
-            // Accepted outside a burst (m_burst.c:203-206); the peer wipes its side.
-            "AB B #c 1000 +t ABAAA:o".to_string(),
-            "AB M #c +o AFAAA 1000".to_string(),
+            "AB M #c -n+t 1000".to_string(),
+            "ABAAA J #c 1000".to_string(),
+            "AB M #c +o ABAAA 1000".to_string(),
         ]
     );
+    assert!(lines.iter().all(|l| !l.contains(" B #c")), "{lines:?}");
     let mc = m.channel("#c").expect("c");
     assert_eq!(mc.ts, 1000);
     assert_eq!(mc.modes.flags, BTreeSet::from(['t']));
+    assert!(mc.members[&cn("AFAAA")].op.is_some());
+    assert!(run_diff(&mut m, &t, &Hints::default()).is_empty());
+}
+
+/// A lowered TS with real removals: the peer's op, voice, ban and key the mesh's channel no longer has go explicitly,
+/// the first line carrying the older TS; nothing is wiped by a BURST.
+#[test]
+fn older_mesh_timestamp_sends_removals_explicitly() {
+    let mut m = mirror();
+    run(&mut m, "AF N Xavier 1 900 x x.example B]AAAB AFAAA :x");
+    run(&mut m, "AF N Yann 1 900 y y.example B]AAAB AFAAB :y");
+    run(
+        &mut m,
+        "AF B #c 3000 +ntk sekrit AFAAA:o,AFAAB:v :%*!*@bad.example",
+    );
+    let mut c = chan(
+        "#c",
+        1000,
+        &[
+            (cn("AFAAA"), MMember::default()),
+            (cn("AFAAB"), MMember::default()),
+        ],
+    );
+    c.modes.flags = BTreeSet::from(['n', 't']);
+    let t = target(&[], &[c], &["AFAAA", "AFAAB"]);
+    let lines = run_diff(&mut m, &t, &Hints::default());
+    assert_eq!(
+        lines,
+        vec!["AB M #c -kbov sekrit *!*@bad.example AFAAA AFAAB 1000".to_string()]
+    );
+    let mc = m.channel("#c").expect("c");
+    assert_eq!(mc.ts, 1000);
+    assert!(mc.bans.is_empty() && mc.modes.key.is_none());
+    assert!(run_diff(&mut m, &t, &Hints::default()).is_empty());
+}
+
+/// The peer's limit equal to the mesh's and nothing else to change: the older TS goes with `+l` of that same limit,
+/// which the peer ignores (channel.c:2436-2438) after taking the TS.
+#[test]
+fn older_mesh_timestamp_with_nothing_to_change_keeps_the_limit() {
+    let mut m = mirror();
+    run(&mut m, "AF N Xavier 1 900 x x.example B]AAAB AFAAA :x");
+    run(&mut m, "AF B #c 3000 +l 20 AFAAA");
+    let mut c = chan("#c", 1000, &[(cn("AFAAA"), MMember::default())]);
+    c.modes.limit = Some(20);
+    let t = target(&[], &[c], &["AFAAA"]);
+    let lines = run_diff(&mut m, &t, &Hints::default());
+    assert_eq!(lines, vec!["AB M #c +l 20 1000".to_string()]);
+    let mc = m.channel("#c").expect("c");
+    assert_eq!((mc.ts, mc.modes.limit), (1000, Some(20)));
+    assert!(run_diff(&mut m, &t, &Hints::default()).is_empty());
 }
 
 #[test]
@@ -1523,6 +1577,41 @@ fn nick_z_fingerprint_only_with_network_features() {
         FEATURES_ON,
     ));
     assert!(lines.contains(&on[0]), "{lines:?}");
+}
+
+/// The mesh's fingerprint of a user (rules 2) follows `+z` with NETWORK_FEATURES, as ircu2 `main` sends
+/// `cli_tls_fingerprint` (s_user.c:1377-1390); without them `+z` still goes alone. A fingerprint that changes after
+/// the introduction sends nothing: P10 has no line to update one.
+#[test]
+fn nick_z_carries_the_mesh_fingerprint_with_network_features() {
+    let fp = "0f".repeat(32);
+    let mut t = target(&[("ABAAA", tls_user())], &[], &[]);
+    t.fingerprints.insert(cn("ABAAA"), fp.clone());
+    let on = wires(&burst_with(&mut mirror(), &t, NOW, FEATURES_ON));
+    assert_eq!(
+        on[0],
+        format!("AB N Alice 1 1000 ~u h.example +irz acct:7 {fp} DAAAIF ABAAA :real")
+    );
+    let off = wires(&burst(&mut mirror(), &t, NOW));
+    assert_eq!(
+        off[0],
+        "AB N Alice 1 1000 ~u h.example +irz acct:7 DAAAIF ABAAA :real"
+    );
+    let mut m = mirror();
+    burst_with(&mut m, &t, NOW, FEATURES_ON);
+    let mut changed = t.clone();
+    changed.fingerprints.insert(cn("ABAAA"), "1e".repeat(32));
+    let nn = numnicks(&changed);
+    let lines = wires(&diff_with(
+        &mut m,
+        &changed,
+        &Hints::default(),
+        &nn,
+        &Foreigners,
+        NOW,
+        FEATURES_ON,
+    ));
+    assert!(lines.is_empty(), "{lines:?}");
 }
 
 /// Off, the burst is what a production P10 server parses: no `@` tag prefix, no `TM`, no fingerprint, and every

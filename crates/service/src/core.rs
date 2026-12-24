@@ -535,6 +535,24 @@ impl ServiceCore {
         self.server.find_user(nick)
     }
 
+    /// The TLS client certificate fingerprint of user `session` (a mesh user or a P10 user) in the live state: the
+    /// SHA-256 of the certificate, 64 lowercase hex digits, as ircu2 keeps it; `Ok(None)` for a user without one or
+    /// an unknown session. Needs `user.tls.fingerprint` (clients never see a fingerprint). The network records
+    /// fingerprints only from rules version 2 (`rules::TLS_FINGERPRINT_RULES`): users introduced before have none
+    /// until a resume or a Hydra promotion records theirs.
+    ///
+    /// This member, a full replica, holds every user's fingerprint in its state (`State::tls_fingerprints`) and its
+    /// log whatever its grant: this accessor is the only place the scope is checked, so a service that reads
+    /// [`ServiceCore::state`] or the events directly sees them all.
+    pub fn tls_fingerprint(&self, session: SessionId) -> Result<Option<&str>, SubmitError> {
+        self.need(Scope::UserTlsFingerprint)?;
+        Ok(self
+            .state()
+            .tls_fingerprints
+            .get(&session)
+            .map(String::as_str))
+    }
+
     /// A mesh link to member `peer` is up (its certificate verified by the transport).
     pub fn link_up(&mut self, now: Time, link: LinkId, peer: ServerId) {
         self.links.insert(link, peer);
@@ -603,6 +621,7 @@ impl ServiceCore {
             InjectOp::Introduce {
                 account_id: 0,
                 account_flags: 0,
+                tls_fingerprint: None,
                 session,
                 nick: user.nick,
                 ident: user.ident,

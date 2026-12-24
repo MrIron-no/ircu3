@@ -54,6 +54,7 @@ fn introduce(s: u8, nick: &str) -> InjectOp {
     InjectOp::Introduce {
         account_id: 0,
         account_flags: 0,
+        tls_fingerprint: None,
         session: sid(s),
         nick: nick.into(),
         ident: "i".into(),
@@ -758,5 +759,140 @@ fn v6_inject_ops_json_forms() {
         let v = serde_json::to_value(&op).expect("json");
         assert_eq!(v["op"], name);
         assert_eq!(serde_json::from_value::<InjectOp>(v).ok(), Some(op));
+    }
+}
+
+/// [`mesh_with`] whose nodes advertise rules 2 (`allow_unreleased_rules`), ticked until every node runs it.
+fn rules2_mesh() -> Mesh {
+    let mut m = Mesh::new_with(3, &[(0, 1), (1, 2), (0, 2)], |c| {
+        pinned(c);
+        c.allow_unreleased_rules = true;
+        c.max_rules_version = 2;
+    });
+    m.run();
+    let mut ms = 500;
+    while ms <= 3_000 {
+        m.tick_all(ms);
+        ms += 500;
+    }
+    let config = network(3).to_net_config(1, netconfig::public_key(&SECRET));
+    let out = m.nodes[0].handle(
+        t(3_100),
+        Input::ProposeNetworkConfig {
+            request: RequestId(900),
+            signature: config.sign(&SECRET),
+            config,
+            expect_head: None,
+        },
+    );
+    m.absorb(0, out);
+    m.run();
+    let mut ms = 3_500;
+    while m.nodes.iter().any(|n| n.state().rules_version != 2) {
+        assert!(ms < 30_000, "rules 2 not activated");
+        m.tick_all(ms);
+        ms += 500;
+    }
+    m
+}
+
+/// An introduction's certificate fingerprint goes just before it (a `UserTlsFingerprint`) only under rules 2 (and
+/// only for a user on TLS);
+/// `TlsFingerprint` (`UserTlsFingerprint`) is refused below it, and under it needs a user of this server and a
+/// well-formed fingerprint, and applies on every node.
+#[test]
+fn tls_fingerprints_follow_the_rules_version() {
+    let fp = "0f".repeat(32);
+    let with_fp = |s: u8, nick: &str, tls: bool| match introduce(s, nick) {
+        InjectOp::Introduce {
+            session,
+            nick,
+            ident,
+            host,
+            ip,
+            realname,
+            account,
+            umodes,
+            invisible,
+            hydra,
+            account_id,
+            account_flags,
+            ..
+        } => InjectOp::Introduce {
+            session,
+            nick,
+            ident,
+            host,
+            ip,
+            realname,
+            account,
+            umodes,
+            tls,
+            invisible,
+            hydra,
+            account_id,
+            account_flags,
+            tls_fingerprint: Some(fp.clone()),
+        },
+        _ => unreachable!(),
+    };
+    let update = |f: Option<String>| InjectOp::TlsFingerprint {
+        session: sid(1),
+        fingerprint: f,
+    };
+    // The events created: an introduction with a certificate is the `UserTlsFingerprint`, then the introduction.
+    let created = |out: &[Output]| -> Vec<Payload> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Created { event, .. } => Some(event.payload.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let carried = |out: &[Output]| match created(out).as_slice() {
+        [Payload::UserIntroduce { .. }] => None,
+        [
+            Payload::UserTlsFingerprint {
+                session,
+                fingerprint,
+            },
+            Payload::UserIntroduce { session: s, .. },
+        ] if session == s => fingerprint.clone(),
+        p => panic!("{p:?}"),
+    };
+
+    let mut m = mesh_with(|_| {});
+    let out = hinject(&mut m, 0, 101, with_fp(1, "alice", true));
+    assert_eq!(carried(&out), None, "rules 1");
+    let out = hinject(&mut m, 0, 12, update(Some("1e".repeat(32))));
+    assert_eq!(refused(&out), Some(ParityRefusal::Rules(2).to_string()));
+
+    let mut m = rules2_mesh();
+    let out = hinject(&mut m, 0, 101, with_fp(1, "alice", true));
+    assert_eq!(carried(&out), Some(fp.clone()));
+    let out = hinject(&mut m, 0, 102, with_fp(2, "bob", false));
+    assert_eq!(carried(&out), None, "not on TLS");
+    for n in &m.nodes {
+        assert_eq!(n.state().tls_fingerprints.get(&sid(1)), Some(&fp));
+    }
+    let out = hinject(&mut m, 1, 11, update(Some("1e".repeat(32))));
+    assert_eq!(refused(&out), Some(ParityRefusal::NotOwner.to_string()));
+    let out = hinject(&mut m, 0, 12, update(Some("1E".repeat(32))));
+    assert_eq!(
+        refused(&out),
+        Some(ParityRefusal::InvalidFingerprint.to_string())
+    );
+    let out = hinject(&mut m, 0, 13, update(Some("1e".repeat(32))));
+    assert_eq!(refused(&out), None);
+    for n in &m.nodes {
+        assert_eq!(
+            n.state().tls_fingerprints.get(&sid(1)),
+            Some(&"1e".repeat(32))
+        );
+    }
+    let out = hinject(&mut m, 0, 14, update(None));
+    assert_eq!(refused(&out), None);
+    for n in &m.nodes {
+        assert_eq!(n.state().tls_fingerprints.get(&sid(1)), None);
     }
 }

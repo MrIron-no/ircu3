@@ -364,6 +364,39 @@ impl Server {
         self.inject(conn, &nick, InjectOp::Address { session, host, ip });
     }
 
+    /// After a resume or a Hydra promotion made `conn` the session's connection, its TLS client certificate
+    /// fingerprint becomes the user's (`UserTlsFingerprint`), when it differs from the one recorded. Only under
+    /// `rules::TLS_FINGERPRINT_RULES`: below it no fingerprint is replicated.
+    pub(super) fn replicate_fingerprint(&mut self, conn: ConnId) {
+        let (Some(session), Some(c)) = (self.session_of(conn), self.conns.get(&conn)) else {
+            return;
+        };
+        let state = self.node.state();
+        if !rules::tls_fingerprints(state) {
+            return;
+        }
+        let peer = &c.conn.peer;
+        let fingerprint = peer
+            .cert_sha256
+            .clone()
+            .filter(|f| peer.tls && rules::valid_tls_fingerprint(f));
+        if state.users.get(&session).is_none_or(|u| {
+            state.tls_fingerprints.get(&session) == fingerprint.as_ref()
+                || (fingerprint.is_some() && !u.umodes.tls)
+        }) {
+            return;
+        }
+        let nick = self.nick_of(conn).to_string();
+        self.inject(
+            conn,
+            &nick,
+            InjectOp::TlsFingerprint {
+                session,
+                fingerprint,
+            },
+        );
+    }
+
     /// `FAIL RESUME <code>`, then registration continues (and the lines that waited for the answer run).
     fn resume_failed(&mut self, conn: ConnId, code: FailCode, why: &str) {
         self.resume_fail(conn, code, why);
@@ -477,6 +510,7 @@ impl Server {
         self.by_session.insert(session, conn);
         self.listeners = None;
         self.replicate_address(conn);
+        self.replicate_fingerprint(conn);
         let opered = self.local_modes(conn).oper.is_some();
         // `RESUME SUCCESS` (after any SASL abort replies), then the replay, inside a `draft/resume-0.6` batch when
         // the client negotiated `batch` (`server/label.rs`): closed after the view burst of the next flush.

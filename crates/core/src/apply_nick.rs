@@ -179,6 +179,7 @@ pub(crate) fn remove_user(state: &mut State, session: SessionId) {
         remove_mapping(state, &user.nick, session);
         state.p10.remove_user(session);
         state.numnicks.remove(session);
+        state.tls_fingerprints.remove(&session);
     }
 }
 

@@ -605,6 +605,14 @@ pub enum P10Op {
         types: crate::sline::SlineTypes,
         pattern: String,
     },
+    /// The certificate fingerprint after `+z` in a P10 user's `NICK`/`N` introduction (ircu2 `NETWORK_FEATURES`,
+    /// `s_user.c` 1282-1284, 1377-1390), right after its `Nick` op in the same batch: the user's
+    /// `State::tls_fingerprints` entry. Sent only under `rules::TLS_FINGERPRINT_RULES` (rules version 2), never for
+    /// `_` (no certificate); applied only for a P10 user with `+z`, when well formed.
+    TlsFingerprint {
+        session: SessionId,
+        fingerprint: String,
+    },
 }
 
 /// The modes of a user `OPMODE` (ircu2 supports exactly `+o`, `-o` and `+x`), from a uworld server over P10

@@ -89,7 +89,10 @@ impl Scope {
     /// False if `payload` may change what it does not name.
     fn add(&mut self, payload: &Payload) -> bool {
         match payload {
-            Payload::Probe { .. } | Payload::ServerReloaded { .. } => {}
+            // A TLS fingerprint is never shown to clients.
+            Payload::Probe { .. }
+            | Payload::ServerReloaded { .. }
+            | Payload::UserTlsFingerprint { .. } => {}
             Payload::UserConnect { session, .. }
             | Payload::UserRegister { session, .. }
             | Payload::UserIntroduce { session, .. }
@@ -185,6 +188,8 @@ impl Scope {
             ServiceAct::Jupe { .. } | ServiceAct::Sline { .. } => {}
             ServiceAct::Mode { .. }
             | ServiceAct::OpMode { .. }
+            | ServiceAct::ModeTs { .. }
+            | ServiceAct::OpModeTs { .. }
             | ServiceAct::ClearMode { .. }
             | ServiceAct::Gline { .. }
             | ServiceAct::BurstJoin { .. } => return false,
@@ -196,7 +201,8 @@ impl Scope {
     /// the holder of the nick (a collision): not narrowed.
     fn add_p10(&mut self, op: &P10Op) -> bool {
         match op {
-            P10Op::EndOfBurst { .. } => {}
+            // No view shows a TLS fingerprint.
+            P10Op::EndOfBurst { .. } | P10Op::TlsFingerprint { .. } => {}
             P10Op::Quit { session, .. }
             | P10Op::UserMode { session, .. }
             | P10Op::Away { session, .. }

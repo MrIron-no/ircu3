@@ -1293,9 +1293,11 @@ impl Server {
             .map_or(0, |s| self.generation_of(s))
             .to_string();
         self.hydra_send(conn, &["PRIMARY", &generation]);
-        // The new primary's address becomes the user's, so bans match where the user is now; and a promotion never
-        // gives privileges: an OPER grant bound to a certificate or an address the new connection lacks is dropped.
+        // The new primary's address and certificate fingerprint become the user's, so bans match where the user is
+        // now; and a promotion never gives privileges: an OPER grant bound to a certificate or an address the new
+        // connection lacks is dropped.
         self.replicate_address(conn);
+        self.replicate_fingerprint(conn);
         self.recheck_oper(conn);
         // Resume (resume.md): the new primary's resume token becomes the session's.
         self.submit_token(conn);

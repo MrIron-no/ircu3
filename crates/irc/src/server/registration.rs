@@ -517,6 +517,8 @@ impl Server {
             hydra: token_hash,
             account_id: account_meta.id,
             account_flags: account_meta.flags,
+            // The node keeps it only under rules 2 (`rules::TLS_FINGERPRINT_RULES`).
+            tls_fingerprint: peer.cert_sha256.clone().filter(|_| peer.tls),
         };
         let request = self.alloc_request();
         if let Some(client) = self.conns.get_mut(&conn) {

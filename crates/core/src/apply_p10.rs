@@ -468,6 +468,18 @@ impl Cx<'_> {
             // There is no P10 spam filter: S-lines come only from the mesh's (`ServiceAct::Sline`). The border never
             // batches an `SL`; one in a log changes nothing.
             P10Op::Sline { .. } => {}
+            P10Op::TlsFingerprint {
+                session,
+                fingerprint,
+            } => {
+                if rules::tls_fingerprints(state)
+                    && rules::valid_tls_fingerprint(fingerprint)
+                    && is_foreign(state, *session)
+                    && state.users.get(session).is_some_and(|u| u.umodes.tls)
+                {
+                    state.tls_fingerprints.insert(*session, fingerprint.clone());
+                }
+            }
         }
     }
 

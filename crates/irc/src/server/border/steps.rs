@@ -109,10 +109,14 @@ pub(super) fn step_kind(event: &Event) -> StepKind {
                 ServiceAct::Sline { .. } => return StepKind::Scoped(names),
                 ServiceAct::Mode { channel, .. }
                 | ServiceAct::OpMode { channel, .. }
+                | ServiceAct::ModeTs { channel, .. }
+                | ServiceAct::OpModeTs { channel, .. }
                 | ServiceAct::ClearMode { channel, .. }
                 | ServiceAct::BurstJoin { channel, .. } => {
-                    if let ServiceAct::Mode { changes, .. } | ServiceAct::OpMode { changes, .. } =
-                        act
+                    if let ServiceAct::Mode { changes, .. }
+                    | ServiceAct::OpMode { changes, .. }
+                    | ServiceAct::ModeTs { changes, .. }
+                    | ServiceAct::OpModeTs { changes, .. } = act
                     {
                         names.users.extend(changes.iter().filter_map(|c| match c {
                             ircu3_core::event::ModeChange::Op { target, .. }

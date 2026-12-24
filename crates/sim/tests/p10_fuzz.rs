@@ -1331,6 +1331,7 @@ impl Run {
                     hydra: None,
                     account_id: 0,
                     account_flags: 0,
+                    tls_fingerprint: None,
                 };
                 if self.w.inject(SVC, op).is_ok() {
                     self.pseudo.push(session);

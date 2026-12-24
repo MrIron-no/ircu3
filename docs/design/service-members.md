@@ -95,6 +95,8 @@ A channel a pseudo-user creates by joining it gives it ops, as a services server
 | `channel.burst.ts` | a burst join with a TS older than the channel's | `ServiceAct::BurstJoin` | with `channel.burst`; wipes the channel's modes, bans, topic and every member's op and voice first, as an older `BURST` |
 | `query.xquery` | send an `XQUERY` to a P10 server or another service member (§6) | directed query | checked by the asking member, the P10 border and the member asked; answering needs no scope |
 | `account.lookup` | look up an account's name and id in the network's policy backend (§6) | directed query | checked by the asking member and the member whose backend answers |
+| `channel.ts` | a channel `MODE` or `OPMODE` carrying the channel's timestamp | `ServiceAct::ModeTs`, `ServiceAct::OpModeTs` | with the mode scope used; rules 2; an older TS becomes the channel's, nothing is wiped (below) |
+| `user.tls.fingerprint` | read the users' TLS client certificate fingerprints | `ServiceCore::tls_fingerprint` | nothing to apply: the member reads its replica; clients never see a fingerprint (below) |
 
 **Acting as a pseudo-user or as the server.** An act may be authored by one of the service's pseudo-users (the
 event's `session`), whose nick is then the setter IRCu shows (a G-line's, a ban's, a topic's), or by the service's
@@ -115,6 +117,39 @@ P10. The server-sourced acts (`ServiceAct`, variant order append-only):
 | `Sline` | `sline` | `pattern`, `active`, `expire`, `types` | an S-line (ircu2's `SL`), ordered by the act's stamp |
 | `UserOpMode` | `user.opmode` | `target`, `mode` (`Oper`, `Deoper`, `HideHost`), `class` (with `Oper` only; `None`: the grant's default) | ircu2's `OPMODE <nick> +o\|-o\|+x` (`ms_opmode`), applied as a uworld server's `OM` over P10 (below) |
 | `BurstJoin` | `channel.burst` (an older TS also `channel.burst.ts`; `+R` also `channel.register`) | `channel`, `ts` (`None`: the channel's, or now for a new one), `modes` (the channel modes to add), `op`, `voice` | with a pseudo-user (`by`) only, refused without one when submitted and at apply; the pseudo-user joins as one member of an ircu2 `BURST` (below) |
+| `ModeTs` | `channel.mode` and `channel.ts` (`+R` also `channel.register`); rules 2 | `channel`, `changes`, `ts` | `Mode` with the channel timestamp (below) |
+| `OpModeTs` | `channel.opmode` and `channel.ts` (`+R` also `channel.register`); rules 2 | `channel`, `changes`, `ts` | `OpMode` with the channel timestamp |
+
+**Channel timestamps on a `MODE`** (`ModeTs`/`OpModeTs`, scope `channel.ts`, rules 2: GNUWorld's
+`xServer::Mode(chan, "+R", channelTS)`, `mod.cservice/cservice.cc`, which sets a channel's modes with its registered
+TS without joining). `ts` is in Unix seconds and applies as a P10 server's `MODE` timestamp (ircu2 `channel.c`
+3515-3552, core's `strict::mode_ts`), compared with the channel's TS in whole seconds:
+
+- **Older**: the channel takes it and the changes apply. Nothing is wiped (unlike an older `BURST` or burst join):
+  modes, bans, topic and every member's op and voice stay. Clients see only the `MODE`.
+- **Equal** (in seconds, whatever the milliseconds of the mesh's own stamp): the changes apply.
+- **Newer**: the act is refused (`service: channel timestamp newer than the channel's`), deterministically at apply
+  and already when submitted, as ircu2 bounces a desynced server's `MODE` (3527-3550).
+- 0: no timestamp, as `Mode` (and no `channel.ts` needed).
+
+The acts are rules version 2's (`rules::MODE_TS_RULES`): on rules 1 they are refused whatever `ts` (`service: needs
+rules version 2`), so no event of a variant an older build cannot read is ever created there. Over P10 the older TS
+goes out as a `MODE` with it (p10-border.md), which wipes nothing on the P10 side either.
+
+**TLS fingerprints** (rules 2, `rules::TLS_FINGERPRINT_RULES`). The state holds the SHA-256 of each user's TLS
+client certificate as ircu2 keeps it (`cli_tls_fingerprint`: 64 lowercase hex digits, no separators) in
+`State::tls_fingerprints`, beside the users: for a mesh user from the `UserTlsFingerprint` its server sends just
+before the introduction (in that server's order, so no state has the user without it), for a P10 user from the
+fingerprint after `+z` in its `N` line (`P10Op::TlsFingerprint`, in the same batch), and after a resume or a Hydra
+promotion the new connection's (`UserTlsFingerprint` again, only when it differs). Clients never see it, and the
+admin API's JSON leaves it out. Users introduced before the network activated rules 2 have none until a resume or
+promotion records one. A pseudo-user has no client certificate: an introduction claiming one is refused (`service:
+not a service payload`).
+
+**Who can read them.** A service member is a full replica: whatever its grant, its state and the events it receives
+hold every user's fingerprint. `ServiceCore::tls_fingerprint`, which needs `user.tls.fingerprint`, is the only place
+the scope is checked; a service that reads `ServiceCore::state` or the events directly sees every fingerprint. The
+scope is the contract a service's code keeps, not a protection against it (every hub holds them as well).
 
 **Burst joins** (`BurstJoin`, GNUWorld's `xServer::JoinChannel`, `src/server.cc`). A GNUWorld client joins a
 channel through its server's `BURST` while that server bursts, and later with its own `J` and a `+o` from its server;
@@ -217,8 +252,9 @@ the pseudo-user (quit, the member's restart or split). A user `OPMODE` of one's 
 (`OwnPseudoUser`).
 
 Never a service's: client connections (`UserConnect`, `UserRegister`), the Hydra and resume payloads, `UserUpgrade`,
-`UserAddress`, `P10Ops`. Node mechanics (`Probe`, `ServerRestarted`, `ActivateRules`, `Exclude`, `Readmit`,
-`NetworkConfig`, `Partition`, `Merge`, `ServerReloaded`) are a service's like any node's: it is a full replica.
+`UserAddress`, `UserTlsFingerprint`, `P10Ops`. Node mechanics (`Probe`, `ServerRestarted`, `ActivateRules`,
+`Exclude`, `Readmit`, `NetworkConfig`, `Partition`, `Merge`, `ServerReloaded`) are a service's like any node's: it is
+a full replica.
 
 ## 3. The authority check in apply
 
@@ -383,8 +419,8 @@ The library a Rust service links; integration guide and example in `crates/servi
   `set_user_opmode` (`ServiceAct::UserOpMode`), `send` (from a
   pseudo-user), `send_as_server`, `reply_check`, `reply_sasl`, `reply_directed`, `reply_spam`; each returns a
   `SubmitError` (`NotReady`, `Scope`, `Refused(<the node's reason>)`) when refused locally. State: `final_state`/`final_frontier`, `state` (live), `grant`, `pseudo_users`, `find_user`,
-  `linked_peers`. Hot upgrade: `freeze`, `restore`. Output: `take_actions` (`Send`, `Close`, `SetTimer`, `Dial`,
-  `NetworkChanged`, `Event`).
+  `tls_fingerprint` (`user.tls.fingerprint`), `linked_peers`. Hot upgrade: `freeze`, `restore`. Output:
+  `take_actions` (`Send`, `Close`, `SetTimer`, `Dial`, `NetworkChanged`, `Event`).
 - `Event`: `Ready`, `Final`, `FinalReset`, `StateChanged` (opt-in), `Message`, `Directed`, `Check`/`CheckDone`,
   `Sasl`/`SaslAbort`, `Spam`/`SpamDone` (the spam filter), `Accepted`/`Confirmed`/`Refused` (submissions), `Warning`.
 - State a service reads includes each user's connect time (`User::connected_ms`: the stamp of its introduction, or
@@ -411,7 +447,11 @@ The library a Rust service links; integration guide and example in `crates/servi
   named, a class refused, a re-class by the same member, another source's grant kept); the `oper_classes` config
   check; the same log refused identically on two states and counted by the log; a
   config change moving the authority at its position; pseudo-users quitting at a restart and on the other side of a
-  partition; the connect time kept across a nick change.
+  partition; the connect time kept across a nick change; a `MODE`/`OPMODE` with a channel timestamp (older taken
+  without a wipe, equal in seconds, newer refused, the scope and rules 2 needed, from the server and from a
+  pseudo-user). `crates/core/tests/tls_fingerprint.rs`: fingerprints kept only under rules 2 (from the
+  `UserTlsFingerprint` before an introduction and after a takeover), the state's encodings on rules 1 and 2, never in
+  JSON, and a merge.
 - Simulator (`crates/sim/tests/services.rs`, `FakeService` in `crates/sim/src/service.rs`): pseudo-user X, its echo
   (also `X@x.simnet`), an account, a G-line, refusals, a split and heal, a crash and restart; server-sourced `OPMODE`,
   `CLEARMODE`, `NOTICE` and `WALLOPS`; `name@x.simnet` stealth routing with `401`/`402`; a registration check answered

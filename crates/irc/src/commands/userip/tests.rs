@@ -19,6 +19,7 @@ fn introduce(h: &mut H, session: SessionId, nick: &str, ip: &str, account: Optio
     h.host_inject(InjectOp::Introduce {
         account_id: 0,
         account_flags: 0,
+        tls_fingerprint: None,
         session,
         nick: nick.into(),
         ident: "~r".into(),

@@ -36,7 +36,15 @@ impl Node {
         if super::hydra::is_hydra_op(&op)
             || resume::is_resume_op(&op)
             || p10::is_p10_op(&op)
-            || matches!(op, InjectOp::Address { .. })
+            || matches!(
+                op,
+                InjectOp::Address { .. }
+                    | InjectOp::TlsFingerprint { .. }
+                    | InjectOp::Introduce {
+                        tls_fingerprint: Some(_),
+                        ..
+                    }
+            )
         {
             return refuse(
                 self,
@@ -135,7 +143,15 @@ fn expand_lists(state: &State, payload: &mut Payload) {
             channel, changes, ..
         }
         | Payload::ServiceAct {
-            act: ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes },
+            act:
+                ServiceAct::Mode { channel, changes }
+                | ServiceAct::OpMode { channel, changes }
+                | ServiceAct::ModeTs {
+                    channel, changes, ..
+                }
+                | ServiceAct::OpModeTs {
+                    channel, changes, ..
+                },
             ..
         } => (channel, changes),
         _ => return,
@@ -173,6 +189,8 @@ fn service_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
             account_flags,
             // A pseudo-user is never a Hydra session: a service member introduces it as an ordinary user.
             hydra: _,
+            // Refused in `service_inject`: a pseudo-user has no client certificate.
+            tls_fingerprint: _,
         } => (
             Payload::UserIntroduce {
                 session,

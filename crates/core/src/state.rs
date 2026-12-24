@@ -18,7 +18,13 @@ use crate::user_index::UserIndex;
 
 /// Encoded in declaration order (postcard has no field names): the canonical encoding behind [`State::hash`],
 /// snapshots and merge blobs.
+///
+/// From [`rules::TLS_FINGERPRINT_RULES`] on, binary formats carry [`State::tls_fingerprints`] after every other
+/// field (see the `Serialize` impl): a state below it encodes exactly as builds without fingerprints encode it, so
+/// those builds and this one compare state hashes and exchange snapshots, merge blobs and hot-reload blobs on rules
+/// 1. Human-readable formats (the admin API's JSON) never carry the fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct State {
     /// Starts at `rules::INITIAL_RULES`.
     pub rules_version: u16,
@@ -86,6 +92,78 @@ pub struct State {
     /// ([`NickKills`]). Equal in every state.
     #[serde(skip)]
     pub nick_kills: NickKills,
+    /// The SHA-256 fingerprint of each user's TLS client certificate, 64 lowercase hex digits
+    /// ([`rules::valid_tls_fingerprint`], ircu2's `cli_tls_fingerprint`), for the users that have one. Set only under
+    /// [`rules::TLS_FINGERPRINT_RULES`] (empty below it), by `UserTlsFingerprint` (which the introducing server sends
+    /// just before an introduction, and after a resume or a Hydra promotion onto another certificate) and by a P10
+    /// `NICK`'s fingerprint. A user's entry goes with the user; an entry the introduction it was sent for did not
+    /// create a user with `+z` is dropped then. Never shown to clients. Every replica holds every fingerprint: a
+    /// service member reads them through `ServiceCore::tls_fingerprint`, which alone checks the
+    /// `user.tls.fingerprint` scope. Encoded outside the derived fields (the `Serialize` impl).
+    #[serde(skip)]
+    pub tls_fingerprints: BTreeMap<SessionId, String>,
+}
+
+impl Serialize for State {
+    /// The derived fields; then, in binary formats and from [`rules::TLS_FINGERPRINT_RULES`] on, the fingerprints, as
+    /// a pair `(fields, fingerprints)`. Postcard writes a pair as its two encodings one after the other, so a state's
+    /// bytes below that rules version are what a build without fingerprints writes.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        if serializer.is_human_readable() || !rules::tls_fingerprints(self) {
+            return State::serialize(self, serializer);
+        }
+        struct Fields<'a>(&'a State);
+        impl Serialize for Fields<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                State::serialize(self.0, serializer)
+            }
+        }
+        let mut pair = serializer.serialize_tuple(2)?;
+        pair.serialize_element(&Fields(self))?;
+        pair.serialize_element(&self.tls_fingerprints)?;
+        pair.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for State {
+    /// What [`State`]'s `Serialize` writes: the derived fields (a map in named formats), followed by the fingerprints
+    /// when their `rules_version` says the state has them.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+        if deserializer.is_human_readable() {
+            return State::deserialize(deserializer);
+        }
+        struct Fields;
+        impl<'de> DeserializeSeed<'de> for Fields {
+            type Value = State;
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<State, D::Error> {
+                State::deserialize(d)
+            }
+        }
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = State;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a state")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<State, A::Error> {
+                let mut state = seq
+                    .next_element_seed(Fields)?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                if rules::tls_fingerprints(&state) {
+                    state.tls_fingerprints = seq
+                        .next_element()?
+                        .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                }
+                Ok(state)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<State, A::Error> {
+                State::deserialize(de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_tuple(2, V)
+    }
 }
 
 /// The most recent nick-collision kills applied to a [`State`] (a nick claim in the log, a P10 `NICK`, a `Merge`),
@@ -318,6 +396,7 @@ impl Default for State {
             numnicks: Default::default(),
             user_index: UserIndex::default(),
             nick_kills: NickKills::default(),
+            tls_fingerprints: BTreeMap::new(),
         }
     }
 }

@@ -169,6 +169,17 @@ Rules per op:
     goes as a `BURST` from the service's server, which ircu2 takes outside a net burst (`m_burst.c` 203-206) and
     applies with its TS rules, kicking its own Net Riders. While the service's server is still in its netjoin the
     membership is part of that server's `B` (above).
+  - Any other mesh channel older than the peer's (a heal whose older instance had no netjoin of its own, as after a
+    soft split; a service's `MODE` with an older channel timestamp, service-members.md) gets the older TS with a
+    `MODE` carrying it (`channel.c` 3516-3526), which the peer takes without wiping anything: the mode changes the
+    diff would send go with it (the first line carries the TS; with nothing to change, `-l` on a channel without a
+    limit, or its own limit again, both of which the peer ignores after taking the TS, `channel.c` 2436-2450), then
+    the departures, arrivals (`J #c <ts>` at the channel's own TS now, so no `JOIN` wipes either, `m_join.c`
+    406-432) and their status, explicitly. A `BURST` with the older TS would wipe the peer's modes, bans and every
+    member's op and voice, which ircu2 does only at a net junction. Each server relays a `MODE` that changed something
+    with its channel's TS (`modebuf_flush_int`), so the servers behind the peer take it too; a `MODE` that changes
+    nothing is not relayed, so then only the peer takes it at once. A later gateway's net burst (a border move)
+    carries the same TS and wipes nothing.
   - Net Riders of a `BURST` (a peer's `B`, a service's older burst join) are kicked by the side that owns them, as
     each ircu2 server kicks only its own users (`m_burst.c` 306-317): the mesh kicks its users and the border sends
     each as `<its server> K #c <rider> :Net Rider`; the peer's servers kick theirs and their `K`s come back.

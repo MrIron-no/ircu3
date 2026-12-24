@@ -8,7 +8,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ircu3_core::ids::{Incarnation, ServerId, Time};
+use ircu3_core::ids::{Incarnation, ServerId, SessionId, Time};
 use ircu3_core::netconfig;
 use ircu3_core::rules;
 use ircu3_core::service::{Scope, ServiceGrant};
@@ -187,7 +187,7 @@ async fn a_service_member_queries_another_with_xquery() {
         }
     }
     c.services = vec![
-        ServiceGrant::new("x", &[Scope::QueryXquery]),
+        ServiceGrant::new("x", &[Scope::QueryXquery, Scope::UserTlsFingerprint]),
         ServiceGrant::new("y", &[Scope::Pseudo]),
     ];
     assert_eq!(c.check(), Ok(()));
@@ -222,6 +222,19 @@ async fn a_service_member_queries_another_with_xquery() {
     })
     .await;
     assert_eq!(refused, Err(SubmitError::Scope(Scope::AccountLookup)));
+    // Nor user.tls.fingerprint, which x holds: a session nobody has has no fingerprint.
+    let refused = ask(&y, |c: &mut ServiceCore, _| {
+        c.tls_fingerprint(SessionId(1))
+            .map(|f| f.map(str::to_owned))
+    })
+    .await;
+    assert_eq!(refused, Err(SubmitError::Scope(Scope::UserTlsFingerprint)));
+    let none = ask(&x, |c: &mut ServiceCore, _| {
+        c.tls_fingerprint(SessionId(1))
+            .map(|f| f.map(str::to_owned))
+    })
+    .await;
+    assert_eq!(none, Ok(None));
     let refused = ask(&x, |c: &mut ServiceCore, now| {
         c.xquery(now, "h1.testnet", "r", "ISUSER +alice")
     })

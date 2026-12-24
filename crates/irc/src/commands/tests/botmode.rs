@@ -113,6 +113,7 @@ fn who_shows_deaf_hidden_and_tls_flags() {
     h.host_inject(InjectOp::Introduce {
         account_id: 0,
         account_flags: 0,
+        tls_fingerprint: None,
         session: SessionId(900),
         nick: "far".into(),
         ident: "~f".into(),

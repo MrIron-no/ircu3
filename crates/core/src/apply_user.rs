@@ -1,5 +1,6 @@
-//! User apply rules: `UserIntroduce`, `UserAccount`, `UserSilence`, `UserRealname`, `UserAddress` and the user modes
-//! after `+i`. Called from `apply` once the generation fence, membership and the owner's-server check have passed.
+//! User apply rules: `UserIntroduce`, `UserAccount`, `UserSilence`, `UserRealname`, `UserAddress`, `UserTlsFingerprint`
+//! and the user modes after `+i`. Called from `apply` once the generation fence, membership and the owner's-server
+//! check have passed.
 //!
 //! **Authority model.** A user's own modes, account and SILENCE list are changed only by events from the server that
 //! owns the user (rule 4 of `apply`). That server's irc layer enforces IRCu's `set_user_mode` rules for
@@ -30,6 +31,9 @@ use crate::state::{AccountMeta, State, User, UserModes};
 /// [`rules::valid_account`]. Applying that check here changes replicated behaviour and belongs to the next rules
 /// version; until then the node that creates an introduction checks it (`introduction_account` and the service
 /// members' refusal in `ircu3-node`).
+///
+/// A TLS fingerprint `UserTlsFingerprint` recorded for `session` before (rules version 2) stays the user's when the
+/// user is created here with `+z`; otherwise it is dropped.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn introduce(
     state: &mut State,
@@ -48,6 +52,32 @@ pub(crate) fn introduce(
     if state.users.contains_key(&session) {
         return;
     }
+    create_user(
+        state, event, session, nick, ident, host, ip, realname, account, umodes, tls, invisible,
+    );
+    if state.tls_fingerprints.contains_key(&session)
+        && !state.users.get(&session).is_some_and(|u| u.umodes.tls)
+    {
+        state.tls_fingerprints.remove(&session);
+    }
+}
+
+/// The user of [`introduce`], unless an active G-line matches it.
+#[allow(clippy::too_many_arguments)]
+fn create_user(
+    state: &mut State,
+    event: &Event,
+    session: SessionId,
+    nick: &str,
+    ident: &str,
+    host: &str,
+    ip: &str,
+    realname: &str,
+    account: Option<(&str, AccountMeta)>,
+    umodes: UserModes,
+    tls: bool,
+    invisible: bool,
+) {
     let (account, account_meta) = (
         account.map(|(a, _)| a),
         account.map(|(_, m)| m).unwrap_or_default(),
@@ -228,6 +258,27 @@ pub(crate) fn address(state: &mut State, session: SessionId, host: &str, ip: &st
         host.clone_into(&mut user.host);
         ip.clone_into(&mut user.ip);
         state.user_index.set(session, ip, host);
+    }
+}
+
+/// `UserTlsFingerprint` (rules version 2): `session`'s TLS client certificate fingerprint becomes `fingerprint`
+/// (`None` removes it). For an existing user (whose owner's server sent it, rule 4) a fingerprint applies only with
+/// `+z`; for a session not introduced yet it is recorded for the introduction that follows (which keeps it only for a
+/// user it creates with `+z`). A fingerprint that is not well formed changes nothing.
+pub(crate) fn tls_fingerprint(state: &mut State, session: SessionId, fingerprint: Option<&str>) {
+    if !rules::tls_fingerprints(state)
+        || fingerprint.is_some_and(|f| !rules::valid_tls_fingerprint(f))
+    {
+        return;
+    }
+    match (state.users.get(&session), fingerprint) {
+        (_, None) => {
+            state.tls_fingerprints.remove(&session);
+        }
+        (Some(u), Some(_)) if !u.umodes.tls => {}
+        (_, Some(f)) => {
+            state.tls_fingerprints.insert(session, f.to_owned());
+        }
     }
 }
 

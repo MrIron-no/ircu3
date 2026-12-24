@@ -71,6 +71,11 @@ merge generation rule. Its payloads are 35 to 38.
   its `ResumeTake` applied (and after a Hydra promotion), when the connection's host or IP differ from the record:
   the user's `host` and `ip` become the connection's, so G-lines, bans and WHOIS see where the user is now; others
   see the host change as any (`CHGHOST`, or IRCu's `QUIT :Registered` and rejoin; nothing under `+x`).
+- 47 `UserTlsFingerprint { session, fingerprint: Option<String> }` — rules version 2: by the new owner right after
+  its `ResumeTake` applied (and after a Hydra promotion), when the connection's TLS client certificate fingerprint
+  differs from the user's: the user's fingerprint (`State::tls_fingerprints`) becomes the connection's (`None` without
+  a certificate). Clients see nothing; service members read it (service-members.md). The same event goes just before
+  an introduction with a certificate.
 - 38 `ResumeExpire { session, reason }` — **from any member server**: applies only to a held session and only when
   `event.stamp.wall_ms >= until_ms`; removes the user as a `UserQuit` would (the irc layer renders `reason`, which
   the emitter copies from `held.quit`).

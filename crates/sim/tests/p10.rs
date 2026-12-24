@@ -29,7 +29,8 @@ use ircu3_sim::p10peer::{
     BurstFlags, CheckService, NewUser, SaslService, SimP10Peer, p10_failures,
 };
 use ircu3_sim::{
-    BOOT_MS, SimNodeSpec, World, WorldOptions, mesh_failures, network_config, seed_range_capped,
+    BOOT_MS, SimNodeSpec, World, WorldOptions, for_each_seed, mesh_failures, network_config,
+    seed_range_capped,
 };
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -1256,6 +1257,136 @@ fn config_moves_border(seed: u64) -> [u8; 32] {
     w.restart("h3", node_config("h3", id_of("h3"), &net));
     settle(&mut w, seed, "config_moves_border: moved to h2");
     assert_eq!(w.p10_linked_node(), Some("h2"));
+    w.trace_hash()
+}
+
+/// A mesh heal lowers a channel's TS below the tree's: the far side's instance is older and wins. The split stays
+/// soft (the `Netsplit` is held), so the far side's servers never left the tree and come back with no netjoin burst
+/// of their own. The border sends the older TS with a `MODE` (`ircd/channel.c:3516-3526`), never a `BURST` with it,
+/// which would wipe the tree's modes and status (`ircd/m_burst.c:281-360`) outside a net junction; the changes the
+/// heal made go explicitly, and the tree agrees with the mesh.
+fn heal_lowers_the_tree_ts_with_a_mode(seed: u64) -> [u8; 32] {
+    let mut w = world_full(seed, "h1", WorldOptions::default(), |c| {
+        c.netsplit_delay_ms = Some(u64::MAX);
+    });
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let alice = client(&mut w, "h2", "alice");
+    let dave = client(&mut w, "h3", "dave");
+    settle(&mut w, seed, "heal_lowers: before");
+    w.partition(&[
+        vec!["h1".into(), "h2".into()],
+        vec!["h3".into(), "h4".into()],
+    ]);
+    w.run_for_ms(8_000);
+    send(&mut w, dave, "JOIN #lower");
+    w.run_for_ms(200);
+    send(&mut w, dave, "MODE #lower +n");
+    w.run_for_ms(3_000);
+    send(&mut w, alice, "JOIN #lower");
+    w.run_for_ms(200);
+    send(&mut w, alice, "MODE #lower +t");
+    w.run_for_ms(2_000);
+    let older = chan(&w, "h3", "#lower").expect("#lower").created.wall_ms / 1000;
+    let newer = chan(&w, "h1", "#lower").expect("#lower").created.wall_ms / 1000;
+    assert!(older < newer, "seed {seed}: {older} {newer}");
+    assert_eq!(
+        w.p10_peer()
+            .expect("peer")
+            .mirror
+            .channel("#lower")
+            .map(|c| c.ts),
+        Some(newer),
+        "seed {seed}"
+    );
+    let from = w.p10_peer().expect("peer").received.len();
+    w.heal();
+    settle(&mut w, seed, "heal_lowers");
+    let peer = w.p10_peer().expect("peer");
+    let lines = &peer.received[from..];
+    assert!(
+        lines.iter().all(|l| !l.contains(" B #lower ")),
+        "seed {seed}: {lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(" M #lower ") && l.ends_with(&format!(" {older}"))),
+        "seed {seed}: {lines:#?}"
+    );
+    let c = peer.mirror.channel("#lower").expect("#lower on the tree");
+    assert_eq!(c.ts, older, "seed {seed}");
+    let mesh = chan(&w, "h4", "#lower").expect("#lower");
+    assert_eq!(mesh.created.wall_ms / 1000, older, "seed {seed}");
+    assert!(
+        mesh.modes.no_external && !mesh.modes.topic_ops,
+        "seed {seed}"
+    );
+    assert!(
+        c.modes.flags.contains(&'n') && !c.modes.flags.contains(&'t'),
+        "seed {seed}: {c:?}"
+    );
+    w.trace_hash()
+}
+
+/// The services server's `MODE` with an older TS (GNUWorld's `Mode(chan, "+R", channelTS)`) through one gateway: the
+/// mesh takes the TS and keeps every member's op. After the border moves to another gateway, that gateway's net
+/// burst carries the same TS, so the tree's channel is not wiped: its op and `+R` stay.
+fn mode_ts_reaches_the_next_gateway_without_a_wipe(seed: u64) -> [u8; 32] {
+    let mut w = world(seed, "h1");
+    w.attach_p10_peer(peer());
+    tree(&mut w);
+    let bob = client(&mut w, "h4", "bob");
+    send(&mut w, bob, "JOIN #c");
+    let carol = w.with_p10_peer(|p, now| {
+        let carol = p.add_user(None, &NewUser::plain("carol"), now);
+        p.join(carol, "#c", now);
+        carol
+    });
+    settle(&mut w, seed, "mode_ts_moves: joined");
+    let svc = sn(SERVICES_NUM);
+    let ts = chan(&w, "h2", "#c").expect("#c").created.wall_ms / 1000 - 100;
+    w.with_p10_peer(|p, now| {
+        p.send_line(&format!("{svc} M #c +Ro {carol} {ts}"), now);
+    });
+    settle(&mut w, seed, "mode_ts_moves: +R with an older TS");
+    let op_of = |w: &World, node: &str, nick: &str| {
+        let s = w.node(node).expect("alive").state();
+        let sid = s.nicks[&rules::casefold_rfc1459(nick)];
+        s.channels["#c"].members[&sid].op
+    };
+    for n in ["h2", "h3"] {
+        let c = chan(&w, n, "#c").expect("#c");
+        assert_eq!(c.created.wall_ms / 1000, ts, "seed {seed}: {n}");
+        assert!(c.modes.registered, "seed {seed}: {n}");
+        assert!(
+            op_of(&w, n, "bob") && op_of(&w, n, "carol"),
+            "seed {seed}: {n}"
+        );
+    }
+    let from = w.p10_peer().expect("peer").received.len();
+    propose(&mut w, 2, "h3");
+    settle(&mut w, seed, "mode_ts_moves: moved to h3");
+    assert_eq!(w.p10_linked_node(), Some("h3"));
+    let peer = w.p10_peer().expect("peer");
+    assert_eq!(peer.links, 2);
+    let c = peer.mirror.channel("#c").expect("#c on the tree");
+    assert_eq!(c.ts, ts, "seed {seed}");
+    assert!(c.modes.flags.contains(&'R'), "seed {seed}: {c:?}");
+    let bob_n = peer.user("bob").expect("bob");
+    assert!(
+        c.members[&carol].op.is_some() && c.members[&bob_n].op.is_some(),
+        "seed {seed}: {c:?}"
+    );
+    let lines = &peer.received[from..];
+    assert!(
+        lines.iter().all(|l| !l.contains(" M #c -")),
+        "seed {seed}: nothing is taken off: {lines:#?}"
+    );
+    assert!(
+        op_of(&w, "h4", "carol") && op_of(&w, "h1", "bob"),
+        "seed {seed}"
+    );
     w.trace_hash()
 }
 
@@ -3019,6 +3150,20 @@ fn p10_split_and_heal() {
 }
 
 #[test]
+fn p10_heal_lowers_the_tree_ts_with_a_mode() {
+    for_each_seed(seed_range_capped(4), |seed| {
+        heal_lowers_the_tree_ts_with_a_mode(seed);
+    });
+}
+
+#[test]
+fn p10_mode_ts_reaches_the_next_gateway_without_a_wipe() {
+    for_each_seed(seed_range_capped(4), |seed| {
+        mode_ts_reaches_the_next_gateway_without_a_wipe(seed);
+    });
+}
+
+#[test]
 fn p10_border_restart_and_crash() {
     border_restart_and_crash(7);
 }
@@ -3587,8 +3732,16 @@ fn p10_random_link_run_regressions() {
 #[test]
 fn the_scenarios_are_deterministic() {
     type Scenario = fn(u64) -> [u8; 32];
-    let scenarios: [(&str, Scenario); 35] = [
+    let scenarios: [(&str, Scenario); 37] = [
         ("burst_both_ways", burst_both_ways),
+        (
+            "heal_lowers_the_tree_ts_with_a_mode",
+            heal_lowers_the_tree_ts_with_a_mode,
+        ),
+        (
+            "mode_ts_reaches_the_next_gateway_without_a_wipe",
+            mode_ts_reaches_the_next_gateway_without_a_wipe,
+        ),
         ("ts_wars_at_link", ts_wars_at_link),
         ("ts_wars_steady", ts_wars_steady),
         ("net_rider", net_rider),
@@ -4154,6 +4307,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session: OPER,
             nick: "Oper1".into(),
             ident: "oper".into(),
@@ -4176,6 +4330,7 @@ fn service_pseudo_users_over_p10(seed: u64, network_features: bool) -> [u8; 32] 
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session: SessionId(0x5e_0002),
             nick: "Oper2".into(),
             ident: "oper".into(),
@@ -4374,6 +4529,7 @@ fn mesh_kills_of_p10_users(seed: u64) -> [u8; 32] {
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session: PSEUDO,
             nick: "Oper2".into(),
             ident: "oper".into(),
@@ -4650,6 +4806,7 @@ fn service_bot_recreates_a_channel(seed: u64) -> [u8; 32] {
             InjectOp::Introduce {
                 account_id: 0,
                 account_flags: 0,
+                tls_fingerprint: None,
                 session,
                 nick: "euworld".into(),
                 ident: "uworld".into(),
@@ -4804,6 +4961,7 @@ fn service_burst_joins(seed: u64) -> [u8; 32] {
     let bot_intro = |session: SessionId| InjectOp::Introduce {
         account_id: 0,
         account_flags: 0,
+        tls_fingerprint: None,
         session,
         nick: "euworld".into(),
         ident: "uworld".into(),
@@ -5056,6 +5214,7 @@ fn service_burst_join_net_riders(seed: u64) -> [u8; 32] {
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session: BOT,
             nick: "euworld".into(),
             ident: "uworld".into(),
@@ -5191,6 +5350,7 @@ fn service_invites_p10_user(seed: u64) -> [u8; 32] {
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session: BOT,
             nick: "Chanbot".into(),
             ident: "bot".into(),

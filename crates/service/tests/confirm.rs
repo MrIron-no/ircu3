@@ -145,6 +145,7 @@ fn on_event(seen: &Shared, introduced: &mut bool, core: &mut ServiceCore, now: T
                         InjectOp::Introduce {
                             account_id: 0,
                             account_flags: 0,
+                            tls_fingerprint: None,
                             session,
                             nick: nick.into(),
                             ident: nick.to_lowercase(),

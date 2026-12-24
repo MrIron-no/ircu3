@@ -299,6 +299,7 @@ fn introduce_op() -> InjectOp {
     InjectOp::Introduce {
         account_id: 0,
         account_flags: 0,
+        tls_fingerprint: None,
         session: X,
         nick: "X".into(),
         ident: "cservice".into(),
@@ -1612,6 +1613,7 @@ fn introduce_pseudo_tls(
         InjectOp::Introduce {
             account_id: 0,
             account_flags: 0,
+            tls_fingerprint: None,
             session,
             nick: nick.into(),
             ident: "clone".into(),
@@ -2768,4 +2770,129 @@ fn a_service_looks_up_an_account_through_a_member_with_a_policy_backend() {
             );
         }
     }
+}
+
+/// [`node_config`] advertising the unreleased rules 2 (`allow_unreleased_rules`).
+fn rules2_config(name: &str, id: u32) -> NodeConfig {
+    let mut config = node_config(name, id);
+    config.allow_unreleased_rules = true;
+    config.max_rules_version = 2;
+    config
+}
+
+/// GNUWorld's `Mode(chan, "+R", channelTS)` as a server act on rules 2: an older TS becomes the channel's on every hub
+/// and `+R` applies, nothing is wiped (alice keeps her op), and clients see the `MODE` only. A newer TS is refused
+/// with the reason; on rules 1 any TS is.
+#[test]
+fn a_service_mode_with_an_older_ts_takes_it_without_a_wipe() {
+    for seed in seed_range_capped(3) {
+        let grants = vec![
+            ServiceGrant {
+                scopes: x_grant()
+                    .scopes
+                    .with(Scope::ChannelMode)
+                    .with(Scope::ChannelRegister)
+                    .with(Scope::ChannelTs),
+                ..x_grant()
+            },
+            ServiceGrant {
+                nicks: vec!["Y".into()],
+                ..ServiceGrant::new("y", &[Scope::Pseudo, Scope::SaslAnswer])
+            },
+        ];
+        let mut w = world_configured(
+            seed,
+            WorldOptions::default(),
+            Vec::new(),
+            grants,
+            None,
+            rules2_config,
+        );
+        w.run_for_ms(5_000);
+        for n in HUBS {
+            assert_eq!(
+                w.snapshot(n).expect("node").rules_version,
+                2,
+                "seed {seed}: {n}"
+            );
+        }
+        w.attach_fake_service("x", FakeService::default());
+        let (a, alice) = client(&mut w, "h2", "alice", "10.2.2.2");
+        ask(&mut w, a, "JOIN #chan");
+        ask(&mut w, a, "MODE #chan +nt");
+        w.run_for_ms(500);
+        w.client_take_lines(a);
+        let ts = w.server("h1").expect("h1").state().channels["#chan"]
+            .created
+            .wall_ms
+            / 1000;
+        let mode = |ts: u64| ServiceAct::ModeTs {
+            channel: "#chan".into(),
+            changes: vec![ModeChange::Flag {
+                flag: ChanFlag::Registered,
+                on: true,
+            }],
+            ts,
+        };
+        let r = server_act(&mut w, "x", mode(ts + 60));
+        w.run_for_ms(200);
+        assert_eq!(
+            refused(&w, r).as_deref(),
+            Some("service: channel timestamp newer than the channel's"),
+            "seed {seed}"
+        );
+        let r = server_act(&mut w, "x", mode(ts - 3600));
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        for n in HUBS {
+            let chan = &w.server(n).expect("alive").state().channels["#chan"];
+            assert_eq!(chan.created.wall_ms / 1000, ts - 3600, "seed {seed}: {n}");
+            assert!(
+                chan.modes.registered && chan.modes.topic_ops,
+                "seed {seed}: {n}"
+            );
+            assert!(chan.members[&alice].op, "seed {seed}: {n}");
+        }
+        let lines = w.client_take_lines(a);
+        let modes: Vec<&String> = lines.iter().filter(|l| l.contains(" MODE ")).collect();
+        assert_eq!(modes.len(), 1, "seed {seed}: {lines:?}");
+        assert!(
+            from_a_server(&lines, " MODE #chan +R").is_some(),
+            "seed {seed}: {lines:?}"
+        );
+    }
+    // Rules 1: refused.
+    let mut w = world(0, WorldOptions::default(), Vec::new());
+    w.attach_fake_service("x", FakeService::default());
+    let (a, _) = client(&mut w, "h2", "alice", "10.2.2.2");
+    ask(&mut w, a, "JOIN #chan");
+    w.run_for_ms(500);
+    let r = server_act(
+        &mut w,
+        "x",
+        ServiceAct::OpModeTs {
+            channel: "#chan".into(),
+            changes: Vec::new(),
+            ts: 1,
+        },
+    );
+    w.run_for_ms(200);
+    assert_eq!(
+        refused(&w, r).as_deref(),
+        Some("service: needs rules version 2")
+    );
+    // A pseudo-user has no client certificate: an introduction claiming one is refused.
+    let mut op = introduce_op();
+    if let InjectOp::Introduce {
+        tls_fingerprint, ..
+    } = &mut op
+    {
+        *tls_fingerprint = Some("0f".repeat(32));
+    }
+    let r = w.inject("x", op).expect("x");
+    w.run_for_ms(200);
+    assert_eq!(
+        refused(&w, r).as_deref(),
+        Some("service: not a service payload")
+    );
 }

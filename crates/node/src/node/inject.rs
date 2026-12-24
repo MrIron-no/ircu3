@@ -66,7 +66,16 @@ impl Node {
             }
         } else if parity::is_parity_op(&op) {
             match self.parity_payload(op) {
-                Ok((payload, session)) => (payload, Some(session)),
+                Ok((payload, session, before)) => {
+                    // An introduction's TLS fingerprint goes just before it, in this origin's order, so every state
+                    // that has the user has its fingerprint (rules version 2).
+                    if let Some(before) = before
+                        && !self.create_event(before, Some((session, Generation(0))), None)
+                    {
+                        return;
+                    }
+                    (payload, Some(session))
+                }
                 Err(why) => {
                     self.out.push(Output::Refused {
                         request,
@@ -333,7 +342,8 @@ pub(super) fn inject_payload(op: InjectOp) -> (Payload, Option<SessionId>) {
         | InjectOp::Reveal { .. }
         | InjectOp::Silence { .. }
         | InjectOp::Realname { .. }
-        | InjectOp::Address { .. } => {
+        | InjectOp::Address { .. }
+        | InjectOp::TlsFingerprint { .. } => {
             unreachable!("parity ops go through Node::parity_payload")
         }
         InjectOp::Reloaded { build, freeze_ms } => {

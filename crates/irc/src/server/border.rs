@@ -1120,6 +1120,13 @@ impl Server {
 
     /// Batch `op`, submitting the batch first if `op` would take it over the node's caps.
     fn p10_push_op(&mut self, link: P10LinkId, op: P10Op) {
+        // A P10 user's certificate fingerprint is replicated from rules version 2 on: below it the op is not sent, so
+        // a batch stays one that every build of the network reads.
+        if matches!(op, P10Op::TlsFingerprint { .. })
+            && !ircu3_core::rules::tls_fingerprints(self.node.state())
+        {
+            return;
+        }
         let size = encode(&op).len();
         let full = self.border.links.get(&link).is_some_and(|l| {
             !l.ops.is_empty()

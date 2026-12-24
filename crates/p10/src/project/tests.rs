@@ -195,6 +195,21 @@ fn a_pseudo_user_shown_as_an_operator_is_plus_o() {
     assert_eq!(pu.umodes.letters(), "o");
 }
 
+/// A mesh user's TLS certificate fingerprint (rules 2) is the projection's, for the `+z` argument of its `N`.
+#[test]
+fn the_tls_fingerprint_is_projected() {
+    let mut state = p10_state();
+    let mut u = mesh_user("tls", 1);
+    u.umodes.tls = true;
+    add_user(&mut state, 1, u);
+    let sid = *state.users.keys().next().expect("sid");
+    state.tls_fingerprints.insert(sid, "0f".repeat(32));
+    let t = project(&state, &ByRange, &ProjectOpts::default(), 0);
+    let (n, pu) = t.users.iter().next().expect("user");
+    assert!(pu.umodes.has('z'));
+    assert_eq!(t.fingerprints.get(n), Some(&"0f".repeat(32)));
+}
+
 #[test]
 fn account_flags_need_an_id() {
     let mut state = p10_state();

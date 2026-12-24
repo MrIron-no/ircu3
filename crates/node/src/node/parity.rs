@@ -57,6 +57,21 @@ pub enum ParityRefusal {
     FeatureOff,
     #[error("invalid address")]
     InvalidAddress,
+    #[error("invalid TLS fingerprint")]
+    InvalidFingerprint,
+    #[error("needs rules version {0}")]
+    Rules(u16),
+}
+
+/// The TLS fingerprint the introduction of this server's user goes with (a `UserTlsFingerprint` just before it): the
+/// connection's, when the network runs `rules::TLS_FINGERPRINT_RULES` and the user is on TLS; `None` otherwise (below
+/// it no such event exists).
+fn introduction_fingerprint(
+    state: &State,
+    tls: bool,
+    fingerprint: Option<String>,
+) -> Option<String> {
+    fingerprint.filter(|f| tls && rules::tls_fingerprints(state) && rules::valid_tls_fingerprint(f))
 }
 
 /// The account a user of this server is introduced with (`UserIntroduce`, `HydraIntroduce`, `UserRegister`), with
@@ -93,6 +108,7 @@ pub(super) fn is_parity_op(op: &InjectOp) -> bool {
             | InjectOp::Silence { .. }
             | InjectOp::Realname { .. }
             | InjectOp::Address { .. }
+            | InjectOp::TlsFingerprint { .. }
     )
 }
 
@@ -174,13 +190,14 @@ impl Node {
         Ok(())
     }
 
-    /// The payload of a parity inject op and its session, checked against the current state and the wall clock as
+    /// The payload of a parity inject op, its session and the event that goes just before it (an introduction's
+    /// `UserTlsFingerprint`), checked against the current state and the wall clock as
     /// the apply rules check it: the actor is a user of this server; operator commands need IRCu's privilege
     /// (`KILL` for a user of this server, `OPMODE` for a channel, `GLINE` or `BADCHAN`, `JUPE`).
     pub(super) fn parity_payload(
         &self,
         op: InjectOp,
-    ) -> Result<(Payload, SessionId), ParityRefusal> {
+    ) -> Result<(Payload, SessionId, Option<Payload>), ParityRefusal> {
         let state = self.log.state();
         let now_ms = self.now.wall_ms;
         let session = match &op {
@@ -194,9 +211,11 @@ impl Node {
             | InjectOp::Reveal { session, .. }
             | InjectOp::Silence { session, .. }
             | InjectOp::Realname { session, .. }
-            | InjectOp::Address { session, .. } => *session,
+            | InjectOp::Address { session, .. }
+            | InjectOp::TlsFingerprint { session, .. } => *session,
             _ => unreachable!("is_parity_op checked"),
         };
+        let mut before = None;
         let payload = match op {
             InjectOp::Introduce {
                 session,
@@ -212,6 +231,7 @@ impl Node {
                 hydra,
                 account_id,
                 account_flags,
+                tls_fingerprint,
             } => {
                 if state.users.contains_key(&session) {
                     return Err(ParityRefusal::SessionExists);
@@ -244,6 +264,12 @@ impl Node {
                 if glined(state, &candidate, now_ms) {
                     return Err(ParityRefusal::Glined);
                 }
+                before = introduction_fingerprint(state, tls, tls_fingerprint).map(|fingerprint| {
+                    Payload::UserTlsFingerprint {
+                        session,
+                        fingerprint: Some(fingerprint),
+                    }
+                });
                 match hydra {
                     // A Hydra session from the start (hydra.md "Starting a session"): its domain is this server's
                     // declared uplinks, as for `HydraEnable`.
@@ -463,9 +489,28 @@ impl Node {
                 }
                 Payload::UserAddress { session, host, ip }
             }
+            InjectOp::TlsFingerprint {
+                session,
+                fingerprint,
+            } => {
+                self.own_user(session)?;
+                if !rules::tls_fingerprints(state) {
+                    return Err(ParityRefusal::Rules(rules::TLS_FINGERPRINT_RULES));
+                }
+                if fingerprint
+                    .as_deref()
+                    .is_some_and(|f| !rules::valid_tls_fingerprint(f))
+                {
+                    return Err(ParityRefusal::InvalidFingerprint);
+                }
+                Payload::UserTlsFingerprint {
+                    session,
+                    fingerprint,
+                }
+            }
             _ => unreachable!("is_parity_op checked"),
         };
-        Ok((payload, session))
+        Ok((payload, session, before))
     }
 
     /// `session` may force modes on `channel` (`OPMODE`, `CLEARMODE`; `apply_oper::may_force`): `OPMODE` with a

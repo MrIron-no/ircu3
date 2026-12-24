@@ -2672,3 +2672,61 @@ fn a_merge_keeps_the_linked_sides_numnicks() {
     assert_eq!(reversed.numnicks, merged.numnicks);
     assert_eq!(merged.p10_invariants(), Ok(()));
 }
+
+/// The certificate fingerprint after a P10 `NICK`'s `+z` (ircu2 `s_user.c` 1282-1284) comes as a `TlsFingerprint` op
+/// right after the `Nick` in the same batch; it is the P10 user's under rules 2, when it is well formed and the user
+/// is `+z`. On rules 1 it changes nothing.
+#[test]
+fn nick_introduction_fingerprint_is_kept_under_rules_2() {
+    let fp = "0f".repeat(32);
+    let nick = |sid: u128, n: u32, name: &str, tls: bool, fingerprint: &str| {
+        let mut op = nick_op(SessionId(sid), HUB, n, name, T - 3, "10.0.0.9");
+        if let P10Op::Nick { umodes, .. } = &mut op {
+            umodes.tls = tls;
+        }
+        [
+            op,
+            P10Op::TlsFingerprint {
+                session: SessionId(sid),
+                fingerprint: fingerprint.to_string(),
+            },
+        ]
+    };
+    let rules1 = run(
+        linked(),
+        &[ops(5, nick(0xf7, 7, "tlsone", true, &fp).to_vec())],
+    );
+    assert!(rules1.users.contains_key(&SessionId(0xf7)));
+    assert!(rules1.tls_fingerprints.is_empty());
+
+    let mut s = linked();
+    s.rules_version = 2;
+    let s = run(
+        s,
+        &[ops(
+            5,
+            [
+                nick(0xf7, 7, "tlsone", true, &fp),
+                nick(0xf8, 8, "plain", false, &fp),
+                nick(0xf9, 9, "upper", true, &fp.to_uppercase()),
+            ]
+            .concat(),
+        )],
+    );
+    assert_eq!(s.tls_fingerprints.get(&SessionId(0xf7)), Some(&fp));
+    assert!(!s.tls_fingerprints.contains_key(&SessionId(0xf8)));
+    assert!(!s.tls_fingerprints.contains_key(&SessionId(0xf9)));
+    // Not for a mesh user.
+    let mut t = s.clone();
+    apply(
+        &mut t,
+        &ops(
+            6,
+            vec![P10Op::TlsFingerprint {
+                session: MESH,
+                fingerprint: fp.clone(),
+            }],
+        ),
+    );
+    assert!(!t.tls_fingerprints.contains_key(&MESH));
+}

@@ -94,6 +94,10 @@ pub struct Target {
     pub jupes: BTreeMap<String, MJupe>,
     /// Mesh users that cannot be shown to P10 (nick too long).
     pub skipped: BTreeSet<SessionId>,
+    /// The TLS client certificate fingerprints of `users` that have one (`State::tls_fingerprints`, rules version 2),
+    /// for the `+z` argument of their `N`.
+    #[serde(default)]
+    pub fingerprints: BTreeMap<ClientNumeric, String>,
 }
 
 /// The mesh's P10 servers behind the gateway's (p10-border.md "Presentation to P10"), a flat tree: one per member
@@ -292,6 +296,9 @@ impl Target {
         };
         self.sessions.insert(sid, n);
         self.users.insert(n, project_user(state, u));
+        if let Some(f) = state.tls_fingerprints.get(&sid) {
+            self.fingerprints.insert(n, f.clone());
+        }
         Some(n)
     }
 }

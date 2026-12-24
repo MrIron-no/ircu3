@@ -21,9 +21,9 @@
 //! the `EA` (`ircd/m_endburst.c:123-124`, `162`). The net burst's servers are past their own bursts and go as `P10`
 //! (`server_estab`, `ircd/s_serv.c:235`), which sets neither flag.
 //!
-//! Mesh heals stay on the mesh side: a channel whose mesh timestamp is older than the peer's is sent as a `BURST`
-//! with the older timestamp outside the net burst (accepted, `ircd/m_burst.c:203-206`), then modes are corrected
-//! from the server.
+//! Mesh heals stay on the mesh side: a channel whose mesh timestamp is older than the peer's gets the older timestamp
+//! with a `MODE` outside the net burst (`ircd/channel.c:3516-3526`), which wipes nothing on the peer, and the diff
+//! sends every change (status, modes, bans, joins and parts) explicitly.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -227,7 +227,7 @@ pub fn burst_with(
         out.emit(server_msg(out.server(), *n, s, false, now));
     }
     for (n, u) in &target.users {
-        out.emit(nick_msg(*n, u, out.features));
+        out.emit(nick_msg(*n, u, target.fingerprints.get(n), out.features));
         if let Some(away) = &u.away {
             out.emit(Message::new(
                 Source::User(*n),
@@ -415,7 +415,7 @@ pub fn diff_scoped(
     // New users.
     for (n, u) in &target.users {
         if !out.mirror.users.contains_key(n) {
-            out.emit(nick_msg(*n, u, out.features));
+            out.emit(nick_msg(*n, u, target.fingerprints.get(n), out.features));
             if let Some(away) = &u.away {
                 out.emit(Message::new(
                     Source::User(*n),
@@ -716,39 +716,46 @@ fn diff_channel(
         .get(key)
         .copied()
         .filter(|n| out.mirror.ours.contains_key(n));
-    // A mesh channel older than the peer's: BURST with the older timestamp (from the server of a service's burst join
-    // that took it, as GNUWorld bursts it; else from ours).
-    if let (Some(tc), Some(mc)) = (tc, out.mirror.channels.get(key))
-        && tc.ts != 0
-        && tc.ts < mc.ts
-    {
+    // A mesh channel older than the peer's (a heal without a netjoin, a service's `MODE` with an older timestamp): a
+    // `MODE` carrying the older timestamp, which the peer takes without wiping anything (`ircd/channel.c:3516-3526`),
+    // where a `BURST` with it would wipe the peer's modes, bans and its members' op and voice
+    // (`ircd/m_burst.c:281-360`). The changes the diff would send anyway go with it, and the departures, arrivals and
+    // the arrivals' status follow as for any channel; the `JOIN`s then carry the channel's own timestamp and wipe
+    // nothing either (`ircd/m_join.c:406-432`). A service's burst join that took the older timestamp is a `BURST`
+    // (`ServiceAct::BurstJoin`, which wiped the mesh's channel): it goes as one, from that service's server, as
+    // GNUWorld bursts it, so the peer kicks its own net riders as the mesh kicked its.
+    let lower = match (tc, out.mirror.channels.get(key)) {
+        (Some(tc), Some(mc)) if tc.ts != 0 && tc.ts < mc.ts => Some(tc),
+        _ => None,
+    };
+    if let Some(tc) = lower.filter(|_| hints.burst_joins.contains_key(key)) {
         let ours: Vec<BurstMember> = tc
             .members
             .iter()
             .filter(|(n, _)| out.mirror.is_ours(**n))
             .map(|(n, m)| burst_member(*n, m))
             .collect();
-        let modes = burst_modes(tc);
-        if ours.is_empty() && modes == BurstModes::default() && tc.bans.is_empty() {
-            // The BURST would be a zannel (three parameters), which the peer ignores within four seconds of its own
-            // TS (`ircd/m_burst.c:233-258`). A server MODE carries the older TS too (`ircd/channel.c:3516-3523`);
-            // `-l` changes nothing on a channel without a limit (the mesh's has none, or `l` would be in `modes`).
+        let from = burst_server.unwrap_or(out.mirror.our);
+        for m in pack_burst(from, &tc.name, tc.ts, &burst_modes(tc), &ours, &tc.bans) {
+            out.emit(m);
+        }
+    } else if let Some(tc) = lower {
+        diff_modes(out, tc, hints, target, key, burst_server, Some(tc.ts));
+        if let Some(mc) = out.mirror.channels.get(key).filter(|mc| mc.ts > tc.ts) {
+            // Nothing to change: the timestamp goes with a change the peer ignores, `-l` on a channel without a limit
+            // or its own limit again (`ircd/channel.c:2436-2450`).
+            let change = ChanModeChange {
+                add: mc.modes.limit.is_some(),
+                mode: ChanMode::Limit(mc.modes.limit),
+            };
             out.emit(Message::new(
                 out.server(),
                 Body::Mode {
-                    channel: tc.name.clone(),
-                    changes: vec![ChanModeChange {
-                        add: false,
-                        mode: ChanMode::Limit(None),
-                    }],
+                    channel: mc.name.clone(),
+                    changes: vec![change],
                     ts: Some(tc.ts),
                 },
             ));
-        } else {
-            let from = burst_server.unwrap_or(out.mirror.our);
-            for m in pack_burst(from, &tc.name, tc.ts, &modes, &ours, &tc.bans) {
-                out.emit(m);
-            }
         }
     }
     // Departures.
@@ -858,12 +865,13 @@ fn diff_channel(
             )),
         }
     }
-    diff_modes(out, tc, hints, target, key, burst_server);
+    diff_modes(out, tc, hints, target, key, burst_server, None);
     diff_topic(out, tc, hints, target, key);
 }
 
 /// Channel modes, bans and member status: from the last mesh user that changed them while an op, else from
-/// `server` (a service's burst join), else from ours.
+/// `server` (a service's burst join), else from ours. Each line carries the channel's timestamp as the peer has it;
+/// `lower_ts`, older than that, goes with the first line instead and the peer takes it.
 fn diff_modes(
     out: &mut Out,
     tc: &MChannel,
@@ -871,6 +879,7 @@ fn diff_modes(
     target: &Target,
     key: &str,
     server: Option<ServerNumeric>,
+    lower_ts: Option<u64>,
 ) {
     let Some(mc) = out.mirror.channels.get(key).cloned() else {
         return;
@@ -982,7 +991,8 @@ fn diff_modes(
             .channels
             .get(key)
             .map(|c| c.ts)
-            .filter(|t| *t != 0);
+            .filter(|t| *t != 0)
+            .map(|t| lower_ts.map_or(t, |l| l.min(t)));
         out.emit(Message::new(
             source,
             Body::Mode {
@@ -1114,8 +1124,13 @@ fn server_msg(from: Source, n: ServerNumeric, s: &MServer, bursting: bool, now: 
     )
 }
 
-/// The introduction of our user `n`, from its server.
-fn nick_msg(n: ClientNumeric, u: &MUser, features: NetworkFeatures) -> Message {
+/// The introduction of our user `n` with its TLS certificate `fingerprint`, from its server.
+fn nick_msg(
+    n: ClientNumeric,
+    u: &MUser,
+    fingerprint: Option<&String>,
+    features: NetworkFeatures,
+) -> Message {
     Message::new(
         Source::Server(n.server),
         Body::Nick(NickIntro {
@@ -1126,9 +1141,10 @@ fn nick_msg(n: ClientNumeric, u: &MUser, features: NetworkFeatures) -> Message {
             host: u.host.clone(),
             umodes: u.umodes.clone(),
             account: u.account.clone(),
-            // ircu2 main with NETWORK_FEATURES sends `_` for a TLS user without a certificate (s_user.c:1381-1390);
-            // the mesh does not replicate fingerprints. Without it, `+z` goes alone, as older releases expect.
-            fingerprint: (features.network_features && u.umodes.has('z')).then(|| "_".to_string()),
+            // ircu2 main with NETWORK_FEATURES sends the certificate fingerprint after `+z`, `_` for a TLS user
+            // without a certificate (s_user.c:1377-1390). Without it, `+z` goes alone, as older releases expect.
+            fingerprint: (features.network_features && u.umodes.has('z'))
+                .then(|| fingerprint.cloned().unwrap_or_else(|| "_".to_string())),
             ip: u.ip,
             numeric: n,
             realname: u.realname.clone(),

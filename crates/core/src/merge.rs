@@ -473,6 +473,7 @@ pub fn merge_sides_at(sides: &[SideState], at: Option<Stamp>) -> MergeOutcome {
         .copied()
         .collect();
     out.users = users;
+    out.tls_fingerprints = merge_fingerprints(&blobs, &sides_of, &out.users);
     out.user_index.rebuild(&out.users);
     // Numnicks: the side holding the P10 link keeps the ones P10 knows (crate::numnick).
     let homes: BTreeMap<SessionId, NumnickHome> = out
@@ -637,6 +638,44 @@ fn latest<T: Clone + Serialize>(
 
 /// The servers of a side: its `side`, or (never partitioned) the members of its config, else the servers of its
 /// users.
+/// The TLS fingerprints of the merged `users` (`State::tls_fingerprints`, rules version 2): each user's from the
+/// side whose record of it is the newest, the highest generation (a takeover sends the new fingerprint right after
+/// it) and, at equal generations, a side holding the owner's server (only the owner's server changes it); the first
+/// such side in blob order. An entry of a session no merged user has (recorded for an introduction that has not
+/// come) is dropped.
+fn merge_fingerprints(
+    blobs: &[&State],
+    sides_of: &[BTreeSet<ServerId>],
+    users: &BTreeMap<SessionId, User>,
+) -> BTreeMap<SessionId, String> {
+    if blobs.iter().all(|s| s.tls_fingerprints.is_empty()) {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for (sid, u) in users {
+        let best = blobs
+            .iter()
+            .zip(sides_of)
+            .enumerate()
+            .filter_map(|(i, (s, side))| {
+                let theirs = s.users.get(sid)?;
+                Some((
+                    theirs.generation,
+                    side.contains(&u.owner.server),
+                    std::cmp::Reverse(i),
+                    *s,
+                ))
+            })
+            .max_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        if let Some(f) = best.and_then(|(_, _, _, s)| s.tls_fingerprints.get(sid))
+            && u.umodes.tls
+        {
+            out.insert(*sid, f.clone());
+        }
+    }
+    out
+}
+
 fn side_of(s: &State) -> BTreeSet<ServerId> {
     match (&s.side, &s.network) {
         (Some(side), _) => side.clone(),

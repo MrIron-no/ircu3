@@ -47,6 +47,13 @@ pub(crate) fn apply(state: &mut State, grant: &ServiceGrant, event: &Event) -> O
 }
 
 fn forced(state: &mut State, grant: &ServiceGrant, event: &Event) {
+    if let Payload::ServiceAct {
+        act: ServiceAct::ModeTs { channel, ts, .. } | ServiceAct::OpModeTs { channel, ts, .. },
+        ..
+    } = &event.payload
+    {
+        adopt_mode_ts(state, event, channel, *ts);
+    }
     match &event.payload {
         Payload::UserMode { session, changes } => {
             apply_channel::user_mode(state, event, *session, changes);
@@ -217,7 +224,14 @@ fn server_act(state: &mut State, grant: &ServiceGrant, event: &Event, act: &Serv
         .and_then(|n| n.member(event.origin.server).map(|m| n.client_name(m)))
         .unwrap_or_default();
     match act {
-        ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes } => {
+        ServiceAct::Mode { channel, changes }
+        | ServiceAct::OpMode { channel, changes }
+        | ServiceAct::ModeTs {
+            channel, changes, ..
+        }
+        | ServiceAct::OpModeTs {
+            channel, changes, ..
+        } => {
             apply_oper::forced_mode_as(state, event, &setter, channel, changes);
         }
         ServiceAct::ClearMode { channel, modes } => {
@@ -315,6 +329,17 @@ fn server_act(state: &mut State, grant: &ServiceGrant, event: &Event, act: &Serv
                 },
             );
         }
+    }
+}
+
+/// The timestamp of a service's channel `MODE` (`ServiceAct::ModeTs`'s `ts`, which `service::check` refused when newer
+/// than the channel's): an older one becomes the channel's, as a P10 server's `MODE` timestamp (`apply_p10`'s `mode`,
+/// [`strict::mode_ts`]), and nothing is wiped.
+fn adopt_mode_ts(state: &mut State, event: &Event, channel: &str, ts: u64) {
+    if let Some(chan) = state.channels.get_mut(&rules::casefold_rfc1459(channel))
+        && let strict::ModeTs::Adopt(t) = strict::mode_ts(strict::ts_of(chan.created), Some(ts))
+    {
+        chan.created = apply_p10::ts_stamp(event.origin, t);
     }
 }
 

@@ -824,6 +824,152 @@ fn a_promotion_keeps_a_certificate_operator_only_with_the_certificate() {
     }
 }
 
+/// Three hubs advertising rules `max_rules` (above the released version through `allow_unreleased_rules`), run until
+/// every hub runs it.
+fn mesh_at_rules(max_rules: u16) -> Mesh {
+    mesh_at_rules_with(max_rules, |_, _| {})
+}
+
+/// [`mesh_at_rules`] with `tweak` per hub.
+fn mesh_at_rules_with(max_rules: u16, tweak: impl Fn(usize, &mut ServerConfig)) -> Mesh {
+    let mut m = Mesh::build_all(
+        3,
+        &[],
+        tweak,
+        |_, n| {
+            n.allow_unreleased_rules = max_rules > ircu3_core::rules::SUPPORTED_MAX_RULES;
+            n.max_rules_version = max_rules;
+        },
+        true,
+    );
+    for _ in 0..40 {
+        if (0..3).all(|i| m.server(i).state().rules_version == max_rules) {
+            return m;
+        }
+        m.run(250);
+    }
+    panic!("rules {max_rules} not activated");
+}
+
+/// Rules 2: the introduction carries the primary's certificate fingerprint; a promotion to a standby with another
+/// certificate replicates the new one (`UserTlsFingerprint`) to every server, and one without a certificate clears
+/// it. On rules 1 no fingerprint is replicated at all.
+#[test]
+fn a_promotion_replicates_the_new_certificate_fingerprint() {
+    let (first, second) = ("0a".repeat(32), "0b".repeat(32));
+    let mut m = mesh_at_rules(2);
+    let (alice, e) = m.hydra_primary(peer(IP, true, Some(&first)), None);
+    let sid: SessionId = e.session.parse().expect("sid");
+    let fp = |m: &Mesh, i: usize| m.server(i).state().tls_fingerprints.get(&sid).cloned();
+    assert_eq!(fp(&m, 2), Some(first.clone()));
+    let (standby, lines) = m.attach_peer(1, peer(IP, true, Some(&second)), &e);
+    assert!(has(&lines, "HYDRA STANDBY "), "{lines:?}");
+    m.run(200);
+    m.drop_conn(alice);
+    m.run(500);
+    assert!(has(&m.take(standby), "HYDRA PRIMARY "));
+    for i in 0..3 {
+        assert_eq!(fp(&m, i), Some(second.clone()), "hub{}", i + 1);
+    }
+    // Back to a connection without a certificate: the fingerprint goes. The attach takes the new primary's token.
+    let token = m.hydra_seen[&standby].token.clone().expect("new token");
+    let e = Started {
+        token: token[1].clone(),
+        ..e
+    };
+    let (third, lines) = m.attach_peer(2, peer(IP, true, None), &e);
+    assert!(has(&lines, "HYDRA STANDBY "), "{lines:?}");
+    m.run(200);
+    m.drop_conn(standby);
+    m.run(500);
+    assert!(has(&m.take(third), "HYDRA PRIMARY "));
+    for i in 0..3 {
+        assert_eq!(fp(&m, i), None, "hub{}", i + 1);
+    }
+
+    let mut m = mesh_at_rules(1);
+    let (alice, e) = m.hydra_primary(peer(IP, true, Some(&first)), None);
+    let sid: SessionId = e.session.parse().expect("sid");
+    assert_eq!(
+        m.server(2).state().tls_fingerprints.get(&sid).cloned(),
+        None
+    );
+    let (standby, _) = m.attach_peer(1, peer(IP, true, Some(&second)), &e);
+    m.run(200);
+    m.drop_conn(alice);
+    m.run(500);
+    assert!(has(&m.take(standby), "HYDRA PRIMARY "));
+    assert_eq!(
+        m.server(2).state().tls_fingerprints.get(&sid).cloned(),
+        None
+    );
+}
+
+/// Rules 2: a `RESUME` on another server from a connection with another certificate replicates its fingerprint.
+#[test]
+fn a_resume_replicates_the_new_certificate_fingerprint() {
+    let (first, second) = ("0a".repeat(32), "0b".repeat(32));
+    let mut m = mesh_at_rules_with(2, |_, cfg| {
+        cfg.resume.enabled = true;
+        cfg.resume.tls_only = false;
+    });
+    let alice = m.open_peer(0, peer(ALICE_IP, true, Some(&first)));
+    m.send(
+        alice,
+        &format!(
+            "CAP LS 302\r\nNICK alice\r\nUSER alice 0 * :alice\r\nCAP REQ :{CAP}\r\nCAP END\r\n"
+        ),
+    );
+    m.run(50);
+    let token = token_in(&m.take(alice)).expect("token");
+    let sid = m.sid_of(0, "alice");
+    m.run(100);
+    assert_eq!(
+        m.server(2).state().tls_fingerprints.get(&sid).cloned(),
+        Some(first)
+    );
+    m.drop_conn(alice);
+    m.run(100);
+    let conn = m.open_peer(1, peer("203.0.113.9", true, Some(&second)));
+    m.send(
+        conn,
+        &format!(
+            "CAP LS 302\r\nNICK backup\r\nUSER d 0 * :d\r\nCAP REQ :{CAP}\r\nRESUME {token}\r\nCAP END\r\n"
+        ),
+    );
+    m.run(50);
+    assert!(has(&m.take(conn), "RESUME SUCCESS alice"));
+    m.run(100);
+    for i in 0..3 {
+        assert_eq!(
+            m.server(i).state().tls_fingerprints.get(&sid).cloned(),
+            Some(second.clone()),
+            "hub{}",
+            i + 1
+        );
+    }
+}
+
+/// A promotion to a standby with the same certificate keeps the fingerprint.
+#[test]
+fn a_promotion_with_the_same_certificate_keeps_the_fingerprint() {
+    let cert = "0a".repeat(32);
+    let mut m = mesh_at_rules(2);
+    let (alice, e) = m.hydra_primary(peer(IP, true, Some(&cert)), None);
+    let sid: SessionId = e.session.parse().expect("sid");
+    let (standby, _) = m.attach_peer(1, peer(IP, true, Some(&cert)), &e);
+    m.run(200);
+    m.drop_conn(alice);
+    m.run(500);
+    assert!(has(&m.take(standby), "HYDRA PRIMARY "));
+    for i in 0..3 {
+        assert_eq!(
+            m.server(i).state().tls_fingerprints.get(&sid).cloned(),
+            Some(cert.clone())
+        );
+    }
+}
+
 /// The server that resumed a session replicates the new connection's address (`UserAddress`), so every server's
 /// G-lines and bans match where the user is.
 #[test]

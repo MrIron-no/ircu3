@@ -13,7 +13,7 @@ use crate::state::UserModes;
 /// One replicated event. `UserConnect`, `NickChange`, `UserQuit`, the channel/user variants
 /// 8-15 and 17 and `HydraIntroduce` (44) carry `session: Some((session, Generation(0)))` (the actor for 8-15); the Hydra
 /// variants 20-25 carry `Some((session, current generation))` (the session's current generation
-/// is stamped into every session event), and so do the variants 26-34 and 39 (the
+/// is stamped into every session event), and so do the variants 26-34, 39, 42 and 47 (the
 /// actor's session) and the resume variants 35-38; all other payloads carry `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -401,6 +401,21 @@ pub enum Payload {
     Netsplit {
         servers: BTreeSet<ServerId>,
     },
+    /// 47 (rules version 2, `rules::TLS_FINGERPRINT_RULES`): `session`'s TLS client certificate fingerprint
+    /// (`State::tls_fingerprints`) becomes `fingerprint`, the SHA-256 of the certificate as 64 lowercase hex digits
+    /// (`rules::valid_tls_fingerprint`); `None` removes it. Sent by the server whose connection carries the user:
+    /// - just **before** the `UserIntroduce` or `HydraIntroduce` of a connection with a certificate, for the session
+    ///   it introduces (the introducing server's events apply in their order, so no state shows the user without
+    ///   it); the introduction keeps it only for the user it creates with `+z`;
+    /// - by the owner's server right after it took `session` over (a `ResumeTake` or a Hydra promotion), when the
+    ///   connection now carrying the user has another certificate than the one recorded.
+    ///
+    /// For an existing user only the owner's server's applies (rule 4), and a fingerprint only for a user with `+z`.
+    /// Below rules version 2, and for a fingerprint that is not well formed, it changes nothing.
+    UserTlsFingerprint {
+        session: SessionId,
+        fingerprint: Option<String>,
+    },
 }
 
 /// A service member's act ([`Payload::ServiceAct`]), its server's or, with `by`, one of its pseudo-users'. Variant
@@ -494,6 +509,28 @@ pub enum ServiceAct {
         op: bool,
         voice: bool,
     },
+    /// `MODE <channel> … <ts>` (rules version 2, `rules::MODE_TS_RULES`): [`ServiceAct::Mode`] with the channel's
+    /// timestamp, as GNUWorld's `xServer::Mode(chan, modes, channelTS)` sends it without joining (scope `channel.ts`
+    /// too). `ts`, in Unix seconds, applies as a P10 server's `MODE` timestamp (`p10::strict::mode_ts`, ircu2
+    /// `channel.c` 3515-3552), compared with the channel's in whole seconds (`p10::strict::ts_of`):
+    /// - older than the channel's: the channel takes it and the changes apply; nothing is wiped (3525-3526);
+    /// - equal: the changes apply;
+    /// - newer: the act is refused (`service::Refusal::NewerTs`), as ircu2 bounces a desynced server's `MODE`;
+    /// - 0: no timestamp, as [`ServiceAct::Mode`].
+    ///
+    /// Below rules version 2 it is refused (`service::Refusal::Rules`). Clients see the `MODE` only.
+    ModeTs {
+        channel: String,
+        changes: Vec<ModeChange>,
+        ts: u64,
+    },
+    /// `OPMODE <channel> …` with the channel's timestamp (rules version 2): [`ServiceAct::OpMode`] with `ts` as for
+    /// [`ServiceAct::ModeTs`] (scope `channel.ts` too).
+    OpModeTs {
+        channel: String,
+        changes: Vec<ModeChange>,
+        ts: u64,
+    },
 }
 
 impl ServiceAct {
@@ -501,16 +538,23 @@ impl ServiceAct {
     /// `ChannelMode`, `OpMode` an `OperMode`, `ClearMode` a `ClearMode`, `Kill` a `UserKill`, `Gline` a `GlineSet`,
     /// `Jupe` a `JupeSet`, `Kick` a `ChannelKick`, `Topic` a `ChannelTopic`, `Invite` a `ChannelInvite`. `UserOpMode`
     /// and `Sline` have no user form (`None`): they stay the server's; `BurstJoin` neither (it is a join and the
-    /// server's mode, as a `BURST` is shown).
+    /// server's mode, as a `BURST` is shown). `ModeTs` and `OpModeTs` are shown as `Mode` and `OpMode`: apply takes
+    /// their timestamp into the channel before the changes (`apply_service`).
     pub fn as_pseudo_user(&self, by: SessionId) -> Option<Payload> {
         let session = by;
         Some(match self.clone() {
-            ServiceAct::Mode { channel, changes } => Payload::ChannelMode {
+            ServiceAct::Mode { channel, changes }
+            | ServiceAct::ModeTs {
+                channel, changes, ..
+            } => Payload::ChannelMode {
                 session,
                 channel,
                 changes,
             },
-            ServiceAct::OpMode { channel, changes } => Payload::OperMode {
+            ServiceAct::OpMode { channel, changes }
+            | ServiceAct::OpModeTs {
+                channel, changes, ..
+            } => Payload::OperMode {
                 session,
                 channel,
                 changes,
@@ -1059,6 +1103,51 @@ mod tests {
         let v = serde_json::to_value(&p).expect("json");
         assert_eq!(v["Netsplit"]["servers"], serde_json::json!([3, 4]));
         assert_eq!(serde_json::from_value::<Payload>(v).ok().as_ref(), Some(&p));
+    }
+
+    /// The `UserTlsFingerprint` payload (47, appended): its variant index, its postcard bytes (the session, then the
+    /// optional fingerprint) and its JSON shape.
+    #[test]
+    fn user_tls_fingerprint_payload_index_bytes_and_json() {
+        let p = Payload::UserTlsFingerprint {
+            session: SessionId(7),
+            fingerprint: Some("0f".repeat(32)),
+        };
+        assert_eq!(
+            hex(&encode(&p)),
+            format!("2f070140{}", hex("0f".repeat(32).as_bytes()))
+        );
+        let v = serde_json::to_value(&p).expect("json");
+        assert_eq!(v["UserTlsFingerprint"]["fingerprint"], "0f".repeat(32));
+        assert_eq!(serde_json::from_value::<Payload>(v).ok().as_ref(), Some(&p));
+        let none = Payload::UserTlsFingerprint {
+            session: SessionId(7),
+            fingerprint: None,
+        };
+        assert_eq!(hex(&encode(&none)), "2f0700");
+    }
+
+    /// `ServiceAct::ModeTs` (12) and `ServiceAct::OpModeTs` (13), appended: the channel, the changes, then the
+    /// timestamp.
+    #[test]
+    fn mode_ts_acts_are_appended() {
+        let act = |act| Payload::ServiceAct { act, by: None };
+        let mode = act(ServiceAct::ModeTs {
+            channel: "#c".into(),
+            changes: Vec::new(),
+            ts: 1000,
+        });
+        assert_eq!(hex(&encode(&mode)), "2b0c02236300e80700");
+        let opmode = act(ServiceAct::OpModeTs {
+            channel: "#c".into(),
+            changes: Vec::new(),
+            ts: 1000,
+        });
+        assert_eq!(hex(&encode(&opmode)), "2b0d02236300e80700");
+        for p in [mode, opmode] {
+            let v = serde_json::to_value(&p).expect("json");
+            assert_eq!(serde_json::from_value::<Payload>(v).ok().as_ref(), Some(&p));
+        }
     }
 
     /// The `UserAddress` payload (42): its variant index and JSON shape.

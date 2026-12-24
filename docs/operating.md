@@ -1689,6 +1689,23 @@ There is one released rules version, **1**: the network starts on it and it hold
 commands and network-wide operator status, the P10 border, S-lines and service members). A release build runs
 rules up to 1 and advertises 1 (`max_rules_version` defaults to it).
 
+Rules version **2** is in this build but not released yet (only `[test] allow_unreleased_rules` advertises it). It
+adds, on top of 1:
+
+- users' TLS client certificate fingerprints (the SHA-256 of the certificate, 64 lowercase hex digits, as ircu2
+  keeps it), recorded with the introduction and updated after a resume or a Hydra promotion onto another
+  certificate; never shown to clients, held by every replica (service members included) and handed to a service
+  through `ServiceCore::tls_fingerprint` with the `user.tls.fingerprint` scope, and sent to the P10 side after `+z`
+  with `network_features`;
+- a service's channel `MODE` or `OPMODE` with the channel's timestamp (scope `channel.ts`): an older one becomes the
+  channel's without wiping anything, a newer one is refused.
+
+On rules 1 servers of this build apply exactly as before and create nothing an earlier build cannot read: no
+fingerprint event or op is sent, the timestamped modes are refused, and the state, snapshots, merge blobs and
+hot-reload blobs encode byte for byte as before. So a network on rules 1 takes this build by rolling and hot
+upgrades, with old and new servers side by side, and activates 2 once every member runs it. The new scopes may stand
+in a signed config only once every member runs this build: an earlier build cannot read a config that names them.
+
 How a later version activates: each server advertises its `max_rules_version`, and the network moves to a new
 version only once **every** member (service members aside) advertises it. A member that advertises less keeps the
 whole network on the older version. To move a network: upgrade every member to a build that supports the new

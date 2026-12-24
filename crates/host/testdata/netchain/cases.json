@@ -1368,6 +1368,37 @@
       "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
     },
     {
+      "file": "services-every-scope.json",
+      "head_hash": "311f4af1854e596e3581835c54ff89ac73e7ce6fad53db6b6a4e35fe6e754c96",
+      "head_id": "b21cec4d13dc4797764ef5541d30eee608357a3e7322d1e79761b542769d93be",
+      "head_version": 2,
+      "merged": 0,
+      "name": "services-every-scope",
+      "network": "testnet",
+      "next_admin_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "ok": true,
+      "pins": [
+        {
+          "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "name": "hub1"
+        },
+        {
+          "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "name": "hub2"
+        },
+        {
+          "cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "leaf1"
+        },
+        {
+          "cert_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "name": "x.example.net"
+        }
+      ],
+      "root": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+      "signed": 2
+    },
+    {
       "file": "gateway.json",
       "head_hash": "21765d44b8e750285e8ac7ac668ee2d7284eae3ecec8f8e577f67e657d0992b4",
       "head_id": "d56e88de7f1a112724f13d43d86569cc7525a697790e930e217785edf9233d3a",

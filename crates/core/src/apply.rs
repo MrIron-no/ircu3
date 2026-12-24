@@ -313,6 +313,10 @@ pub fn apply_with(
         Payload::UserAddress { session, host, ip } => {
             apply_user::address(state, *session, host, ip)
         }
+        Payload::UserTlsFingerprint {
+            session,
+            fingerprint,
+        } => apply_user::tls_fingerprint(state, *session, fingerprint.as_deref()),
         // A service member's act was applied (or refused) at step 3b; from any other origin it changes nothing.
         Payload::ServiceAct { .. } => {}
         Payload::HydraIntroduce {
@@ -389,7 +393,8 @@ fn session_actor(payload: &Payload) -> Option<SessionId> {
         | Payload::ChannelReveal { session, .. }
         | Payload::UserSilence { session, .. }
         | Payload::UserRealname { session, .. }
-        | Payload::UserAddress { session, .. } => Some(*session),
+        | Payload::UserAddress { session, .. }
+        | Payload::UserTlsFingerprint { session, .. } => Some(*session),
         _ => None,
     }
 }

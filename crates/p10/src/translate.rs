@@ -1051,6 +1051,14 @@ impl Translator {
                 flags: ni.account.as_ref().and_then(|a| a.flags).unwrap_or(0),
             },
         });
+        // The certificate fingerprint after `+z`, in the same batch (`_` is ircu2's "no certificate", `s_user.c`
+        // 1381-1390; core checks the form). The node sends it only under rules version 2.
+        if let Some(f) = ni.fingerprint.as_ref().filter(|f| *f != "_") {
+            out.ops.push(P10Op::TlsFingerprint {
+                session,
+                fingerprint: f.clone(),
+            });
+        }
         self.record_kills(killed, Some((ni.numeric, session)), out);
     }
 
