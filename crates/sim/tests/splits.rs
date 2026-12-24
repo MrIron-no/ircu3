@@ -30,6 +30,8 @@ use rand_chacha::ChaCha8Rng;
 /// Cases the IRCu check met, over every run of this test binary: (kills, Net Riders, newer instances deopped,
 /// equal-TS unions).
 static COVERAGE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Channels whose winning instances had different `created` stamps of the same second (rules version 2 only).
+static SECOND_TIES: AtomicU64 = AtomicU64::new(0);
 
 /// Seeds per scenario when `SIM_SEEDS` is unset.
 const DEFAULT_SEEDS: u64 = 10;
@@ -295,7 +297,8 @@ fn ircu_addr(ip: &str) -> std::net::Ipv6Addr {
 /// `m_burst.c` 281-360), written independently of `core::merge` and checked against the merged state:
 /// - users: the union; same casefolded nick on two sides with a different user name (case-insensitive) or IP: the
 ///   older nick TS (in seconds) survives; the same user name and IP: the newer survives; equal TS: both die;
-/// - channels: the oldest `created` wins; members of newer instances are kicked as Net Riders if the winner is +i
+/// - channels: the oldest `created` wins (from rules version 2 in whole seconds, as ircu2's channel TS: every
+///   instance created in the oldest second wins, and the channel keeps the oldest stamp); members of newer instances are kicked as Net Riders if the winner is +i
 ///   or +k with another key, else kept without op (unless they were op in the winning instance at their fork);
 ///   ops of the winning instances stay; equal TS: the union of members.
 fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
@@ -364,10 +367,15 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
             .filter_map(|s| s.channels.get(key).map(|c| (s, c)))
             .collect();
         let created = instances.iter().map(|(_, c)| c.created).min().expect("one");
-        let winners: Vec<&(&State, &ircu3_core::state::Channel)> = instances
-            .iter()
-            .filter(|(_, c)| c.created == created)
-            .collect();
+        let wins = |c: ircu3_core::hlc::Stamp| {
+            if merged.rules_version >= 2 {
+                c.wall_ms / 1000 == created.wall_ms / 1000
+            } else {
+                c == created
+            }
+        };
+        let winners: Vec<&(&State, &ircu3_core::state::Channel)> =
+            instances.iter().filter(|(_, c)| wins(c.created)).collect();
         let mut members: BTreeMap<SessionId, bool> = BTreeMap::new();
         let mut riders: BTreeSet<SessionId> = BTreeSet::new();
         for (_, c) in &winners {
@@ -385,7 +393,7 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
             Some(c) if !single => &c.modes,
             _ => &winners[0].1.modes,
         };
-        for (side, c) in instances.iter().filter(|(_, c)| c.created != created) {
+        for (side, c) in instances.iter().filter(|(_, c)| !wins(c.created)) {
             let net_ride = w_modes.invite_only
                 || w_modes
                     .key
@@ -402,7 +410,7 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
                 let fork_op = side.fork_base.iter().rev().any(|b| {
                     b.channels
                         .get(key)
-                        .is_some_and(|base| base.created == created && base.ops.contains(sid))
+                        .is_some_and(|base| wins(base.created) && base.ops.contains(sid))
                 });
                 members.insert(*sid, fork_op);
             }
@@ -427,6 +435,9 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
         }
         if !single {
             COVERAGE[3].fetch_add(1, Relaxed);
+        }
+        if winners.iter().any(|(_, c)| c.created != created) {
+            SECOND_TIES.fetch_add(1, Relaxed);
         }
         if single {
             let got_members: BTreeMap<SessionId, bool> =
@@ -459,7 +470,27 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
 /// One branch per group: before the split some traffic everywhere, then traffic on every group while split,
 /// quiet, the side states, the heal, convergence and the IRCu check. Returns the trace hash.
 fn split_and_heal(seed: u64, n: usize, groups: &[Vec<usize>], what: &str) -> [u8; 32] {
-    let mut w = world(seed, n);
+    split_and_heal_at(
+        seed,
+        n,
+        groups,
+        what,
+        ircu3_core::rules::SUPPORTED_MAX_RULES,
+    )
+}
+
+/// [`split_and_heal`] with every node advertising rules version `rules`, which the network runs.
+fn split_and_heal_at(
+    seed: u64,
+    n: usize,
+    groups: &[Vec<usize>],
+    what: &str,
+    rules: u16,
+) -> [u8; 32] {
+    let mut w = world_cfg(seed, n, |c| {
+        c.allow_unreleased_rules = rules > ircu3_core::rules::SUPPORTED_MAX_RULES;
+        c.max_rules_version = rules;
+    });
     let all = names(n);
     let mut traffic = Traffic::new(seed);
     traffic.run(&mut w, &all, 12, 2_000);
@@ -499,6 +530,10 @@ fn split_and_heal(seed: u64, n: usize, groups: &[Vec<usize>], what: &str) -> [u8
         .map(|n| w.snapshot(n).expect("alive").counters.merges_emitted)
         .sum();
     assert!(merges >= 1, "seed {seed} {what}: nobody merged");
+    assert_eq!(
+        merged.rules_version, rules,
+        "seed {seed} {what}: rules version"
+    );
     check_ircu(seed, what, &sides, &merged);
     w.trace_hash()
 }
@@ -517,6 +552,21 @@ fn two_way_split_heals_to_the_ircu_outcome() {
     eprintln!("ircu cases (kills, net riders, deopped newer instances, equal-TS unions): {met:?}");
     if seeds().count() >= 10 {
         assert!(met.iter().all(|&n| n > 0), "cases not met: {met:?}");
+    }
+}
+
+/// The 2-way split on rules version 2, where the merge compares channel TS in whole seconds
+/// (`rules::CHANNEL_TS_SECONDS_RULES`), checked against the oracle's rules-2 reading of IRCu.
+#[test]
+fn two_way_split_on_rules_2_heals_to_the_ircu_outcome() {
+    let next = ircu3_core::rules::UNRELEASED_MAX_RULES;
+    for seed in seeds() {
+        split_and_heal_at(seed, 4, &[vec![0, 1], vec![2, 3]], "2-way rules 2", next);
+    }
+    let ties = SECOND_TIES.load(Relaxed);
+    eprintln!("same-second ties of different stamps: {ties}");
+    if seeds().count() >= 10 {
+        assert!(ties > 0, "no channel tied on its second");
     }
 }
 

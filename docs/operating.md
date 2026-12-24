@@ -1698,7 +1698,11 @@ adds, on top of 1:
   through `ServiceCore::tls_fingerprint` with the `user.tls.fingerprint` scope, and sent to the P10 side after `+z`
   with `network_features`;
 - a service's channel `MODE` or `OPMODE` with the channel's timestamp (scope `channel.ts`): an older one becomes the
-  channel's without wiping anything, a newer one is refused.
+  channel's without wiping anything, a newer one is refused;
+- a heal compares the copies of a channel by their timestamp in whole seconds, as ircu2's `BURST` does: copies
+  created in the same second (on two sides a few milliseconds apart, or one P10 timestamp taken in through two
+  servers) are an equal TS and merge without wiping modes, bans, topic or status and without Net Rider kicks, where
+  rules 1 lets the earlier one win alone.
 
 On rules 1 servers of this build apply exactly as before and create nothing an earlier build cannot read: no
 fingerprint event or op is sent, the timestamped modes are refused, and the state, snapshots, merge blobs and

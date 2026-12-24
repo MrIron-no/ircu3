@@ -450,7 +450,7 @@ pub fn merge_sides_at(sides: &[SideState], at: Option<Stamp>) -> MergeOutcome {
             .filter(|i| !i.shadow(&settled, &instances))
             .copied()
             .collect();
-        let (chan, riders) = merge_channel(&instances, &users, &settled, &kicks);
+        let (chan, riders) = merge_channel(&instances, &users, &settled, &kicks, out.rules_version);
         net_riders.extend(riders.into_iter().map(|sid| (key.clone(), sid)));
         if let Some(mut chan) = chan {
             // The lists' hard ceiling holds for a union of sides too.
@@ -835,7 +835,12 @@ fn soft_kicks<'a>(
 /// whether it is a member comes from the other instances, and an op or voice change merges three-way against the
 /// recorded membership (the changed values OR, as for channel flags). A user soft on every side keeps the union.
 ///
-/// - The oldest `created` wins (`m_burst.c` 281). Instances of that TS merge field by field, three-way against
+/// - The oldest `created` wins (`m_burst.c` 281). From rules version 2 ([`rules::CHANNEL_TS_SECONDS_RULES`]) the
+///   instances compare as ircu2 compares channel TS, in whole seconds: every instance created in the oldest second
+///   wins, and the merged channel's `created` is the oldest full stamp among them, so the result does not depend on
+///   side order. Below it only instances with the oldest full stamp win, and one created later in the same second
+///   loses. A soft kick and a newer member's fork op count for a `created` of the winning TS by the same rule.
+///   Instances of that TS merge field by field, three-way against
 ///   each instance's own fork base: fields no instance changed keep the base; changed values combine by the IRCu
 ///   burst rule (flags OR, key smaller by `ircd_strcmp` (`channel.c` 2566-2570), limit smaller (`channel.c`
 ///   2452-2456), bans union without encompassed masks (`m_burst.c` 376-430), newer topic). An instance without a
@@ -853,13 +858,24 @@ pub fn merge_channel(
     users: &BTreeMap<SessionId, User>,
     settled: &BTreeSet<SessionId>,
     kicks: &BTreeSet<(SessionId, Stamp)>,
+    rules_version: u16,
 ) -> (Option<Channel>, BTreeSet<SessionId>) {
     let mut riders = BTreeSet::new();
+    // The oldest full stamp. It is of the winning TS under either rule, so it is also the oldest among the winners.
     let Some(created) = instances.iter().map(|i| i.chan.created).min() else {
         return (None, riders);
     };
+    let seconds = rules::channel_ts_in_seconds(rules_version);
+    // An instance created at `c` is of the winning TS.
+    let wins = |c: Stamp| {
+        if seconds {
+            strict::ts_of(c) == strict::ts_of(created)
+        } else {
+            c == created
+        }
+    };
     let (winners, losers): (Vec<&Instance>, Vec<&Instance>) =
-        instances.iter().partition(|i| i.chan.created == created);
+        instances.iter().partition(|i| wins(i.chan.created));
     let now: Vec<ChannelBase> = winners.iter().map(|i| ChannelBase::of(i.chan)).collect();
     let fields = |get: &dyn Fn(&ChannelBase) -> Field| -> Vec<(Field, Option<Field>)> {
         winners
@@ -1016,7 +1032,7 @@ pub fn merge_channel(
             }
             let fork_op = l
                 .base
-                .is_some_and(|b| b.created == created && b.ops.contains(sid));
+                .is_some_and(|b| wins(b.created) && b.ops.contains(sid));
             let e = newer.entry(*sid).or_insert((fork_op, m.delayed));
             e.1 &= m.delayed;
         }
@@ -1031,7 +1047,12 @@ pub fn merge_channel(
             },
         );
     }
-    members.retain(|sid, _| !kicks.contains(&(*sid, created)));
+    members.retain(|sid, _| {
+        !kicks
+            .range((*sid, Stamp::ZERO)..)
+            .take_while(|(k, _)| k == sid)
+            .any(|(_, c)| wins(*c))
+    });
     // A rider also seen as a member elsewhere (same session on two sides) stays.
     riders.retain(|sid| !members.contains_key(sid));
     if members.is_empty() {

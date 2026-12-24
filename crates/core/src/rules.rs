@@ -15,8 +15,8 @@ pub const INITIAL_RULES: u16 = 1;
 pub const SUPPORTED_MAX_RULES: u16 = 1;
 /// Highest rules version a node may advertise under the test-only `NodeConfig::allow_unreleased_rules`. A semantic
 /// change to `apply` gets a version above [`SUPPORTED_MAX_RULES`] here, gated on `state.rules_version`, and is
-/// released by raising [`SUPPORTED_MAX_RULES`] to it. Rules 2, not released yet, holds [`TLS_FINGERPRINT_RULES`] and
-/// [`MODE_TS_RULES`]; on rules 1 every node applies as before.
+/// released by raising [`SUPPORTED_MAX_RULES`] to it. Rules 2, not released yet, holds [`TLS_FINGERPRINT_RULES`],
+/// [`MODE_TS_RULES`] and [`CHANNEL_TS_SECONDS_RULES`]; on rules 1 every node applies as before.
 pub const UNRELEASED_MAX_RULES: u16 = 2;
 const _: () = assert!(INITIAL_RULES <= SUPPORTED_MAX_RULES);
 const _: () = assert!(SUPPORTED_MAX_RULES <= UNRELEASED_MAX_RULES);
@@ -29,8 +29,14 @@ pub const TLS_FINGERPRINT_RULES: u16 = 2;
 /// `ServiceAct::OpModeTs`), applied as a P10 server's `MODE` timestamp ([`crate::p10::strict::mode_ts`]). Below it
 /// those acts are refused.
 pub const MODE_TS_RULES: u16 = 2;
+/// From this rules version a heal merge compares the instances of a channel by their timestamp in whole seconds, as
+/// ircu2's `BURST` compares channel TS (`m_burst.c` 281-364): every instance created in the oldest second wins and
+/// they merge as an equal-TS burst ([`crate::merge::merge_channel`]). Below it the oldest full `created` stamp wins
+/// alone, so an instance created later in the same second loses as an older TS would make it.
+pub const CHANNEL_TS_SECONDS_RULES: u16 = 2;
 const _: () = assert!(TLS_FINGERPRINT_RULES <= UNRELEASED_MAX_RULES);
 const _: () = assert!(MODE_TS_RULES <= UNRELEASED_MAX_RULES);
+const _: () = assert!(CHANNEL_TS_SECONDS_RULES <= UNRELEASED_MAX_RULES);
 
 /// Users carry their TLS certificate fingerprint at `state`'s rules version ([`TLS_FINGERPRINT_RULES`]).
 pub fn tls_fingerprints(state: &State) -> bool {
@@ -40,6 +46,12 @@ pub fn tls_fingerprints(state: &State) -> bool {
 /// A service's `MODE` may carry a channel timestamp at `state`'s rules version ([`MODE_TS_RULES`]).
 pub fn service_mode_ts(state: &State) -> bool {
     state.rules_version >= MODE_TS_RULES
+}
+
+/// Channel instances merge by their timestamp in whole seconds at rules version `rules_version`
+/// ([`CHANNEL_TS_SECONDS_RULES`]).
+pub fn channel_ts_in_seconds(rules_version: u16) -> bool {
+    rules_version >= CHANNEL_TS_SECONDS_RULES
 }
 
 /// A TLS client certificate fingerprint as ircu2 keeps one (`cli_tls_fingerprint`, written by `tls_openssl.c` with

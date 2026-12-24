@@ -10,13 +10,26 @@ nothing proportional to their length; room for Hydra (hydra.md).
 |---|---|
 | Split | Far users QUIT `*.net *.split`; channels left empty are deleted. |
 | JOIN of a missing channel | Created with `created = event stamp`; joiner gets op. |
-| Merge, different TS (`m_burst.c` 281–360) | Older `created` wins. Newer side: modes, key, limit, bans wiped, topic cleared, members kept but deopped/devoiced. |
+| Merge, different TS (`m_burst.c` 281–360) | Older `created` wins. Newer side: modes, key, limit, bans wiped, topic cleared, members kept but deopped/devoiced. From rules version 2 the TS compares in whole seconds, as ircu2's channel TS: instances created in the same second are an equal TS. |
 | Net Rider (`m_burst.c` 290–321) | If the winner is +i, or +k with a different key, newer-side members are KICKed "Net Rider"; invites cleared. |
-| Merge, equal TS (pre-split channel) | Union of members with their own status; flags ORed; key: smaller under `ircd_strcmp` (`channel.c` 2567); limit: smaller (`channel.c` 2453); bans union, encompassed masks dropped (order-free). |
+| Merge, equal TS (pre-split channel; from rules 2 also instances of the same second) | Union of members with their own status; flags ORed; key: smaller under `ircd_strcmp` (`channel.c` 2567); limit: smaller (`channel.c` 2453); bans union, encompassed masks dropped (order-free). |
 | Topic (`m_topic.c` 204–210) | Newer `set_at` wins on equal TS. |
 | Nick collision (`m_nick.c` 408–497) | New `User.nick_ts`, compared in seconds. User name or IP differ → older nick survives; same → newer survives; equal TS → both killed. |
 
 No zannel ±4 s tolerance needed: empty channels are never kept.
+
+**Channel TS in seconds.** A channel's `created` is a full `Stamp` (milliseconds, counter, server, incarnation); ircu2
+knows only its TS in seconds. On rules version 1 the merge compares the full stamps, so of two instances created in
+the same second (two mesh-native channels created milliseconds apart, or one TS adopted from P10 through two origins,
+which `ts_stamp` makes stamps of different servers) the later one loses as if its TS were newer: wiped, deopped and
+possibly kicked as Net Riders. From rules version 2 (`rules::CHANNEL_TS_SECONDS_RULES`) every instance created in the
+oldest second wins and they merge as an equal-TS burst; the merged channel takes the oldest full stamp among them, so
+the outcome does not depend on side order. The soft kicks and the newer members' fork op (below) match against the
+winners by the same rule. The client layer follows: on rules 2 a client's instance counts as lost (its topic cleared
+before the burst) only if the merged TS is older in seconds. Everywhere else the channel TS is already compared in
+seconds: the P10 `BURST`, `JOIN`, `CREATE`, `MODE` and `TOPIC` timestamps (`apply_p10`, `p10::strict`), a service's
+burst join and timestamped `MODE` (`apply_service`, `service::check`) and the gateway's diff, whose channels carry
+the TS in seconds.
 
 ## Design
 
@@ -423,7 +436,7 @@ the server back in.
    base recorded (same channel instance, same `created`).
    - **Kicks.** A recorded soft member that is still a soft user of the side but no longer a member of that instance
      was kicked there, because a soft user cannot leave on its own. The kick wins for the merged channel of that
-     `created`. This holds even when the kick emptied the channel on that side and a later local join made a new
+     `created` (from rules version 2, of that `created`'s second). This holds even when the kick emptied the channel on that side and a later local join made a new
      instance there.
    - **Membership.** For a user in rule 1's case, whether it is a member comes from the other instances. An op or
      voice change the soft side made merges three-way against the recorded membership: the changed values OR, as for

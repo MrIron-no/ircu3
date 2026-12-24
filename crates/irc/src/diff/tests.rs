@@ -2062,6 +2062,51 @@ fn a_losing_instance_without_a_winning_topic_only_clears() {
     assert!(matches!(lines[0], ClientLine::Topic { .. }), "{lines:?}");
 }
 
+/// Our #c (created at 100.7 s) and the merged one (100.2 s, a newer topic) are of the same second. On rules 1 ours
+/// lost to an older stamp and its topic is cleared first; on rules 2 the merge was an equal-TS burst
+/// (`rules::CHANNEL_TS_SECONDS_RULES`) and the topic only changes, as ircu2 shows a burst's `TOPIC`.
+#[test]
+fn a_same_second_instance_loses_its_topic_only_on_rules_1() {
+    let mut ours = chan("#c", &[(ME, OP)]);
+    ours.created = stamp(100_700);
+    ours.topic = Some(Topic {
+        text: "split-era topic".into(),
+        set_by: "me".into(),
+        set_at: stamp(100_800),
+    });
+    let mut theirs = chan("#c", &[(ME, OP)]);
+    theirs.created = stamp(100_200);
+    theirs.topic = Some(Topic {
+        text: "newer topic".into(),
+        set_by: "bob".into(),
+        set_at: stamp(100_900),
+    });
+    let topic = |text: &str| ClientLine::Topic {
+        by: Prefix::Server,
+        channel: "#c".into(),
+        text: text.into(),
+        at_ms: NOW,
+    };
+    for (rules, expected) in [
+        (1, vec![topic(""), topic("newer topic")]),
+        (2, vec![topic("newer topic")]),
+    ] {
+        let mut state = State::new();
+        state.rules_version = rules;
+        let lines = run(
+            &view(&[(ME, "me")], vec![ours.clone()]),
+            &view(&[(ME, "me")], vec![theirs.clone()]),
+            &state,
+            &Hints::default(),
+        );
+        let topics: Vec<ClientLine> = lines
+            .into_iter()
+            .filter(|l| matches!(l, ClientLine::Topic { .. }))
+            .collect();
+        assert_eq!(topics, expected, "rules {rules}");
+    }
+}
+
 /// A merge outcome: `kills` and `net_riders`.
 fn outcome(kills: &[(SessionId, KillReason)], riders: &[(&str, SessionId)]) -> MergeOutcome {
     MergeOutcome {

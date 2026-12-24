@@ -1305,7 +1305,15 @@ impl Differ<'_> {
             let mut old_text = old.topic.as_ref().map(|t| t.text.as_str());
             let new_text = new.topic.as_ref().map(|t| t.text.as_str());
             // The client's instance lost to an older one at a merge: IRCu clears its topic before the burst's joins.
-            if new.created < old.created && old_text.is_some() && old_text != new_text {
+            // From rules version 2 instances of the same second tie instead (`rules::CHANNEL_TS_SECONDS_RULES`) and
+            // the topic only changes.
+            let lost = if ircu3_core::rules::channel_ts_in_seconds(self.ctx.state.rules_version) {
+                ircu3_core::p10::strict::ts_of(new.created)
+                    < ircu3_core::p10::strict::ts_of(old.created)
+            } else {
+                new.created < old.created
+            };
+            if lost && old_text.is_some() && old_text != new_text {
                 self.out.push(ClientLine::Topic {
                     by: Prefix::Server,
                     channel: new.name.clone(),

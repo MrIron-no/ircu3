@@ -77,8 +77,10 @@ The first release. It starts at rules version 1 and speaks mesh protocols 2 and 
   keeps them) are replicated, updated after a resume or a Hydra promotion, never shown to clients, handed to service
   members with the `user.tls.fingerprint` scope, and sent after `+z` to the P10 side with `network_features`; a
   service may set a channel's modes with its timestamp (`ModeTs`/`OpModeTs`, scope `channel.ts`), as GNUWorld's
-  `Mode(chan, "+R", channelTS)`: an older one becomes the channel's without a wipe, a newer one is refused. On rules 1
-  nothing changes on the wire or in the state's encodings.
+  `Mode(chan, "+R", channelTS)`: an older one becomes the channel's without a wipe, a newer one is refused; a heal
+  compares channel timestamps in whole seconds, as ircu2's `BURST`, so copies of a channel created in the same second
+  merge as an equal TS instead of the later one losing its modes, bans, topic and status and its members riding. On
+  rules 1 nothing changes on the wire or in the state's encodings.
 - The P10 gateway sends a channel timestamp the mesh lowered outside a net junction (a heal without a netjoin, a
   service's `MODE` with an older timestamp) as a `MODE` carrying it, with every change explicit, instead of a `BURST`,
   which made ircu2 wipe the channel's modes and status.

@@ -470,7 +470,10 @@ remain are the ones IRCu already has rules for, and ircu3 uses IRCu's rules.
   channel creates it and gives the joiner op. When two copies of a channel meet (a heal, section 6) the older TS wins:
   on the newer side its modes, key, limit and bans are wiped, its topic is cleared, and its members are kept but
   deopped and devoiced. If the winner is `+i`, `+r`, `+Z`, or `+k` with a different key, the newer side's members it
-  would not admit are kicked ("Net Rider"); with a different key, all of them.
+  would not admit are kicked ("Net Rider"); with a different key, all of them. On rules version 1 the TS compares as
+  the full stamp, so a copy created later in the same second loses too; from rules version 2 it compares in whole
+  seconds, as ircu2's channel TS, and copies created in the same second have equal TS: they merge as below and keep
+  the oldest stamp among them.
 - **Equal TS, a three-way merge.** For a channel that both sides had before the split, ircu3 does not just union
   both sides' modes as ircu2's burst does. Each side records the channel as it was when the split began, and the
   merge compares each side with that base: a mode one side removed (`-i`, an unban, `-k`) stays removed unless the

@@ -506,6 +506,159 @@ fn equal_ts_newer_topic_wins() {
     assert_eq!(out.channels["#x"].topic, Some(topic("from b", 400)));
 }
 
+// ---- Channel TS in whole seconds (rules version 2, rules::CHANNEL_TS_SECONDS_RULES) ----
+
+/// Two instances of #x created in the same second (100) but at different stamps: A's at 100.2 s on server 1, +i with
+/// key "k1", limit 20, a ban and an older topic, A1 opped; B's at 100.7 s on server 3, +m with key "j2", limit 5,
+/// another ban and a newer topic, B1 opped, B2 voiced, an invite for A2. Both sides on rules `rules`.
+fn same_second_pair(rules: u16) -> (State, State) {
+    let (mut a, mut b) = two_sides();
+    a.rules_version = rules;
+    b.rules_version = rules;
+    let ca = chan(&mut a, "#x", st(1, 100_200), &[(A1, OP)]);
+    ca.modes = ChannelModes {
+        invite_only: true,
+        key: Some("k1".into()),
+        limit: Some(20),
+        ..ChannelModes::default()
+    };
+    ca.bans = BTreeMap::from([ban("*!*@a.evil", 1)]);
+    ca.topic = Some(topic("from a", 100_300));
+    let cb = chan(&mut b, "#x", st(3, 100_700), &[(B1, OP), (B2, VOICE)]);
+    cb.modes = ChannelModes {
+        moderated: true,
+        key: Some("j2".into()),
+        limit: Some(5),
+        ..ChannelModes::default()
+    };
+    cb.bans = BTreeMap::from([ban("*!*@b.evil", 2)]);
+    cb.topic = Some(topic("from b", 100_800));
+    cb.invites.insert(A2);
+    (a, b)
+}
+
+/// Rules 1 compares the full stamps: A's instance, older by half a second, wins alone, and B's has a newer TS: wiped,
+/// and with `+i` and another key its members ride (`m_burst.c` 281-321).
+#[test]
+fn rules_1_same_second_older_stamp_wins_alone() {
+    let (a, b) = same_second_pair(1);
+    let out = merged(vec![a, b]);
+    let c = &out.state.channels["#x"];
+    assert_eq!(c.created, st(1, 100_200));
+    assert_eq!(
+        c.modes,
+        ChannelModes {
+            invite_only: true,
+            key: Some("k1".into()),
+            limit: Some(20),
+            ..ChannelModes::default()
+        }
+    );
+    assert_eq!(
+        c.bans.keys().cloned().collect::<Vec<_>>(),
+        vec!["*!*@a.evil"]
+    );
+    assert_eq!(c.topic, Some(topic("from a", 100_300)));
+    assert!(c.invites.is_empty());
+    assert_eq!(members(&out.state, "#x"), vec![(A1, OP)]);
+    assert_eq!(
+        out.net_riders,
+        BTreeSet::from([("#x".to_string(), B1), ("#x".to_string(), B2)])
+    );
+}
+
+/// Rules 2 compares TS in seconds as ircu2's `BURST` does: equal TS is a tie (`m_burst.c` 361-364 MODE_PARSE_SET),
+/// so the instances merge as an equal-TS burst: flags ORed, the key that sorts first under `ircd_strcmp`
+/// (`channel.c` 2566-2570), the smaller limit (`channel.c` 2452-2456), bans unioned, the newer topic, every member
+/// with its own status and the invites kept; nobody is wiped or rides. The channel keeps the oldest stamp.
+#[test]
+fn rules_2_same_second_ties_as_an_equal_ts_burst() {
+    let (a, b) = same_second_pair(2);
+    for sides in [vec![a.clone(), b.clone()], vec![b, a]] {
+        let out = merged(sides);
+        let c = &out.state.channels["#x"];
+        assert_eq!(c.created, st(1, 100_200));
+        assert_eq!(
+            c.modes,
+            ChannelModes {
+                invite_only: true,
+                moderated: true,
+                key: Some("j2".into()),
+                limit: Some(5),
+                ..ChannelModes::default()
+            }
+        );
+        assert_eq!(
+            c.bans.keys().cloned().collect::<Vec<_>>(),
+            vec!["*!*@a.evil", "*!*@b.evil"]
+        );
+        assert_eq!(c.topic, Some(topic("from b", 100_800)));
+        assert_eq!(c.invites, BTreeSet::from([A2]));
+        assert_eq!(
+            members(&out.state, "#x"),
+            vec![(A1, OP), (B1, OP), (B2, VOICE)]
+        );
+        assert!(out.net_riders.is_empty());
+        assert!(out.state.users[&B2].channels.contains("#x"));
+    }
+}
+
+/// A TS adopted from P10 becomes a stamp of the adopting origin (`ts_stamp`), so the same TS taken in through two
+/// origins differs only by server. Rules 1 lets the lower server's instance win alone; rules 2 ties, in either side
+/// order.
+#[test]
+fn same_ts_adopted_through_two_origins() {
+    for rules in [1, 2] {
+        let (mut a, mut b) = two_sides();
+        a.rules_version = rules;
+        b.rules_version = rules;
+        chan(&mut a, "#x", st(3, 100_000), &[(A1, OP)])
+            .modes
+            .moderated = true;
+        chan(&mut b, "#x", st(1, 100_000), &[(B1, OP)])
+            .modes
+            .no_external = true;
+        for sides in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let out = merged(sides).state;
+            let c = &out.channels["#x"];
+            assert_eq!(c.created, st(1, 100_000), "rules {rules}");
+            assert!(c.modes.no_external, "rules {rules}");
+            assert_eq!(c.modes.moderated, rules == 2, "rules {rules}");
+            let a1 = if rules == 2 { OP } else { PLAIN };
+            assert_eq!(
+                members(&out, "#x"),
+                vec![(A1, a1), (B1, OP)],
+                "rules {rules}"
+            );
+        }
+    }
+}
+
+/// On rules 2 an older second still wins, however close the stamps: 99.9 s against 100.0 s.
+#[test]
+fn rules_2_older_second_wins() {
+    let (mut a, mut b) = two_sides();
+    a.rules_version = 2;
+    b.rules_version = 2;
+    chan(&mut a, "#x", st(1, 100_000), &[(A1, OP)])
+        .modes
+        .moderated = true;
+    chan(&mut b, "#x", st(3, 99_900), &[(B1, OP)])
+        .modes
+        .no_external = true;
+    let out = merged(vec![a, b]).state;
+    let c = &out.channels["#x"];
+    assert_eq!(c.created, st(3, 99_900));
+    assert_eq!(
+        c.modes,
+        ChannelModes {
+            no_external: true,
+            ..ChannelModes::default()
+        }
+    );
+    assert_eq!(members(&out, "#x"), vec![(A1, PLAIN), (B1, OP)]);
+}
+
 // ---- §2 row: nick collision (m_nick.c 446-497) ----
 
 #[test]
