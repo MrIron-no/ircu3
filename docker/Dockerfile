@@ -32,6 +32,11 @@ RUN set -eu; \
 # The test networks' fake policy service (crates/harness/src/bin/policyd.rs), the SASL backend of every node the
 # harness renders.
 RUN cargo chef cook --release -p ircu3-harness --bin policyd --recipe-path recipe.json
+# The version id the binaries report (the ircu3-version crate reads it at build time). `.dockerignore` keeps `.git`
+# out of the context, so the crate cannot ask git here: `docker/version-id.sh` prints the work tree's id for
+# `--build-arg IRCU3_VERSION`. Left empty, the binaries report `ircu3-unknown`. Declared after the dependency builds
+# so a new revision does not invalidate their cache.
+ARG IRCU3_VERSION=""
 COPY . .
 # Two builds of each program from the same code: `ircd` and `ircu3-gateway`, and `ircd-next` and
 # `ircu3-gateway-next` with another build id (`IRCU3_BUILD_ID`, which only the ircu3-host crate reads, so the second

@@ -91,3 +91,5 @@ The first release. It starts at rules version 1 and speaks mesh protocols 2 and 
   on Docker containers, an edge-case campaign, and `just ircu2-diff`, which compares a scripted session against a real
   ircu2.
 - Golden known-answer tests freeze every replicated encoding.
+- Docker images report the version of the commit they were built from: `just docker-build` passes it to
+  `docker/Dockerfile` as the build argument `IRCU3_VERSION`, because the build context leaves out `.git`.

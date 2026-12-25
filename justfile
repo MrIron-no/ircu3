@@ -104,8 +104,8 @@ sim-nightly:
 # Build the server Docker images (ircd and ircu3-gateway): ircu3:test (test-control endpoints) and ircu3:release (the
 # release-build probe in docker_adversarial; rebuilt here so it never goes stale).
 docker-build:
-    docker build -f docker/Dockerfile --build-arg CARGO_FEATURES=test-control -t ircu3:test .
-    docker build -f docker/Dockerfile -t ircu3:release .
+    docker build -f docker/Dockerfile --build-arg CARGO_FEATURES=test-control --build-arg IRCU3_VERSION="$(docker/version-id.sh)" -t ircu3:test .
+    docker build -f docker/Dockerfile --build-arg IRCU3_VERSION="$(docker/version-id.sh)" -t ircu3:release .
 
 # Run scenarios against Docker containers, quick topology. The harness talks to the daemon of DOCKER_HOST, else of
 # DOCKER_CONTEXT (e.g. DOCKER_CONTEXT=colima-rekey, as the docker CLI does), else the default socket. The upgrade
@@ -248,7 +248,8 @@ mutation-check:
         cargo nextest run -p ircu3-scenarios "${mutant[@]}" --test partitions
     echo "== mutation check (docker): building ircu3:mutant"
     docker build -f docker/Dockerfile --build-arg CARGO_FEATURES=test-control \
-        --build-arg CORE_FEATURES=mutation-arrival-order -t ircu3:mutant . \
+        --build-arg CORE_FEATURES=mutation-arrival-order --build-arg IRCU3_VERSION="$(docker/version-id.sh)" \
+        -t ircu3:mutant . \
         || fail "build failed docker (ircu3:mutant image)"
     cargo nextest run -p ircu3-scenarios --no-run || fail "build failed docker (scenario tests)"
     echo "== mutation check (docker): docker-test-quick on ircu3:mutant (must fail)"

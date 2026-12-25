@@ -575,7 +575,8 @@ It skips unless `IRCU3_DOCKER=1` and `IRCU3_CCONTROL=1`, the images are there an
 ircd image must have the registration checks:
 
 ```sh
-docker build -f docker/Dockerfile --build-arg CARGO_FEATURES=test-control -t ircu3-rc:test .
+docker build -f docker/Dockerfile --build-arg CARGO_FEATURES=test-control \
+  --build-arg IRCU3_VERSION="$(docker/version-id.sh)" -t ircu3-rc:test .
 IRCU3_DOCKER=1 IRCU3_CCONTROL=1 IRCU3_IMAGE=ircu3-rc:test DOCKER_CONTEXT=colima-rekey \
   cargo test -p ircu3-scenarios --test ccontrol -- --nocapture
 ```

@@ -1794,7 +1794,9 @@ Every build has a **version string**, fixed when it is compiled: `ircu3-` and th
 `-dirty` when tracked files had uncommitted changes. A build from a `git archive` export (no `.git`) takes the tag or
 revision git wrote into `crates/version/archive.txt`; one that cannot tell says `ircu3-unknown`. `IRCU3_VERSION` in
 the build environment sets the part after `ircu3-` instead (1 to 58 bytes of printable ASCII without spaces); set it
-for a build that sees neither, such as a container build that leaves out `.git`. The
+for a build that sees neither, such as a container build that leaves out `.git`. `docker/Dockerfile` takes it as
+the build argument `IRCU3_VERSION`, and `just docker-build` passes the id `docker/version-id.sh` prints for the work
+tree. The
 `-dirty` mark is checked when the commit, a branch or tag, or git's index changes (a commit or `git add`), not on
 every edit.
 
