@@ -13,8 +13,8 @@
    - Docker: `DockerBackend`, real `ircd` containers driven through the Docker API, with faults
      injected from outside (`iptables` partitions, `tc netem` delay, `docker kill`/`pause`).
 
-Scenarios: `converge`, `partitions`, `crashes`, `mixed_version` (rules activation of an unreleased next
-version), `channels` (convergence and split takeover), `irc` (real IRC clients chatting across
+Scenarios: `converge`, `partitions`, `crashes`, `mixed_version` (rules activation once the members held
+at rules 1 move up), `channels` (convergence and split takeover), `irc` (real IRC clients chatting across
 servers, split/heal reconciliation, SASL and TLS), `parity` (IRCu parity end to end), `docker_adversarial` and `seed_join` (a leaf without
 `network.toml` joining from its seeds, then restarting from its cache; both Docker only).
 
@@ -624,7 +624,7 @@ tested at every layer:
   (refused with the reason), `OK` (registered) and unreachable once x is down (accepted); SASL with
   `WorldOptions::sasl_service`: PLAIN and EXTERNAL logins, an empty authzid and a wrong password refused, a verdict
   from `y` for x's exchange ignored (the client fails at the timeout), x down (fail closed); rules activation not held
-  back by a service advertising only the released version; server-sourced `OPMODE`/`CLEARMODE` shown from a server name, a `MODE`
+  back by a service advertising only rules 1; server-sourced `OPMODE`/`CLEARMODE` shown from a server name, a `MODE`
   without `channel.mode` and the act from an ordinary member refused, a server `NOTICE` and `WALLOPS` from
   `x.simnet`, a server notice refused without `server.notice`; `name@x.simnet` reaching the service without a
   pseudo-user (`401` for an unknown name, `402` with the service gone, no answer to a NOTICE); the server's `KICK`,

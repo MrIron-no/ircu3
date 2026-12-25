@@ -57,7 +57,8 @@ Pre-release. The event core, the mesh with durable replication, channels and the
 signed network config and membership votes, the client layer, hot reload, Hydra and resume, IRCu parity with IRCv3
 breadth, the P10 gateway and service members are implemented and tested on a simulator and on Docker. Everything the
 network replicates is rules version 1, the version a network starts on; later changes to replicated behaviour ship
-as new rules versions (see [Rules versions](docs/operating.md#rules-versions)). Known limits:
+as new rules versions, and this build runs rules 2, which a network activates once every member advertises it (see
+[Rules versions](docs/operating.md#rules-versions)). Known limits:
 
 - The server is not hardened for untrusted networks. Flood protection follows IRCu, but the rest has not run in
   production: do not put it on the open internet yet.

@@ -287,15 +287,15 @@ fn remote_operator_changes_are_opt_in() {
 #[test]
 fn rules_activation_partition_and_merge_are_mesh_notices() {
     let names = ["n1", "n2", "n3"];
-    // n3 holds the network at the released rules until it restarts able to run the next ones.
-    let (released, next) = (rules::SUPPORTED_MAX_RULES, rules::UNRELEASED_MAX_RULES);
+    // n3 holds the network at rules 1 until it restarts able to run the next ones.
+    let (released, next) = (rules::INITIAL_RULES, rules::UNRELEASED_MAX_RULES);
     let mut w = world(2, &names, |i| if i == 2 { released } else { next });
     assert_eq!(w.node("n1").expect("alive").state().rules_version, released);
     let op = oper(&mut w, "n1", "op");
     notices(&mut w, op);
     let mut n3 = w.node("n3").expect("alive").config().clone();
     n3.max_rules_version = next;
-    n3.allow_unreleased_rules = true;
+    n3.allow_unreleased_rules = next > rules::SUPPORTED_MAX_RULES;
     w.restart("n3", n3);
     w.run_for_ms(10_000);
     assert_eq!(w.node("n1").expect("alive").state().rules_version, next);

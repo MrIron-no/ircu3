@@ -257,7 +257,7 @@ fn a_foreign_root_merged_in_is_refused() {
     ];
     merged.sort_by_key(|e| (e.version(), e.id()));
     assert!(
-        netconfig::verify_chain(&merged).is_err(),
+        netconfig::verify_chain(&merged, ircu3_core::rules::INITIAL_RULES).is_err(),
         "a merge of unrelated roots does not verify"
     );
     assert!(matches!(
@@ -271,6 +271,7 @@ fn a_foreign_root_merged_in_is_refused() {
             (&theirs, BTreeSet::from([ServerId(101)])),
         ],
         Some(admin()),
+        ircu3_core::rules::INITIAL_RULES,
     );
     assert_eq!(reconciled, ours);
     assert_eq!(head.as_ref(), ours[0].signed_config());

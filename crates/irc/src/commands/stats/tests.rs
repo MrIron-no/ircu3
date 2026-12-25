@@ -255,7 +255,10 @@ fn features_and_mesh() {
         "{mesh:?}"
     );
     assert!(
-        has(&mesh, &format!(":{S} 249 op :Rules version 1 ")),
+        has(
+            &mesh,
+            &format!(":{S} 249 op :Rules version 2 (this build up to 2)")
+        ),
         "{mesh:?}"
     );
     assert!(

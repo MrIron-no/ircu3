@@ -327,12 +327,12 @@ fn handover_at_random_ticks_leaves_every_trace_identical() {
 /// the node running on unchanged.
 #[test]
 fn handover_with_a_new_config_raises_the_advertised_rules() {
-    // Started on the released rules; raising every node to the next (unreleased) version is the upgrade.
+    // Started held at rules 1; raising every node to the build's highest version is the upgrade.
     let (released, next) = (
+        ircu3_core::rules::INITIAL_RULES,
         ircu3_core::rules::SUPPORTED_MAX_RULES,
-        ircu3_core::rules::UNRELEASED_MAX_RULES,
     );
-    let mut w = world_with(2, |_| {});
+    let mut w = world_with(2, |s| s.config.max_rules_version = released);
     w.run_for_ms(10_000);
     assert_eq!(w.snapshot("h1").expect("h1").rules_version, released);
     let config = |name: &str, max_rules: u16| {
@@ -350,7 +350,7 @@ fn handover_with_a_new_config_raises_the_advertised_rules() {
             .find(|s| s.name == name)
             .expect("spec");
         spec.config.max_rules_version = max_rules;
-        spec.config.allow_unreleased_rules = max_rules > released;
+        spec.config.allow_unreleased_rules = max_rules > ircu3_core::rules::SUPPORTED_MAX_RULES;
         spec.config
     };
     for (i, node) in NODES.iter().enumerate() {

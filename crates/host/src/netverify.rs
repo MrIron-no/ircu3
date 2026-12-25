@@ -105,9 +105,19 @@ pub struct Verified {
     pub merged: usize,
 }
 
-/// `chain` verified rooted at `root` ([`netconfig::verify_chain_rooted`]); an empty chain is refused.
+/// `chain` verified rooted at `root` ([`netconfig::verify_chain_rooted`]) at the highest rules version this build
+/// applies; an empty chain is refused.
 pub fn verify(chain: &[ChainEntry], root: &[u8; 32]) -> Result<Verified, VerifyError> {
-    let head = match netconfig::verify_chain_rooted(chain, Some(*root)) {
+    verify_at(chain, root, ircu3_core::rules::SUPPORTED_MAX_RULES)
+}
+
+/// [`verify`] at rules version `rules_version`.
+pub fn verify_at(
+    chain: &[ChainEntry],
+    root: &[u8; 32],
+    rules_version: u16,
+) -> Result<Verified, VerifyError> {
+    let head = match netconfig::verify_chain_rooted(chain, Some(*root), rules_version) {
         Ok(Some(head)) => head,
         Ok(None) => return Err(VerifyError::Empty),
         Err(ChainError {

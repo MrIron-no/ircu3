@@ -248,17 +248,16 @@ scenario!(
 
 scenario!(
     seeds = 20,
-    /// A rollout that raises `max_rules_version` from the released rules to the next (unreleased) version by hot
-    /// reload: each node's successor loads the new config and advertises it, the network stays on the released rules
-    /// until the last node is upgraded, then activates the next; lowering it below the active version afterwards is
-    /// refused (rolled back). Under load, with the same checks as `upgrade_under_load`.
+    /// A rollout that raises `max_rules_version` from rules 1 to the build's highest rules version by hot reload: each
+    /// node's successor loads the new config and advertises it, the network stays on rules 1 until the last node is
+    /// upgraded, then activates the next; lowering it below the active version afterwards is refused (rolled back). Under load, with the same checks as `upgrade_under_load`.
     async fn upgrade_rules(ctx: &mut Ctx) -> anyhow::Result<()> {
         if skip_without_upgrades(ctx, "upgrade_rules").await {
             return Ok(());
         }
         let (released, next) = (
+            ircu3_core::rules::INITIAL_RULES,
             ircu3_core::rules::SUPPORTED_MAX_RULES,
-            ircu3_core::rules::UNRELEASED_MAX_RULES,
         );
         let mut topology = Topology::quick();
         topology.set_netsplit_delay(Some(0));

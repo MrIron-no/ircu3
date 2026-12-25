@@ -198,7 +198,7 @@ pub fn merge_sides_at(sides: &[SideState], at: Option<Stamp>) -> MergeOutcome {
         .zip(&sides_of)
         .map(|(s, side)| (s.network_chain.as_slice(), side.clone()))
         .collect();
-    let (chain, network) = netconfig::merge_chains(&chains, out.admin_root);
+    let (chain, network) = netconfig::merge_chains(&chains, out.admin_root, out.rules_version);
     out.network_chain = chain;
     out.network = network;
     out.side = if blobs.iter().any(|s| s.side.is_none()) {

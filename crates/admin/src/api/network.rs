@@ -207,7 +207,7 @@ fn doc_view(config: &NetConfig) -> Result<(netedit::Doc, Value), String> {
     Ok((doc, view))
 }
 
-fn draft_view(d: &Draft, running_head: Option<&str>) -> Result<Value, String> {
+fn draft_view(d: &Draft, running_head: Option<&str>, rules_version: u16) -> Result<Value, String> {
     let (doc, mut view) = doc_view(&d.config)?;
     let base_doc = netedit::to_doc(&d.base).map_err(|e| format!("{e:#}"))?;
     let diff = netdiff::diff(&d.base, &d.config);
@@ -223,7 +223,10 @@ fn draft_view(d: &Draft, running_head: Option<&str>) -> Result<Value, String> {
     v.insert("status".into(), netedit::status(&base_doc, &doc));
     v.insert("changes".into(), json!(d.changes()));
     v.insert("change_count".into(), json!(diff.changes.len()));
-    v.insert("problems".into(), json!(netedit::problems(&d.config)));
+    v.insert(
+        "problems".into(),
+        json!(netedit::problems(&d.config, rules_version)),
+    );
     Ok(view)
 }
 
@@ -252,8 +255,12 @@ async fn editor_json(app: &App, s: &Session) -> Result<Value, Response> {
         None => Value::Null,
     };
     let draft = match app.inner.drafts.get(&s.user) {
-        Some(d) => draft_view(&d, running.as_ref().map(|r| r.head.as_str()))
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+        Some(d) => draft_view(
+            &d,
+            running.as_ref().map(|r| r.head.as_str()),
+            app.network_rules(),
+        )
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?,
         None => Value::Null,
     };
     Ok(json!({
@@ -402,7 +409,7 @@ async fn edit(
             "notes": notes,
             "changed": changed,
             "diff": netdiff::diff(&d.config, &config),
-            "problems": netedit::problems(&config),
+            "problems": netedit::problems(&config, app.network_rules()),
         }))
         .into_response();
     }
@@ -556,7 +563,7 @@ async fn paste(
         return Json(json!({
             "items": pasted.items,
             "diff": diff,
-            "problems": netedit::problems(&pasted.config),
+            "problems": netedit::problems(&pasted.config, app.network_rules()),
         }))
         .into_response();
     }
@@ -699,7 +706,7 @@ async fn review(State(app): State<App>, Extension(s): Extension<Session>) -> Res
         "digest": digest(&d),
         "diff": diff,
         "danger": has_danger(&diff),
-        "problems": netedit::problems(&d.config),
+        "problems": netedit::problems(&d.config, app.network_rules()),
         "stale": running.as_ref().is_some_and(|r| r.head != d.base_head),
         "apply": apply_status(&app, &s, running.as_ref().map(|r| &r.config)),
     }))
@@ -770,7 +777,7 @@ async fn apply(
             "the draft has no changes",
         );
     }
-    let problems = netedit::problems(&d.config);
+    let problems = netedit::problems(&d.config, app.network_rules());
     if !problems.is_empty() {
         return refuse(
             StatusCode::UNPROCESSABLE_ENTITY,

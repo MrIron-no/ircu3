@@ -68,8 +68,11 @@ fn frames_at(out: &[Output], version: ProtocolVersion) -> Vec<Frame> {
 }
 
 /// Two nodes (hub1, hub2) offering `a` and `b`, linked; returns the mesh after the handshake ran.
+/// Held at rules 1, so only the test's own events flow (no `ActivateRules`).
 fn pair(a: ProtocolRange, b: ProtocolRange) -> Mesh {
-    let mut m = Mesh::new(2, &[]);
+    let mut m = Mesh::new_with(2, &[], |c| {
+        c.max_rules_version = ircu3_core::rules::INITIAL_RULES;
+    });
     m.nodes[0].protocols = a;
     m.nodes[1].protocols = b;
     m.allow_close = true;

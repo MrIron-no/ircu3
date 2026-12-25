@@ -137,7 +137,11 @@ fn a_chain_with_a_merge_counts_it() {
         },
     ]);
     let side = |id: u32| BTreeSet::from([ServerId(id)]);
-    let (merged, head) = merge_chains(&[(&a, side(1)), (&b, side(2))], Some(root()));
+    let (merged, head) = merge_chains(
+        &[(&a, side(1)), (&b, side(2))],
+        Some(root()),
+        ircu3_core::rules::INITIAL_RULES,
+    );
     let head = head.expect("a head");
     let v = verify(&merged, &root()).expect("verifies");
     assert_eq!(v.head, head);

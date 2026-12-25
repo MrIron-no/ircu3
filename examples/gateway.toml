@@ -63,7 +63,7 @@ motd = "/etc/ircu3/motd.txt"           # answered to P10 users' MOTD. Default: n
 # replay_buffer_max_events = 100000
 # max_snapshot_bytes = 268435456
 # msg_hold_max_bytes = 268435456
-# max_rules_version = 1
+# max_rules_version = 2
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Hubs it dials (a gateway links to hubs only)

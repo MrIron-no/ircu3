@@ -167,10 +167,15 @@ fn node_config_for_carries_unreleased_rules() {
     let c = node_config_for(&t, "hub1", &NodeOverrides::default());
     assert!(!c.allow_unreleased_rules);
     assert_eq!(c.max_rules_version, ircu3_core::rules::SUPPORTED_MAX_RULES);
-    t.set_unreleased_rules(Some(ircu3_core::rules::UNRELEASED_MAX_RULES));
+    // The highest version this build carries needs it only while it is unreleased.
+    let next = ircu3_core::rules::UNRELEASED_MAX_RULES;
+    t.set_unreleased_rules(Some(next));
     let c = node_config_for(&t, "hub1", &NodeOverrides::default());
-    assert!(c.allow_unreleased_rules);
-    assert_eq!(c.max_rules_version, ircu3_core::rules::UNRELEASED_MAX_RULES);
+    assert_eq!(
+        c.allow_unreleased_rules,
+        next > ircu3_core::rules::SUPPORTED_MAX_RULES
+    );
+    assert_eq!(c.max_rules_version, next);
 }
 
 #[test]

@@ -1245,7 +1245,7 @@ umodes = "ik"               # user modes its pseudo-users may carry (of "oiwdkgR
                             # o = shown as an operator, with no privilege)
 gline_max_ms = 0            # longest G-line it may set; 0 = 7 days (IRCu's maximum)
 oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [oper_class.*]), the first the
-                            # default; required with user.opmode
+                            # default; required with user.opmode on rules 1
 ```
 
 - **Scopes**: `pseudo`, `channel.mode`, `channel.opmode`, `channel.clearmode`, `channel.kick`, `channel.topic`,
@@ -1297,8 +1297,11 @@ oper_classes = ["oper"]     # the classes its OPMODE +o may grant (classes of [o
   at logout or an account change (like an account backend's login grant): the service sends `-o` (the user sees
   `:<server> MODE <nick> :-o`), and it ends at `QUIT`, `KILL` or the user's own `MODE <nick> -o`. `+x` hides the
   host of a logged-in user. Refused for P10 users, the service's own pseudo-users and a class the grant does not
-  list. `ircd network sign` refuses `user.opmode` with an empty `oper_classes`, an entry that is not a class of the
-  config, a class listed twice and more than 32 entries.
+  list. `ircd network sign` refuses an `oper_classes` entry that is not a class of the config, a class listed twice
+  and more than 32 entries. From rules 2 the list may be empty with `user.opmode`: the service may then set `+x` and
+  send `-o`, and its `+o` is refused (`service: operator class not granted`). A network still on rules 1 refuses a
+  config with such a grant (`service with the user.opmode scope has no oper_classes`); `ircd network sign` checks
+  at the highest rules version the build runs, so the refusal comes when the config is posted.
 - **Checked everywhere**: every server checks a service's events against the grant of the config in force at that
   point and refuses the same ones (counted: `service_refused` in the node counters); the service's own node refuses
   them at once with the reason. Narrowing a grant takes effect from that config on; pseudo-users that no longer fit
@@ -1684,13 +1687,12 @@ These scenarios need kTLS on the Docker host and skip without it. Pick the daemo
 
 The rules version names the replicated behaviour every member applies: the event encodings and the apply rules. Every
 member must apply the same rules, so a change to them is a new rules version that the network activates as a whole.
-There is one released rules version, **1**: the network starts on it and it holds everything the network replicates
-(channels and IRCu's merge rules, splits, the signed network config, Hydra and resume, IRCu parity with the operator
-commands and network-wide operator status, the P10 border, S-lines and service members). A release build runs
-rules up to 1 and advertises 1 (`max_rules_version` defaults to it).
+A network starts on rules **1**, which holds everything the network replicates (channels and IRCu's merge rules,
+splits, the signed network config, Hydra and resume, IRCu parity with the operator commands and network-wide operator
+status, the P10 border, S-lines and service members). This build runs rules up to **2** and advertises 2
+(`max_rules_version` defaults to it).
 
-Rules version **2** is in this build but not released yet (only `[test] allow_unreleased_rules` advertises it). It
-adds, on top of 1:
+Rules version **2** adds, on top of 1:
 
 - users' TLS client certificate fingerprints (the SHA-256 of the certificate, 64 lowercase hex digits, as ircu2
   keeps it), recorded with the introduction and updated after a resume or a Hydra promotion onto another
@@ -1702,23 +1704,33 @@ adds, on top of 1:
 - a heal compares the copies of a channel by their timestamp in whole seconds, as ircu2's `BURST` does: copies
   created in the same second (on two sides a few milliseconds apart, or one P10 timestamp taken in through two
   servers) are an equal TS and merge without wiping modes, bans, topic or status and without Net Rider kicks, where
-  rules 1 lets the earlier one win alone.
+  rules 1 lets the earlier one win alone;
+- a service grant with the `user.opmode` scope may list no `oper_classes`: the service then sets `+x` and takes
+  `+o` away, but cannot give `+o`. On rules 1 a signed config with such a grant is refused.
 
-On rules 1 servers of this build apply exactly as before and create nothing an earlier build cannot read: no
-fingerprint event or op is sent, the timestamped modes are refused, and the state, snapshots, merge blobs and
-hot-reload blobs encode byte for byte as before. So a network on rules 1 takes this build by rolling and hot
-upgrades, with old and new servers side by side, and activates 2 once every member runs it. The new scopes may stand
-in a signed config only once every member runs this build: an earlier build cannot read a config that names them.
+On rules 1 servers of this build apply exactly as a rules-1 build does and create nothing a rules-1 build cannot
+read: no fingerprint event or op is sent, the timestamped modes are refused, a `user.opmode` grant without classes
+is refused, and the state, snapshots, merge blobs and hot-reload blobs encode byte for byte as before. So a network
+on rules 1 takes this build by rolling and hot upgrades, with old and new servers side by side. The new scopes may
+stand in a signed config only once every member runs this build: an earlier build cannot read a config that names
+them.
 
-How a later version activates: each server advertises its `max_rules_version`, and the network moves to a new
-version only once **every** member (service members aside) advertises it. A member that advertises less keeps the
-whole network on the older version. To move a network: upgrade every member to a build that supports the new
-version by hot reload (`ircd upgrade`, no client or link drops); when the last member advertises it the network
-activates it and every server announces `*** Notice -- Network rules version <n> activated` to its operators. A new
-config may not lower `max_rules_version` below the rules version the network runs, so activation is one-way. A
-server that sees the network run a version it does not support halts (`unsupported rules version <n>`) rather than
-apply rules it does not know. `[test] allow_unreleased_rules` (test-control builds only) lets a server advertise a
-version past the released one, for testing the next version before its release.
+How a version activates: each server advertises its `max_rules_version`, and the network moves to a new version only
+once **every** member (service members aside) advertises it. A member that advertises less keeps the whole network
+on the older version, so a server configured with `max_rules_version = 1` holds a network of this build on rules 1.
+When the last member advertises the new version the network activates it by itself and every server announces
+`*** Notice -- Network rules version <n> activated` to its operators. A new config may not lower
+`max_rules_version` below the rules version the network runs: activation is one-way, and a network on rules 2 never
+goes back to 1. A server that sees the network run a version it does not support halts (`unsupported rules version
+<n>`) rather than apply rules it does not know.
+
+To move a network from rules 1 to 2, upgrade every member to this build by hot reload (`ircd upgrade`, no client or
+link drops). Upgrade the **service members first**, then the leaves and hubs: service members do not count towards
+activation, so a service member still on a rules-1 build halts when the last hub advertises 2 and the network
+activates it. To upgrade without activating rules 2 yet, set `max_rules_version = 1` on at least one member that is
+not a service member and raise it later by a hot reload. `[test] allow_unreleased_rules` (test-control builds only)
+lets a server advertise a version past the released one, for testing the next version before its release; with no
+such version in this build it changes nothing.
 
 ## Upgrading
 

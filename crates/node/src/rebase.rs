@@ -433,7 +433,7 @@ pub(crate) fn network_version(state: &State) -> u64 {
 /// it, not only the first) and ends at `state.network`. A state with no chain and no config passes.
 pub(crate) fn rooted_at(state: &State, pinned: Option<[u8; 32]>) -> bool {
     matches!(
-        netconfig::verify_chain_rooted(&state.network_chain, pinned),
+        netconfig::verify_chain_rooted(&state.network_chain, pinned, state.rules_version),
         Ok(head) if head.as_ref() == state.network.as_ref()
     )
 }
@@ -1081,21 +1081,22 @@ mod tests {
         ));
     }
 
-    /// A snapshot of a network at unreleased rules loads only up to the node's runnable maximum
-    /// (`NodeConfig::runnable_max_rules`, raised by the test-only `allow_unreleased_rules`); one at the released rules
-    /// loads without it.
+    /// A snapshot of a network at unreleased rules (here one past the released maximum) loads only up to the node's
+    /// runnable maximum (`NodeConfig::runnable_max_rules`, raised by the test-only `allow_unreleased_rules`); one at
+    /// released rules loads without it.
     #[test]
     fn a_snapshot_at_unreleased_rules_loads_only_when_allowed() {
+        let unreleased = rules::SUPPORTED_MAX_RULES + 1;
         let mut log = Log::new(State::new());
         log.insert(ev(o(1), 1, 10));
         let bytes = reassemble(&build_snapshot(&log, 1, ProtocolVersion::CURRENT));
         let loaded =
             load(&bytes, None, 0, ServerId(1), rules::SUPPORTED_MAX_RULES).expect("released");
-        assert_eq!(loaded.state().rules_version, rules::SUPPORTED_MAX_RULES);
+        assert_eq!(loaded.state().rules_version, rules::INITIAL_RULES);
         let mut base = State::new();
-        base.rules_version = rules::UNRELEASED_MAX_RULES;
+        base.rules_version = unreleased;
         let mut log = Log::from_snapshot_up_to(
-            rules::UNRELEASED_MAX_RULES,
+            unreleased,
             base,
             Stamp::ZERO,
             BTreeMap::new(),
@@ -1111,10 +1112,9 @@ mod tests {
                 InvalidState::RulesVersion
             )))
         );
-        let loaded =
-            load(&bytes, None, 0, ServerId(1), rules::UNRELEASED_MAX_RULES).expect("allowed");
+        let loaded = load(&bytes, None, 0, ServerId(1), unreleased).expect("allowed");
         assert_eq!(loaded.hash(), log.hash());
-        assert_eq!(loaded.state().rules_version, rules::UNRELEASED_MAX_RULES);
+        assert_eq!(loaded.state().rules_version, unreleased);
     }
 
     #[test]

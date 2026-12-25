@@ -116,7 +116,7 @@ motd = "/etc/ircu3/motd.txt"
 # replay_buffer_max_events = 100000  # events the log keeps uncompacted before it stops waiting for lagging origins
 # max_snapshot_bytes = 268435456     # largest snapshot taken from a peer, in bytes (256 MiB)
 # msg_hold_max_bytes = 268435456     # client messages held per server cut off by a split until it heals, in bytes
-# max_rules_version = 1              # the highest rules version this server advertises; 1 to the build's highest
+# max_rules_version = 2              # the highest rules version this server advertises; 1 to the build's highest
 
 # ---------------------------------------------------------------------------------------------------------------------
 # More client listeners (IRCu: Port blocks)

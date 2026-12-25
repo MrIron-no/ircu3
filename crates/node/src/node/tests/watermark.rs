@@ -232,7 +232,10 @@ fn lagging_node_waits_for_events_below_foreign_cutoff() {
 
 #[test]
 fn mesh_compacts_below_watermark_and_converges() {
-    let mut m = Mesh::new(3, &[(0, 1), (1, 2), (0, 2)]);
+    // Held at rules 1, so the log holds the probes alone (no `ActivateRules`).
+    let mut m = Mesh::new_with(3, &[(0, 1), (1, 2), (0, 2)], |c| {
+        c.max_rules_version = ircu3_core::rules::INITIAL_RULES;
+    });
     m.run();
     for k in 1..=10u64 {
         let ms = k * 500 - 100;

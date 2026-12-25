@@ -35,7 +35,7 @@ key = "/etc/ircu3/certs/x.example.net.key"
 network_admin_key = "<admin public key from ircd network keygen: 64 hex digits>"
 # The highest rules version the service advertises; 1 to the build's highest (the default). A service never holds a
 # rules activation back and stops on a version it does not support, so upgrade services before the hubs.
-# max_rules_version = 1
+# max_rules_version = 2
 # Test networks only: lets max_rules_version name rules versions the build carries but does not release yet.
 # Default false; never set it in production.
 # allow_unreleased_rules = false

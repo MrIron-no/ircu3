@@ -21,9 +21,9 @@ needs no snapshot and adopts no other server's state.
 `random_partitions_and_heals_converge`: two splits in quick succession, the second isolating the old leader right
 after it emitted a `Partition`, while a third server's events reach the new side.
 
-**Reproduce.** `SIM_SEEDS=1 SIM_SEED_BASE=828 cargo nextest run --release -p ircu3-sim --test splits
-random_partitions`; the pinned test `random_partitions_seed_828_repairs_its_base_conflict_locally` checks that n2
-counts one base conflict and repairs it. The simulator checks accept a base conflict only when it was repaired by a
+**Reproduce.** `cargo nextest run --release -p ircu3-sim --test splits random_partitions_seed_828`: the pinned test
+`random_partitions_seed_828_repairs_its_base_conflict_locally` runs seed 828 of `random_partitions_and_heals_converge`
+on rules 1, where it was found, and checks that n2 counts one base conflict and repairs it. The simulator checks accept a base conflict only when it was repaired by a
 local rebuild, with no adoption and no snapshot load.
 
 **What a fix would take.** Each option has a cost:

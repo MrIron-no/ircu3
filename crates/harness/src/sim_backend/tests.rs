@@ -15,7 +15,7 @@ async fn started(seed: u64) -> anyhow::Result<SimBackend> {
     Ok(net)
 }
 
-/// The unreleased rules version the activation tests run (`allow_unreleased_rules`).
+/// The rules version the activation tests run up to; nodes held back advertise `INITIAL_RULES`.
 const NEXT: u16 = ircu3_core::rules::UNRELEASED_MAX_RULES;
 
 /// The quick topology with every member advertising [`NEXT`].
@@ -221,11 +221,11 @@ async fn sim_kill_and_restart() -> anyhow::Result<()> {
     net.sleep(2_000).await?;
     // The network runs the next rules by now (activated about 2 s after start).
     assert_eq!(net.state("hub1").await?.rules_version, NEXT);
-    let released = ircu3_core::rules::SUPPORTED_MAX_RULES;
+    let older = ircu3_core::rules::INITIAL_RULES;
     net.restart(
         "hub2",
         NodeOverrides {
-            max_rules_version: Some(released),
+            max_rules_version: Some(older),
             replay_buffer_max_events: None,
         },
     )
@@ -234,7 +234,7 @@ async fn sim_kill_and_restart() -> anyhow::Result<()> {
     assert!(s.incarnation > old, "{:?} > {old:?}", s.incarnation);
     let now_ms = net.world().map(|w| w.now().wall_ms).unwrap_or_default();
     assert_eq!(s.incarnation.0, now_ms.max(old.0 + 1));
-    assert_eq!(s.max_rules_version, released);
+    assert_eq!(s.max_rules_version, older);
     // The new incarnation joins first. Joining applies the network's
     // activation, which this config does not support: the node halts.
     assert!(!s.ready, "joining right after the restart");
@@ -488,7 +488,7 @@ async fn sim_member_without_the_next_rules_holds_activation_back() -> anyhow::Re
     o.insert(
         "leaf2".to_string(),
         NodeOverrides {
-            max_rules_version: Some(ircu3_core::rules::SUPPORTED_MAX_RULES),
+            max_rules_version: Some(ircu3_core::rules::INITIAL_RULES),
             replay_buffer_max_events: None,
         },
     );
@@ -496,11 +496,7 @@ async fn sim_member_without_the_next_rules_holds_activation_back() -> anyhow::Re
     net.sleep(4_000).await?;
     let report = net.wait_converged(Duration::from_secs(30)).await?;
     for (name, s) in &report.states {
-        assert_eq!(
-            s.rules_version,
-            ircu3_core::rules::SUPPORTED_MAX_RULES,
-            "{name}"
-        );
+        assert_eq!(s.rules_version, ircu3_core::rules::INITIAL_RULES, "{name}");
         assert_eq!(s.halted, None, "{name}");
     }
     Ok(())
@@ -845,9 +841,9 @@ async fn sim_upgrade_faults_are_emulated() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn sim_upgrade_with_overrides_raises_the_rules() -> anyhow::Result<()> {
-    // Every node starts on the released rules (the topology's are the next ones), so raising to the next is the
+    // Every node starts on rules 1 (the topology's are the next ones), so raising to the next is the
     // upgrade.
-    let released = ircu3_core::rules::SUPPORTED_MAX_RULES;
+    let older = ircu3_core::rules::INITIAL_RULES;
     let mut net = SimBackend::new(9);
     let topology = unreleased_quick();
     let start: BTreeMap<String, NodeOverrides> = topology
@@ -857,7 +853,7 @@ async fn sim_upgrade_with_overrides_raises_the_rules() -> anyhow::Result<()> {
             (
                 m.name,
                 NodeOverrides {
-                    max_rules_version: Some(released),
+                    max_rules_version: Some(older),
                     replay_buffer_max_events: None,
                 },
             )
@@ -866,7 +862,7 @@ async fn sim_upgrade_with_overrides_raises_the_rules() -> anyhow::Result<()> {
     net.start(&topology, start).await?;
     net.sleep(500).await?;
     net.sleep(5_000).await?;
-    assert_eq!(net.state("hub1").await?.rules_version, released);
+    assert_eq!(net.state("hub1").await?.rules_version, older);
     for node in net.nodes() {
         let r = net
             .upgrade(&node, with_max_rules(NEXT), UPGRADE_TIMEOUT)
@@ -878,7 +874,7 @@ async fn sim_upgrade_with_overrides_raises_the_rules() -> anyhow::Result<()> {
     // Below the active rules: refused even with the downgrade override; the node runs on as it was.
     let lower = UpgradeOpts {
         allow_rules_downgrade: true,
-        ..with_max_rules(released)
+        ..with_max_rules(older)
     };
     let r = net.upgrade("hub1", lower, UPGRADE_TIMEOUT).await?;
     assert!(matches!(r.outcome, UpgradeOutcome::Failed { .. }), "{r:?}");

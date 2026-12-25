@@ -4,7 +4,8 @@ All notable changes to ircu3 are documented here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
-The first release. It starts at rules version 1 and speaks mesh protocols 2 and 3.
+The first release. A network starts at rules version 1 and activates rules version 2 once every member advertises it;
+this release speaks mesh protocols 2 and 3.
 
 ### Added
 
@@ -73,14 +74,18 @@ The first release. It starts at rules version 1 and speaks mesh protocols 2 and 
 - SASL through a policy service over mutual TLS (compatible with cservice-api), or through a service member or the
   P10 services.
 - Registration checks and S-lines against a services server.
-- Rules version 2, in the build but not released yet: users' TLS client certificate fingerprints (SHA-256, as ircu2
+- Rules version 2, released and advertised by default (`max_rules_version = 2`): users' TLS client certificate fingerprints (SHA-256, as ircu2
   keeps them) are replicated, updated after a resume or a Hydra promotion, never shown to clients, handed to service
   members with the `user.tls.fingerprint` scope, and sent after `+z` to the P10 side with `network_features`; a
   service may set a channel's modes with its timestamp (`ModeTs`/`OpModeTs`, scope `channel.ts`), as GNUWorld's
   `Mode(chan, "+R", channelTS)`: an older one becomes the channel's without a wipe, a newer one is refused; a heal
   compares channel timestamps in whole seconds, as ircu2's `BURST`, so copies of a channel created in the same second
-  merge as an equal TS instead of the later one losing its modes, bans, topic and status and its members riding. On
-  rules 1 nothing changes on the wire or in the state's encodings.
+  merge as an equal TS instead of the later one losing its modes, bans, topic and status and its members riding; a
+  service grant with `user.opmode` may list no `oper_classes`, for a service that only sets `+x` and removes `+o`. On
+  rules 1 nothing changes on the wire or in the state's encodings, and such a grant is refused. A network activates
+  rules 2 by itself once every member advertises it, and never goes back; upgrade service members before hubs, as a
+  service member on a rules-1 build halts when the network activates rules 2, and keep `max_rules_version = 1` on a
+  member to hold the network on rules 1.
 - The P10 gateway sends a channel timestamp the mesh lowered outside a net junction (a heal without a netjoin, a
   service's `MODE` with an older timestamp) as a `MODE` carrying it, with every change explicit, instead of a `BURST`,
   which made ircu2 wipe the channel's modes and status.

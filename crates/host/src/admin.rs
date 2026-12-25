@@ -1304,7 +1304,8 @@ mod tests {
 
         async fn network_head(&self) -> Result<Option<NetworkHead>, RuntimeStopped> {
             let chain = self.chain.clone().ok_or(RuntimeStopped)?;
-            let config = netconfig::verify_chain(&chain).expect("stub chain verifies");
+            let config = netconfig::verify_chain(&chain, ircu3_core::rules::INITIAL_RULES)
+                .expect("stub chain verifies");
             Ok(netconfig::chain_head_id(&chain)
                 .zip(config)
                 .map(|(head, config)| NetworkHead { head, config }))
@@ -2098,7 +2099,8 @@ mod tests {
         let config: NetConfig = serde_json::from_value(body["config"].clone()).expect("config");
         assert_eq!(
             Some(config),
-            netconfig::verify_chain(&signed_chain()).expect("verifies")
+            netconfig::verify_chain(&signed_chain(), ircu3_core::rules::INITIAL_RULES)
+                .expect("verifies")
         );
         assert_eq!(body.as_object().map(|o| o.len()), Some(3), "{body}");
 

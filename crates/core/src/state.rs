@@ -496,7 +496,7 @@ impl State {
     pub fn chain_rooted_at(&self, root: Option<[u8; 32]>) -> bool {
         self.admin_root == root
             && matches!(
-                netconfig::verify_chain_rooted(&self.network_chain, root),
+                netconfig::verify_chain_rooted(&self.network_chain, root, self.rules_version),
                 Ok(head) if head.as_ref() == self.network.as_ref()
             )
     }

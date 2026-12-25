@@ -9,7 +9,7 @@ use crate::ids::{OriginId, ServerId, SessionId};
 use crate::netconfig::{self, ChainEntry, NetConfig};
 use crate::state::{Exclusion, State};
 
-/// A config passing `netconfig::accepts_signed` (and, as the first one, carrying the genesis
+/// A config passing `netconfig::accepts_signed` at the state's rules version (and, as the first one, carrying the genesis
 /// `state.admin_root`) replaces `state.network`, and every user of a server that is not a member of
 /// it is removed (on first use, users of servers outside the first config). The config, its
 /// signature and votes are appended to `state.network_chain` as a `Signed` entry on top of the
@@ -28,7 +28,13 @@ pub(crate) fn network_config(
     if state.network.is_none() && state.admin_root != Some(config.admin_key) {
         return;
     }
-    if netconfig::accepts_signed(state.network.as_ref(), config, signature).is_err()
+    if netconfig::accepts_signed(
+        state.network.as_ref(),
+        config,
+        signature,
+        state.rules_version,
+    )
+    .is_err()
         || !netconfig::quorum_ok(state, event.stamp)
     {
         return;

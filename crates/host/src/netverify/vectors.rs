@@ -1,7 +1,9 @@
 //! Cross-language test vectors of the chain verifier (`testdata/netchain/`): signed network config chains (linear, a
 //! key rotation, member key pins, a rich config, merges, hand-written JSON with defaults left out, registration checks, the `[sline]`
 //! table, service members and their grants) and tampered or malformed variants, with `cases.json` recording what [`verify`] and [`member_pins`] make of each. cservice-api keeps a copy and checks
-//! that its Go verifier accepts and refuses them identically, with the same head and pins.
+//! that its Go verifier accepts and refuses them identically, with the same head and pins. The cases are verified at
+//! rules 1 ([`verify_at`] [`ircu3_core::rules::INITIAL_RULES`]): from rules 2 a `user.opmode` grant without
+//! `oper_classes` (`services-opmode-no-class`) is well formed.
 //!
 //! The files are generated here, deterministically (ed25519 signatures and entry ids are). The test fails when the
 //! committed files differ from what this module generates, and checks every committed case against the verifier.
@@ -239,6 +241,7 @@ fn merge_split() -> (Vec<ChainEntry>, BTreeSet<ServerId>, BTreeSet<ServerId>) {
             (&[v1, vb][..], sb.clone()),
         ],
         Some(public_key(&ADMIN)),
+        ircu3_core::rules::INITIAL_RULES,
     );
     (chain, sa, sb)
 }
@@ -274,6 +277,7 @@ fn merge_conflict() -> Vec<ChainEntry> {
     merge_chains(
         &[(&ca[..], side(&[1])), (&cb[..], side(&[2]))],
         Some(public_key(&ADMIN)),
+        ircu3_core::rules::INITIAL_RULES,
     )
     .0
 }
@@ -416,6 +420,7 @@ fn merge_checks() -> Vec<ChainEntry> {
             (&[v1, vb][..], side(&[3])),
         ],
         Some(public_key(&ADMIN)),
+        ircu3_core::rules::INITIAL_RULES,
     )
     .0
 }
@@ -901,8 +906,8 @@ fn cases() -> Vec<Case> {
     let mut d = doc(&with_services(Vec::new()));
     signed_mut(&mut d["chain"][1])["config"]["services"][0]["scopes"][0] = json!("Pseudo");
     out.push(bad("services-parse-unknown-scope", d, "parse"));
-    // A user `OPMODE` grant: `user.opmode` with `oper_classes` of the config, the first the default; an empty list,
-    // a name that is no class and a class named twice are refused.
+    // A user `OPMODE` grant: `user.opmode` with `oper_classes` of the config, the first the default; an empty list
+    // (at rules 1, the rules the cases are verified at), a name that is no class and a class named twice are refused.
     let opmode_chain = |classes: &[&str]| {
         let mut c = with_leaf(base(2, &ADMIN));
         add_service(&mut c);
@@ -1038,7 +1043,7 @@ fn outcome(case: &Case, bytes: &[u8]) -> (Value, &'static str) {
             );
         }
     };
-    match verify(&chain, &case.root) {
+    match verify_at(&chain, &case.root, ircu3_core::rules::INITIAL_RULES) {
         Ok(v) => {
             let mut m = json!({
                 "ok": true,
@@ -1295,4 +1300,26 @@ fn netchain_vectors_are_current_and_verify_as_recorded() {
     let (m, _, _) = merge_split();
     assert!(matches!(m.last(), Some(ChainEntry::Merged { .. })));
     assert_eq!(chain_head_id(&m), m.last().map(ChainEntry::id));
+}
+
+/// The vectors are rules-1 outcomes: `services-opmode-no-class` is refused there, and verifies from rules 2
+/// (`rules::OPMODE_WITHOUT_CLASS_RULES`), as `ircd network verify` checks it at the highest rules version this build
+/// applies.
+#[test]
+fn opmode_without_class_verifies_from_rules_2() {
+    let bytes = std::fs::read(dir().join("services-opmode-no-class.json")).expect("case file");
+    let chain = parse_chain(&bytes).expect("parses");
+    let root = public_key(&ADMIN);
+    assert!(matches!(
+        verify_at(&chain, &root, ircu3_core::rules::INITIAL_RULES),
+        Err(VerifyError::Chain(_))
+    ));
+    let v = verify_at(&chain, &root, ircu3_core::rules::OPMODE_WITHOUT_CLASS_RULES)
+        .expect("verifies at rules 2");
+    assert!(v.head.services[0].oper_classes.is_empty());
+    assert_eq!(
+        verify(&chain, &root).map(|v| v.head),
+        Ok(v.head),
+        "verify is at the highest rules version this build applies"
+    );
 }

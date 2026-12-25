@@ -208,7 +208,12 @@ fn refusal(state: &State, event: &Event, config: &NetConfig, signature: &[u8]) -
         }
         _ => {}
     }
-    match netconfig::accepts_signed(state.network.as_ref(), config, signature) {
+    match netconfig::accepts_signed(
+        state.network.as_ref(),
+        config,
+        signature,
+        state.rules_version,
+    ) {
         Err(Rejection::NotNewer) | Ok(()) => None,
         Err(e) => Some(e.to_string()),
     }

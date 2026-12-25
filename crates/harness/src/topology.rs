@@ -2626,7 +2626,7 @@ mod tests {
                         cert = \"/etc/ircu3/certs/hub1.crt\"\n\
                         key = \"/etc/ircu3/certs/hub1.key\"\n\
                         replay_buffer_max_events = 100000\n\
-                        max_rules_version = 1\n\
+                        max_rules_version = 2\n\
                         ack_timeout_ms = 2000\n\
                         heartbeat_interval_ms = 500\n\
                         reachability_timeout_ms = 2000\n\
@@ -2835,7 +2835,8 @@ mod tests {
             node.max_rules_version,
             ircu3_core::rules::SUPPORTED_MAX_RULES
         );
-        let next = ircu3_core::rules::UNRELEASED_MAX_RULES;
+        // A version past the released ones (rendering does not check it is one this build carries).
+        let next = ircu3_core::rules::SUPPORTED_MAX_RULES + 1;
         t.set_unreleased_rules(Some(next));
         assert_eq!(t.unreleased_rules(), Some(next));
         t.set_overrides(
@@ -3456,7 +3457,10 @@ mod tests {
             3
         );
         let sig = signed.signature_bytes().expect("hex");
-        assert_eq!(ircu3_core::netconfig::accepts(None, c, &sig, 0), Ok(()));
+        assert_eq!(
+            ircu3_core::netconfig::accepts(None, c, &sig, 0, ircu3_core::rules::INITIAL_RULES),
+            Ok(())
+        );
         // A config without the service carries no grant (a grant naming no member is refused by check).
         let without = admin.signed(&names[..names.len() - 1], 2).expect("signed");
         assert!(without.config.services.is_empty());

@@ -398,7 +398,8 @@ pub struct ConfigDoc {
 }
 
 /// The config in a JSON document: the running config (`GET /network-config`), the head of a chain document
-/// (`GET /network-chain`, a network cache; the chain must verify, `netconfig::verify_chain`, though not against an
+/// (`GET /network-chain`, a network cache; the chain must verify, `netconfig::verify_chain` at the highest rules
+/// version this build applies, though not against an
 /// admin key: `ircd network verify` does that), a signed config (`ircd network sign`) or a bare config (`NetConfig`
 /// JSON).
 pub fn config_from_json(bytes: &[u8]) -> anyhow::Result<ConfigDoc> {
@@ -411,7 +412,7 @@ pub fn config_from_json(bytes: &[u8]) -> anyhow::Result<ConfigDoc> {
     let value: serde_json::Value = serde_json::from_slice(bytes).context("not JSON")?;
     if value.get("chain").is_some() || value.get("signature").is_some() {
         let chain = crate::netverify::parse_chain(bytes)?;
-        let config = netconfig::verify_chain(&chain)?
+        let config = netconfig::verify_chain(&chain, ircu3_core::rules::SUPPORTED_MAX_RULES)?
             .context("the chain is empty: no network config has been signed yet")?;
         let head = if value.get("chain").is_some() {
             netconfig::chain_head_id(&chain)
@@ -482,10 +483,11 @@ pub fn diff_sides(old: &DiffSide, new: &DiffSide) -> anyhow::Result<crate::netdi
 
 /// Signs `config` with `secret`. `config.admin_key` is the key that must sign the *next* config,
 /// so it need not be `secret`'s public key (a key rotation). Refuses a config that is not well
-/// formed or has version 0.
+/// formed at the highest rules version this build applies (`NetConfig::check_at`) or has version 0; a network still
+/// on an earlier rules version refuses what only a later one accepts when the config is posted.
 pub fn sign(config: NetConfig, secret: &[u8; 32]) -> anyhow::Result<SignedConfig> {
     ensure!(config.version >= 1, "version must be at least 1");
-    if let Err(why) = config.check() {
+    if let Err(why) = config.check_at(ircu3_core::rules::SUPPORTED_MAX_RULES) {
         bail!("invalid network config: {why}");
     }
     if let Err(why) = config.check_member_names() {
@@ -658,7 +660,10 @@ b = "leaf1"
         let sig = signed.signature_bytes().expect("sig");
         assert!(c.verify(&c.admin_key, &sig));
         // A first config may take any version from 1.
-        assert_eq!(netconfig::accepts(None, c, &sig, 0), Ok(()));
+        assert_eq!(
+            netconfig::accepts(None, c, &sig, 0, ircu3_core::rules::INITIAL_RULES),
+            Ok(())
+        );
     }
 
     #[test]
@@ -761,7 +766,16 @@ b = "leaf1"
             Some("hub2:7000")
         );
         let sig = without.signature_bytes().expect("sig");
-        assert_eq!(netconfig::accepts(None, &without.config, &sig, 0), Ok(()));
+        assert_eq!(
+            netconfig::accepts(
+                None,
+                &without.config,
+                &sig,
+                0,
+                ircu3_core::rules::INITIAL_RULES
+            ),
+            Ok(())
+        );
         let bad = NETWORK_TOML.replace("address = \"hub1:7000\"", "address = \"hub1\"");
         fs::write(&path, bad).expect("write");
         let e = format!(
@@ -792,7 +806,16 @@ b = "leaf1"
         );
         assert!(signed.config.members[0].client_address.is_none());
         let sig = signed.signature_bytes().expect("sig");
-        assert_eq!(netconfig::accepts(None, &signed.config, &sig, 0), Ok(()));
+        assert_eq!(
+            netconfig::accepts(
+                None,
+                &signed.config,
+                &sig,
+                0,
+                ircu3_core::rules::INITIAL_RULES
+            ),
+            Ok(())
+        );
         fs::write(&path, text.replace(":6697\"", "\"")).expect("write");
         let e = format!(
             "{:#}",
@@ -811,7 +834,16 @@ b = "leaf1"
         let back: SignedConfig = serde_json::from_str(&json).expect("parse");
         assert_eq!(back, signed);
         let sig = back.signature_bytes().expect("sig");
-        assert_eq!(netconfig::accepts(None, &back.config, &sig, 0), Ok(()));
+        assert_eq!(
+            netconfig::accepts(
+                None,
+                &back.config,
+                &sig,
+                0,
+                ircu3_core::rules::INITIAL_RULES
+            ),
+            Ok(())
+        );
         let v: serde_json::Value = serde_json::from_str(&json).expect("value");
         assert_eq!(v["signature"].as_str().map(str::len), Some(128));
     }
@@ -1156,7 +1188,8 @@ b = "hub1"
             let Ok(chain) = crate::netverify::parse_chain(&fs::read(&path).expect("read")) else {
                 continue;
             };
-            let Ok(Some(head)) = netconfig::verify_chain(&chain) else {
+            let Ok(Some(head)) = netconfig::verify_chain(&chain, ircu3_core::rules::INITIAL_RULES)
+            else {
                 continue;
             };
             for config in chain

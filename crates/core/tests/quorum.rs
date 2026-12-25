@@ -16,6 +16,9 @@ use ircu3_core::netconfig::{
 use ircu3_core::rules;
 use ircu3_core::state::State;
 
+/// The rules version the tests check configs at.
+const R1: u16 = ircu3_core::rules::INITIAL_RULES;
+
 const SECRET: [u8; 32] = [7; 32];
 const HOUR: u64 = 3_600_000;
 
@@ -227,7 +230,7 @@ fn apply_ignores_claimed_votes() {
         other => panic!("expected a signed entry with its quorum, got {other:?}"),
     }
     assert_eq!(
-        netconfig::verify_chain(&majority.network_chain),
+        netconfig::verify_chain(&majority.network_chain, R1),
         Ok(majority.network.clone())
     );
 
@@ -235,7 +238,7 @@ fn apply_ignores_claimed_votes() {
     apply(&mut minority, &config_event(1, 1000 + HOUR, &config(2), 0));
     assert_eq!(minority.network.as_ref().map(|c| c.version), Some(2));
     assert_eq!(
-        netconfig::verify_chain(&minority.network_chain),
+        netconfig::verify_chain(&minority.network_chain, R1),
         Ok(minority.network.clone())
     );
 }
@@ -253,7 +256,7 @@ fn verify_chain_checks_the_quorum_proof() {
         q.side_votes = 2; // 2 * 2 > 5 fails
     }
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(netconfig::Rejection::BadQuorum)
     );
 }
@@ -328,7 +331,7 @@ fn merge_collapses_one_config_applied_on_two_branches() {
     );
     assert_eq!(out.network.as_ref(), Some(&c3));
     assert_eq!(
-        netconfig::verify_chain(&out.network_chain),
+        netconfig::verify_chain(&out.network_chain, R1),
         Ok(Some(c3.clone()))
     );
 
@@ -345,7 +348,10 @@ fn merge_collapses_one_config_applied_on_two_branches() {
         [(1, false), (2, false), (3, false), (4, false)]
     );
     assert_eq!(out.network.as_ref(), Some(&c4));
-    assert_eq!(netconfig::verify_chain(&out.network_chain), Ok(Some(c4)));
+    assert_eq!(
+        netconfig::verify_chain(&out.network_chain, R1),
+        Ok(Some(c4))
+    );
 
     // Configs that really diverge after the shared ones are still reconciled, one Merged entry above them.
     let mut left = cut.clone();
@@ -368,5 +374,5 @@ fn merge_collapses_one_config_applied_on_two_branches() {
             (5, true)
         ]
     );
-    assert!(netconfig::verify_chain(&out.network_chain).is_ok());
+    assert!(netconfig::verify_chain(&out.network_chain, R1).is_ok());
 }

@@ -101,7 +101,13 @@ impl Node {
             }
         }
         let (votes, _) = self.liveness.votes(&self.network.votes());
-        match netconfig::accepts(state.network.as_ref(), config, signature, votes) {
+        match netconfig::accepts(
+            state.network.as_ref(),
+            config,
+            signature,
+            votes,
+            state.rules_version,
+        ) {
             Ok(()) => None,
             Err(Rejection::NotNewer) => Some("not newer".into()),
             Err(Rejection::NoMajority) => Some("no majority".into()),
@@ -176,7 +182,7 @@ impl Node {
     fn unbacked_network(&self) -> Option<&'static str> {
         let state = self.log.state();
         state.network.as_ref()?;
-        if !matches!(netconfig::verify_chain(&state.network_chain), Ok(last) if last.as_ref() == state.network.as_ref())
+        if !matches!(netconfig::verify_chain(&state.network_chain, state.rules_version), Ok(last) if last.as_ref() == state.network.as_ref())
         {
             return Some("network config chain does not verify");
         }

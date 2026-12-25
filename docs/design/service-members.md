@@ -49,15 +49,19 @@ max_pseudo_users = 4      # default 4, 1..=4096
 umodes = "ik"             # letters of "oiwdkgRxIc" its pseudo-users may carry; default none; "o" shows them as
                           # operators, with no privilege; +z is no letter (below)
 gline_max_ms = 0          # longest G-line from the event's stamp; 0 = GLINE_MAX_EXPIRE (7 days, ircu2's limit)
-oper_classes = ["oper", "admin"]  # the classes its user OPMODE +o may grant, the first the default; required
-                                  # (not empty) with user.opmode; default none
+oper_classes = ["oper", "admin"]  # the classes its user OPMODE +o may grant, the first the default; on rules 1
+                                  # required (not empty) with user.opmode; default none
 ```
 
-`NetConfig::check` (`service::check_all`) refuses: a service member with votes, an address or a client address, or
+`NetConfig::check_at` (`service::check_all`, at the rules version of the state applying the config) refuses: a
+service member with votes, an address or a client address, or
 without exactly one grant; a grant for a member that is not a service; grants not sorted by unique member; a service
 linked to a member that is not a hub; a service as P10 border; a bad nick pattern, `umodes` letter or
 `max_pseudo_users`; an `oper_classes` entry that names no class of the config's `oper_classes`, a class listed
-twice, more than 32 entries, or the `user.opmode` scope with an empty list. Scope names are strings in TOML and JSON (an unknown one is refused) and append-only bits in the
+twice, more than 32 entries, or, below rules 2 (`rules::OPMODE_WITHOUT_CLASS_RULES`), the `user.opmode` scope with
+an empty list (`service with the user.opmode scope has no oper_classes`). From rules 2 such a grant is valid: its
+`HideHost` and `Deoper` apply as with classes, and its `Oper` finds no class to give and is refused (`OperClass`).
+Scope names are strings in TOML and JSON (an unknown one is refused) and append-only bits in the
 binary encoding.
 
 ### Scopes and the events they authorise
@@ -188,7 +192,8 @@ border uses `[p10] oper_class`:
 - **Classes per act.** A service gives different classes to different users (GNUWorld's `mod.ccontrol` opers by
   level: OPER, ADMIN, SMT, CODER, each its own class). The grant lists the classes it may give, the first the
   default; the act names one (`class: Some(..)`) or none (`None`: the default). A class the list does not hold is
-  refused (`OperClass`) when the service submits the act and again at apply.
+  refused (`OperClass`) when the service submits the act and again at apply; so is every `Oper` of a grant with an
+  empty list (rules 2), which may only set `+x` and remove `+o`.
 - `Oper` makes a user who is no operator an operator of that class: the replicated grant is
   `OperGrant::ServiceMember { class, by }`, `by` the service member. It is state, so it holds network-wide wherever
   the user is connected (a Hydra session included); the privileges and scope are the class's, resolved live; `WHOIS`
@@ -445,7 +450,8 @@ The library a Rust service links; integration guide and example in `crates/servi
   refused; every server-sourced act (kill, G-line of each mask form with deactivation and modification, jupe, kick,
   topic, invite, S-line, user `OPMODE`) and its refusals; the operator class of a user `OPMODE` (the default, a class
   named, a class refused, a re-class by the same member, another source's grant kept); the `oper_classes` config
-  check; the same log refused identically on two states and counted by the log; a
+  check; a `user.opmode` grant without classes (refused on rules 1; on rules 2 applied, `+x` and `-o` allowed, `+o`
+  refused); the same log refused identically on two states and counted by the log; a
   config change moving the authority at its position; pseudo-users quitting at a restart and on the other side of a
   partition; the connect time kept across a nick change; a `MODE`/`OPMODE` with a channel timestamp (older taken
   without a wipe, equal in seconds, newer refused, the scope and rules 2 needed, from the server and from a

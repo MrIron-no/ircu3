@@ -393,8 +393,9 @@ impl ServiceGrant {
 /// The grants of `config` as `NetConfig::check` wants them: at most [`MAX_SERVICES`], sorted by strictly ascending
 /// member name, each well formed and for a member of role `service`; and every service member has exactly one grant,
 /// zero votes, no mesh or client address (nobody dials a service, clients never see one), only links to hubs, and is
-/// not the P10 border.
-pub fn check_all(config: &NetConfig) -> Result<(), &'static str> {
+/// not the P10 border. Below [`rules::OPMODE_WITHOUT_CLASS_RULES`] (`rules_version`, the rules the config is applied
+/// under) a grant with the `user.opmode` scope must list at least one operator class.
+pub fn check_all(config: &NetConfig, rules_version: u16) -> Result<(), &'static str> {
     let grants = &config.services;
     if grants.len() > MAX_SERVICES {
         return Err("too many service grants");
@@ -413,7 +414,10 @@ pub fn check_all(config: &NetConfig) -> Result<(), &'static str> {
         {
             return Err("service oper_classes names a class the config does not define");
         }
-        if g.oper_classes.is_empty() && g.has(Scope::UserOpmode) {
+        if g.oper_classes.is_empty()
+            && g.has(Scope::UserOpmode)
+            && !rules::opmode_without_class(rules_version)
+        {
             return Err("service with the user.opmode scope has no oper_classes");
         }
         if !config

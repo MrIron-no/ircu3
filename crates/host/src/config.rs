@@ -3844,17 +3844,20 @@ proxy = false
         let v = ircu3_core::rules::SUPPORTED_MAX_RULES;
         let c = node(&with("max_rules_version", &v.to_string())).expect("released");
         assert_eq!(c.node.max_rules_version, v);
-        // Without the key, the unreleased version is above what this build releases.
-        let e = err(node(&with(
+        // Without the key, a version past the released ones is above what this build releases.
+        let past = with(
             "max_rules_version",
-            &ircu3_core::rules::UNRELEASED_MAX_RULES.to_string(),
-        )));
+            &(ircu3_core::rules::SUPPORTED_MAX_RULES + 1).to_string(),
+        );
+        let e = err(node(&past));
         assert!(e.contains("invalid field max_rules_version"), "{e}");
         assert!(!node(NODE_TOML).expect("parses").node.allow_unreleased_rules);
         // An empty `[test]` table and `false` change nothing.
         let c = node(&format!("{NODE_TOML}\n[test]\n")).expect("parses");
         assert!(!c.node.allow_unreleased_rules);
-        let e = err(node(&unreleased("false")));
+        let e = err(node(&format!(
+            "{past}\n[test]\nallow_unreleased_rules = false\n"
+        )));
         assert!(e.contains("invalid field max_rules_version"), "{e}");
         let e = err(node(&format!("{NODE_TOML}\n[test]\nbogus = 1\n")));
         assert!(e.contains("bogus"), "{e}");

@@ -1087,7 +1087,8 @@ mod tests {
             .collect()
     }
 
-    /// The unreleased rules version the activation suites advertise.
+    /// The rules version the activation suites advertise (under `allow_unreleased_rules`, needed once it is above the
+    /// released ones); a node held back advertises `INITIAL_RULES`.
     const NEXT: u16 = ircu3_core::rules::UNRELEASED_MAX_RULES;
 
     /// `cfg` with every node advertising [`NEXT`] (`allow_unreleased_rules`).
@@ -1099,15 +1100,19 @@ mod tests {
         cfg
     }
 
+    /// Default nodes advertise the build's highest released rules version: the network activates it once.
     #[test]
-    fn a_network_of_default_nodes_activates_nothing() {
+    fn a_network_of_default_nodes_activates_the_released_rules() {
         let cfg = SimConfig {
             faults: FaultConfig::none(),
             ..config("activation-none")
         };
         let (r, failures) = run_once(0, &cfg, &[]);
         assert!(failures.is_empty(), "{failures:?}");
-        assert_eq!(activations(&r), Vec::<u16>::new());
+        assert_eq!(
+            activations(&r),
+            vec![ircu3_core::rules::SUPPORTED_MAX_RULES]
+        );
     }
 
     #[test]
@@ -1166,7 +1171,7 @@ mod tests {
             faults: FaultConfig::none(),
             ..config("mixed-version")
         });
-        cfg.nodes[1].config.max_rules_version = ircu3_core::rules::SUPPORTED_MAX_RULES;
+        cfg.nodes[1].config.max_rules_version = ircu3_core::rules::INITIAL_RULES;
         for seed in 0..5 {
             let (r, failures) = run_once(seed, &cfg, &[]);
             assert!(failures.is_empty(), "seed {seed}: {failures:?}");

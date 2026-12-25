@@ -5,6 +5,9 @@ use serde_json::json;
 
 use super::*;
 
+/// The rules version the tests check configs at.
+const R1: u16 = ircu3_core::rules::INITIAL_RULES;
+
 const SECRET: [u8; 32] = [7; 32];
 
 pub(crate) const NETWORK_TOML: &str = r#"
@@ -128,7 +131,7 @@ fn the_document_reads_back_as_the_config_with_every_table_written_out() {
     let texts = section_texts(&doc);
     assert!(texts["member"].contains("[[member]]"), "{texts:?}");
     assert!(texts["oper_class"].contains("[oper_class.admin]"));
-    assert!(problems(&c).is_empty());
+    assert!(problems(&c, R1).is_empty());
 }
 
 #[test]
@@ -161,7 +164,11 @@ fn members_are_added_changed_and_removed_with_their_links() {
     )
     .expect("link");
     assert_eq!(config.links.len(), 3);
-    assert!(problems(&config).is_empty(), "{:?}", problems(&config));
+    assert!(
+        problems(&config, R1).is_empty(),
+        "{:?}",
+        problems(&config, R1)
+    );
 
     // A second member with the same id or name is refused.
     let dup = json!({"op": "put", "section": "member", "value": {"name": "x", "id": 102, "role": "leaf",
@@ -265,7 +272,7 @@ fn plain_sections_are_set_whole_and_checked_by_the_parser() {
         json!({"op": "set", "section": "limits", "value": {"nicklen": 99}}),
     )
     .expect("parsed");
-    assert!(!problems(&config).is_empty());
+    assert!(!problems(&config, R1).is_empty());
 }
 
 #[test]
@@ -345,7 +352,11 @@ fn a_rustworld_grant_pastes_as_a_service_grant_and_a_check() {
     assert_eq!(config.services.len(), 1);
     assert_eq!(config.services[0].member, "uworld.testnet");
     assert_eq!(config.registration_checks[0].name, "rustworld-cc");
-    assert!(problems(config).is_empty(), "{:?}", problems(config));
+    assert!(
+        problems(config, R1).is_empty(),
+        "{:?}",
+        problems(config, R1)
+    );
 
     // The same grant again, changed: it replaces the member's grant.
     let changed = RUSTWORLD_GRANT.replace("max_pseudo_users = 2", "max_pseudo_users = 3");
@@ -491,7 +502,7 @@ fn rebase_applies_the_drafts_changes_onto_the_new_head_and_flags_conflicts() {
     theirs.links.retain(|l| l.b != "leaf1");
     // The head removed a member the draft links to: the rebased draft names the problem.
     let (merged, _) = rebase(&base, &ours, &theirs).expect("rebase");
-    assert!(!problems(&merged).is_empty());
+    assert!(!problems(&merged, R1).is_empty());
 }
 
 fn signed(config: &NetConfig) -> SignedNetConfig {
@@ -695,7 +706,11 @@ fn form_edits_take_list_fields_as_free_text() {
     .expect("jupes");
     assert_eq!(label, "Nick jupes: set");
     assert_eq!(config.nick_jupes, ircu2_jupes());
-    assert!(problems(&config).is_empty(), "{:?}", problems(&config));
+    assert!(
+        problems(&config, R1).is_empty(),
+        "{:?}",
+        problems(&config, R1)
+    );
     // A bad nick is refused by the edit itself, naming the nick.
     let e = edit(
         &c,

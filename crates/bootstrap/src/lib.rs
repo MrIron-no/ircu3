@@ -36,6 +36,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use ircu3_core::ids::ServerId;
 use ircu3_core::netconfig::{self, ChainEntry, ChainError, NetConfig, NetRole, Rejection};
+use ircu3_core::rules;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
@@ -228,26 +229,28 @@ pub enum Refusal {
     SeedIsSelf,
 }
 
-/// The head config of `chain`, if every entry verifies, every root carries `admin_key`, and the head lists `me`.
+/// The head config of `chain`, if every entry verifies (at the highest rules version this build applies), every root
+/// carries `admin_key`, and the head lists `me`.
 pub fn verify_chain_for(
     chain: &[ChainEntry],
     admin_key: &[u8; 32],
     me: &Joiner<'_>,
 ) -> Result<NetConfig, Refusal> {
     // Every root carries the pinned key, not only the first (`verify_chain_rooted`, the node's own trust check).
-    let head = match netconfig::verify_chain_rooted(chain, Some(*admin_key)) {
-        Ok(head) => head.ok_or(Refusal::Empty)?,
-        Err(ChainError {
-            index,
-            rejection: Rejection::WrongRoot,
-        }) => {
-            let found = chain[index]
-                .signed_config()
-                .map_or_else(String::new, |c| hex::encode(c.admin_key));
-            return Err(Refusal::WrongRoot { index, found });
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let head =
+        match netconfig::verify_chain_rooted(chain, Some(*admin_key), rules::SUPPORTED_MAX_RULES) {
+            Ok(head) => head.ok_or(Refusal::Empty)?,
+            Err(ChainError {
+                index,
+                rejection: Rejection::WrongRoot,
+            }) => {
+                let found = chain[index]
+                    .signed_config()
+                    .map_or_else(String::new, |c| hex::encode(c.admin_key));
+                return Err(Refusal::WrongRoot { index, found });
+            }
+            Err(e) => return Err(e.into()),
+        };
     let version = head.version;
     let Some(member) = head.members.iter().find(|m| m.name == me.name) else {
         return Err(Refusal::NotMember {
@@ -738,7 +741,11 @@ pub fn choose(
                 continue;
             }
         };
-        let head = match netconfig::verify_chain_rooted(&fetched.chain, Some(*admin_key)) {
+        let head = match netconfig::verify_chain_rooted(
+            &fetched.chain,
+            Some(*admin_key),
+            rules::SUPPORTED_MAX_RULES,
+        ) {
             Ok(Some(head)) => head,
             Ok(None) => {
                 failures.push(format!("{what}: {}", Refusal::Empty));

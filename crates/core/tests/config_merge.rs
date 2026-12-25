@@ -18,6 +18,9 @@ use ircu3_core::rules;
 use ircu3_core::state::State;
 use proptest::prelude::*;
 
+/// The rules version the tests check configs at.
+const R1: u16 = ircu3_core::rules::INITIAL_RULES;
+
 const SECRET: [u8; 32] = [7; 32];
 const OTHER: [u8; 32] = [9; 32];
 const THIRD: [u8; 32] = [11; 32];
@@ -131,7 +134,7 @@ fn rule_v_table() {
     for (i, (a_cfg, foreign, b_side, expected)) in rows.into_iter().enumerate() {
         let a = tip(bumped(a_cfg, 4), &[1, 2], &foreign);
         let b = tip(bumped(ancestor(), 3), &b_side, &[]);
-        let m = merge_configs(&ancestor(), &[a, b]);
+        let m = merge_configs(&ancestor(), &[a, b], R1);
         assert_eq!(member_ids(&m), expected, "row {i}");
         assert_eq!(m.version, 5, "row {i}: max(4, 3) + 1");
         assert_eq!(m.check(), Ok(()), "row {i}");
@@ -145,7 +148,7 @@ fn rule_v_discards_foreign_modification() {
     moved.members[3].address = Some("elsewhere:1".into()); // s4
     let a = tip(bumped(moved, 4), &[1, 2], &[4]);
     let b = tip(ancestor(), &[3, 4, 5], &[]);
-    let m = merge_configs(&ancestor(), &[a, b]);
+    let m = merge_configs(&ancestor(), &[a, b], R1);
     assert_eq!(m.members[3].address.as_deref(), Some("s4:7000"));
 }
 
@@ -156,7 +159,7 @@ fn additions_are_kept_and_conflicts_go_to_the_containing_side() {
     let a = tip(bumped(with(ancestor(), member(6, 1)), 4), &[1, 2], &[]);
     let b = tip(bumped(with(ancestor(), member(7, 1)), 4), &[3, 4, 5], &[]);
     assert_eq!(
-        member_ids(&merge_configs(&ancestor(), &[a, b])),
+        member_ids(&merge_configs(&ancestor(), &[a, b], R1)),
         vec![1, 2, 3, 4, 5, 6, 7]
     );
 
@@ -165,11 +168,11 @@ fn additions_are_kept_and_conflicts_go_to_the_containing_side() {
     on_b.address = Some("b-side:1".into());
     let a = tip(bumped(with(ancestor(), member(6, 1)), 4), &[1, 2, 6], &[]);
     let b = tip(bumped(with(ancestor(), on_b.clone()), 4), &[3, 4, 5], &[]);
-    let m = merge_configs(&ancestor(), &[a.clone(), b.clone()]);
+    let m = merge_configs(&ancestor(), &[a.clone(), b.clone()], R1);
     assert_eq!(m.members[5].address.as_deref(), Some("s6:7000"));
     // Joined neither: the conflict rule, B's 3 ancestor votes beat A's 2.
     let a = tip(a.config, &[1, 2], &[]);
-    let m = merge_configs(&ancestor(), &[a, b]);
+    let m = merge_configs(&ancestor(), &[a, b], R1);
     assert_eq!(m.members[5].address.as_deref(), Some("b-side:1"));
 }
 
@@ -183,7 +186,7 @@ fn links_three_way_then_dropped_without_both_ends() {
     b_cfg.links.push(link(2, 4));
     let a = tip(bumped(a_cfg, 4), &[1, 2], &[]);
     let b = tip(bumped(b_cfg, 4), &[3, 4, 5], &[]);
-    let m = merge_configs(&ancestor(), &[a, b]);
+    let m = merge_configs(&ancestor(), &[a, b], R1);
     // 1-2 removed by A; 1-5 added by A but s5 is gone; 2-4 added by B; 3-4 kept.
     let links: Vec<(String, String)> = m.links.iter().map(|l| (l.a.clone(), l.b.clone())).collect();
     assert_eq!(
@@ -202,7 +205,7 @@ fn one_sided_field_change_is_taken() {
     on.nick_jupes = vec!["X".into()];
     let a = tip(bumped(on, 4), &[1, 2], &[]);
     let b = tip(ancestor(), &[3, 4, 5], &[]);
-    let m = merge_configs(&ancestor(), &[a, b]);
+    let m = merge_configs(&ancestor(), &[a, b], R1);
     assert!(m.features.ban_exceptions);
     assert_eq!(m.quorum.suspend_ms, 2 * HOUR);
     assert_eq!(m.nick_jupes, vec!["X"]);
@@ -216,7 +219,7 @@ fn conflicting_field_goes_to_more_votes_then_lower_hash() {
     b_cfg.limits.nicklen = 15;
     let a = tip(bumped(a_cfg.clone(), 4), &[1, 2], &[]);
     let b = tip(bumped(b_cfg.clone(), 4), &[3, 4, 5], &[]);
-    assert_eq!(merge_configs(&ancestor(), &[a, b]).limits.nicklen, 15);
+    assert_eq!(merge_configs(&ancestor(), &[a, b], R1).limits.nicklen, 15);
     // Tie (2 votes each: {1,2} vs {3,4}): the lower blake3 of the encoded tip config wins.
     let a = tip(bumped(a_cfg, 4), &[1, 2], &[]);
     let b = tip(bumped(b_cfg, 4), &[3, 4], &[]);
@@ -228,12 +231,15 @@ fn conflicting_field_goes_to_more_votes_then_lower_hash() {
         15
     };
     assert_eq!(
-        merge_configs(&ancestor(), &[a.clone(), b.clone()])
+        merge_configs(&ancestor(), &[a.clone(), b.clone()], R1)
             .limits
             .nicklen,
         lower
     );
-    assert_eq!(merge_configs(&ancestor(), &[b, a]).limits.nicklen, lower);
+    assert_eq!(
+        merge_configs(&ancestor(), &[b, a], R1).limits.nicklen,
+        lower
+    );
 }
 
 /// Both sides remove their own hubs so no hub is left: the merge falls back to the strongest tip whole.
@@ -246,7 +252,7 @@ fn ill_formed_merge_falls_back_to_strongest_tip() {
     b_cfg.links.clear();
     let a = tip(bumped(a_cfg, 4), &[1, 2], &[]);
     let b = tip(bumped(b_cfg.clone(), 6), &[3, 4, 5], &[]);
-    let m = merge_configs(&ancestor(), &[a, b]);
+    let m = merge_configs(&ancestor(), &[a, b], R1);
     assert_eq!(
         m,
         NetConfig {
@@ -351,7 +357,7 @@ fn diverged_chains_merge_and_verify() {
         Some(ChainEntry::Merged { version: 4, .. })
     ));
     assert_eq!(
-        netconfig::verify_chain(&out.network_chain),
+        netconfig::verify_chain(&out.network_chain, R1),
         Ok(Some(net.clone()))
     );
     assert_eq!(runnable(&out).validate(), Ok(()));
@@ -372,7 +378,7 @@ fn diverged_chains_merge_and_verify() {
     apply(&mut after, &signed(1, t + 11, &bumped(net, 5), &SECRET));
     assert_eq!(after.network.as_ref().map(|c| c.version), Some(5));
     assert_eq!(
-        netconfig::verify_chain(&after.network_chain),
+        netconfig::verify_chain(&after.network_chain, R1),
         Ok(after.network.clone())
     );
 }
@@ -390,7 +396,10 @@ fn nick_jupes_ride_the_config_chain() {
     apply(&mut s, &signed(1, 20, &juped, &SECRET));
     assert!(rules::is_nick_juped(&s, "x"));
     assert!(rules::is_nick_juped(&s, "bot{1}"));
-    assert_eq!(netconfig::verify_chain(&s.network_chain), Ok(Some(juped)));
+    assert_eq!(
+        netconfig::verify_chain(&s.network_chain, R1),
+        Ok(Some(juped))
+    );
     let bytes = ircu3_core::encoding::encode(&s);
     let back: State = ircu3_core::encoding::decode(&bytes).expect("decode");
     assert_eq!(back, s);
@@ -406,7 +415,10 @@ fn nick_jupes_ride_the_config_chain() {
     let out = merge(vec![a, b]);
     let net = out.network.clone().expect("merged config");
     assert_eq!(net.nick_jupes, vec!["X"]);
-    assert_eq!(netconfig::verify_chain(&out.network_chain), Ok(Some(net)));
+    assert_eq!(
+        netconfig::verify_chain(&out.network_chain, R1),
+        Ok(Some(net))
+    );
 }
 
 #[test]
@@ -450,7 +462,7 @@ fn key_rotation_on_one_side_is_taken() {
     assert_eq!(net.admin_key, netconfig::public_key(&OTHER));
     assert_eq!(member_ids(&net), vec![1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(
-        netconfig::verify_chain(&out.network_chain),
+        netconfig::verify_chain(&out.network_chain, R1),
         Ok(Some(net.clone()))
     );
     // The next config must be signed by the rotated key.
@@ -504,7 +516,7 @@ fn tampered_merged_entry_fails_verification() {
         }
     });
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(Rejection::BadMerge)
     );
     // A parent that is not in the chain.
@@ -514,7 +526,7 @@ fn tampered_merged_entry_fails_verification() {
         }
     });
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(Rejection::BadParent)
     );
     // Duplicate parents.
@@ -524,7 +536,7 @@ fn tampered_merged_entry_fails_verification() {
         }
     });
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(Rejection::BadParent)
     );
     // Swapped sides: the conflict rule now favours A, so the recomputed config no longer is the state's config.
@@ -535,7 +547,7 @@ fn tampered_merged_entry_fails_verification() {
         }
     });
     assert_eq!(
-        netconfig::verify_chain(&chain).map(|c| c.map(|c| c.limits.nicklen)),
+        netconfig::verify_chain(&chain, R1).map(|c| c.map(|c| c.limits.nicklen)),
         Ok(Some(9))
     );
     let mut forged = runnable(&out);
@@ -548,14 +560,14 @@ fn tampered_merged_entry_fails_verification() {
     let mut chain = out.network_chain.clone();
     chain.swap(1, 2);
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(Rejection::NotCanonical)
     );
     // An entry that is not an ancestor of the head (two heads).
     let mut chain = out.network_chain.clone();
     chain.pop();
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(Rejection::NotCanonical)
     );
 }
@@ -621,14 +633,14 @@ proptest! {
     #[test]
     fn merge_configs_properties(tips in arb_tips(), rot in 0usize..3) {
         let base = ancestor();
-        let m = merge_configs(&base, &tips);
+        let m = merge_configs(&base, &tips, R1);
         let mut rev = tips.clone();
         rev.reverse();
-        prop_assert_eq!(&merge_configs(&base, &rev), &m);
+        prop_assert_eq!(&merge_configs(&base, &rev, R1), &m);
         let mut rotated = tips.clone();
         let n = rotated.len();
         rotated.rotate_left(rot % n);
-        prop_assert_eq!(&merge_configs(&base, &rotated), &m);
+        prop_assert_eq!(&merge_configs(&base, &rotated, R1), &m);
         prop_assert_eq!(m.check(), Ok(()));
         let max = tips.iter().map(|t| t.config.version).max().unwrap_or(0);
         prop_assert_eq!(m.version, max + 1);

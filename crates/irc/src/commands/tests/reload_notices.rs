@@ -58,24 +58,27 @@ fn reload_notices_can_be_switched_off() {
     assert_eq!(took_notices(&mut h, watcher), Vec::<String>::new());
 }
 
-/// A hot reload onto a config that advertises the unreleased next rules version activates it on this single-member
-/// network, and operators are told once.
+/// A hot reload of a server held at rules 1 onto a config that advertises the build's highest rules version activates
+/// it on this single-member network, and operators are told once.
 #[test]
 fn a_rules_activation_is_noticed_once() {
-    let mut h = H::ready(server_cfg());
+    let mut held = node_cfg(1);
+    held.max_rules_version = rules::INITIAL_RULES;
+    let mut h = H::with(held, server_cfg());
+    h.advance(300);
+    assert_eq!(h.server.state().rules_version, rules::INITIAL_RULES);
     let watcher = h.oper(1, "watcher");
     h.take(watcher);
     let mut node = h.server.node().config().clone();
-    node.allow_unreleased_rules = true;
-    node.max_rules_version = rules::UNRELEASED_MAX_RULES;
+    node.max_rules_version = rules::SUPPORTED_MAX_RULES;
     let cfg = h.server.config().clone();
     hot_reload(&mut h, node, cfg);
     let now = h.now_ms;
     h.advance(now + 2_000);
-    assert_eq!(h.server.state().rules_version, rules::UNRELEASED_MAX_RULES);
+    assert_eq!(h.server.state().rules_version, rules::SUPPORTED_MAX_RULES);
     let activated = format!(
         "Network rules version {} activated",
-        rules::UNRELEASED_MAX_RULES
+        rules::SUPPORTED_MAX_RULES
     );
     let seen = took_notices(&mut h, watcher);
     assert_eq!(

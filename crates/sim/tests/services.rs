@@ -102,14 +102,18 @@ fn x_grant() -> ServiceGrant {
 /// h1-h3 meshed, services x (on h1) and y (on h3), the signed config with their grants (`checks`: the
 /// registration checks it carries).
 fn world(seed: u64, options: WorldOptions, checks: Vec<RegCheck>) -> World {
-    let grants = vec![
+    world_with(seed, options, checks, default_grants(), None)
+}
+
+/// The grants of [`world`]: x's, then y's.
+fn default_grants() -> Vec<ServiceGrant> {
+    vec![
         x_grant(),
         ServiceGrant {
             nicks: vec!["Y".into()],
             ..ServiceGrant::new("y", &[Scope::Pseudo, Scope::SaslAnswer])
         },
-    ];
-    world_with(seed, options, checks, grants, None)
+    ]
 }
 
 /// [`world`] with the grants `grants` (x's first) and the `[sline]` table `sline`.
@@ -169,7 +173,7 @@ fn world_tweaked(
     c.registration_checks = checks;
     c.sline = sline;
     tweak(&mut c);
-    assert_eq!(c.check(), Ok(()));
+    assert_eq!(c.check_at(ircu3_core::rules::SUPPORTED_MAX_RULES), Ok(()));
     let request = RequestId(1 << 40);
     w.input(
         "h1",
@@ -771,8 +775,8 @@ fn sasl_goes_to_the_service_member_and_fails_closed() {
     }
 }
 
-/// Rules activation never waits for a service member: with x advertising only the released rules and every other
-/// member the unreleased next version, h1-h3 still activate the next version.
+/// Rules activation never waits for a service member: with x advertising only rules 1 and every other member the
+/// next version, h1-h3 still activate the next version.
 #[test]
 fn a_lagging_service_member_does_not_hold_rules_activation() {
     let next = ircu3_core::rules::UNRELEASED_MAX_RULES;
@@ -787,6 +791,8 @@ fn a_lagging_service_member_does_not_hold_rules_activation() {
         if s.name != "x" {
             s.config.allow_unreleased_rules = true;
             s.config.max_rules_version = next;
+        } else {
+            s.config.max_rules_version = ircu3_core::rules::INITIAL_RULES;
         }
     }
     let links = network()
@@ -1584,6 +1590,111 @@ fn a_service_server_opers_and_deopers_a_user() {
             Some("service: missing scope user.opmode"),
             "seed {seed}"
         );
+    }
+}
+
+/// From rules 2 a `user.opmode` grant may list no operator classes: on a network running rules 2 such a config
+/// applies, the service's `+x` hides a logged-in user's host and its `-o` removes an `OPER` grant on every hub, and
+/// its `+o` is refused (`service: operator class not granted`).
+#[test]
+fn a_service_without_oper_classes_hides_hosts_and_deopers_from_rules_2() {
+    use ircu3_core::p10::UserOpMode;
+    use ircu3_irc::oper::OperBlock;
+    for seed in seed_range_capped(3) {
+        let grants = vec![
+            ServiceGrant {
+                scopes: x_grant().scopes.with(Scope::UserOpmode),
+                oper_classes: Vec::new(),
+                ..x_grant()
+            },
+            ServiceGrant {
+                nicks: vec!["Y".into()],
+                ..ServiceGrant::new("y", &[Scope::Pseudo, Scope::SaslAnswer])
+            },
+        ];
+        let options = WorldOptions {
+            opers: vec![OperBlock {
+                name: "admin".into(),
+                password_hash: "secret".into(),
+                hosts: vec!["*@*".into()],
+                class: "oper".into(),
+                scope: None,
+                cert_sha256: Vec::new(),
+            }],
+            ..WorldOptions::default()
+        };
+        let mut w = world_with(seed, options, Vec::new(), grants, None);
+        for n in HUBS {
+            let st = w.server(n).expect("hub").state();
+            assert_eq!(st.rules_version, 2, "seed {seed}: {n}");
+            let grant = &st.network.as_ref().expect("config").services[0];
+            assert!(
+                grant.has(Scope::UserOpmode) && grant.oper_classes.is_empty(),
+                "seed {seed}: {n}"
+            );
+        }
+        w.attach_fake_service("x", FakeService::default());
+        let r = introduce_x(&mut w);
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}");
+        let (a, alice) = client(&mut w, "h2", "alice", "10.2.2.2");
+        let opmode = |w: &mut World, mode| {
+            server_act(
+                w,
+                "x",
+                ServiceAct::UserOpMode {
+                    target: alice,
+                    mode,
+                    class: None,
+                },
+            )
+        };
+
+        let r = opmode(&mut w, UserOpMode::Oper);
+        w.run_for_ms(200);
+        assert_eq!(
+            refused(&w, r).as_deref(),
+            Some("service: operator class not granted"),
+            "seed {seed}"
+        );
+
+        // +x for a logged-in user.
+        let r = w
+            .inject(
+                "x",
+                InjectOp::Account {
+                    session: alice,
+                    account: "alice".into(),
+                    id: 7,
+                    flags: None,
+                },
+            )
+            .expect("x");
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}");
+        let r = opmode(&mut w, UserOpMode::HideHost);
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        for n in HUBS {
+            let st = w.server(n).expect("hub").state();
+            assert!(st.users[&alice].umodes.hidden_host, "seed {seed}: {n}");
+        }
+
+        // -o of an OPER grant.
+        let lines = ask(&mut w, a, "OPER admin secret");
+        assert!(has(&lines, " 381 alice "), "seed {seed}: {lines:?}");
+        w.run_for_ms(1_000);
+        for n in HUBS {
+            let st = w.server(n).expect("hub").state();
+            assert!(st.users[&alice].oper.is_some(), "seed {seed}: {n}");
+        }
+        let r = opmode(&mut w, UserOpMode::Deoper);
+        w.run_for_ms(1_000);
+        assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+        for n in HUBS {
+            let st = w.server(n).expect("hub").state();
+            assert_eq!(st.users[&alice].oper, None, "seed {seed}: {n}");
+        }
     }
 }
 
@@ -2772,7 +2883,14 @@ fn a_service_looks_up_an_account_through_a_member_with_a_policy_backend() {
     }
 }
 
-/// [`node_config`] advertising the unreleased rules 2 (`allow_unreleased_rules`).
+/// [`node_config`] held at rules 1.
+fn rules1_config(name: &str, id: u32) -> NodeConfig {
+    let mut config = node_config(name, id);
+    config.max_rules_version = ircu3_core::rules::INITIAL_RULES;
+    config
+}
+
+/// [`node_config`] advertising rules 2.
 fn rules2_config(name: &str, id: u32) -> NodeConfig {
     let mut config = node_config(name, id);
     config.allow_unreleased_rules = true;
@@ -2862,7 +2980,14 @@ fn a_service_mode_with_an_older_ts_takes_it_without_a_wipe() {
         );
     }
     // Rules 1: refused.
-    let mut w = world(0, WorldOptions::default(), Vec::new());
+    let mut w = world_configured(
+        0,
+        WorldOptions::default(),
+        Vec::new(),
+        default_grants(),
+        None,
+        rules1_config,
+    );
     w.attach_fake_service("x", FakeService::default());
     let (a, _) = client(&mut w, "h2", "alice", "10.2.2.2");
     ask(&mut w, a, "JOIN #chan");

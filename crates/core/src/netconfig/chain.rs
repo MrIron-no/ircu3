@@ -109,15 +109,17 @@ pub struct ChainError {
     pub rejection: Rejection,
 }
 
-/// Entries with their (for `Merged`: recomputed) configs.
+/// Entries with their (for `Merged`: recomputed) configs, checked at `rules_version`.
 struct Dag<'a> {
     nodes: BTreeMap<EntryId, (&'a ChainEntry, NetConfig)>,
+    rules_version: u16,
 }
 
 impl<'a> Dag<'a> {
-    fn new() -> Self {
+    fn new(rules_version: u16) -> Self {
         Dag {
             nodes: BTreeMap::new(),
+            rules_version,
         }
     }
 
@@ -201,12 +203,15 @@ impl<'a> Dag<'a> {
                 foreign: self.foreign_changes(&set.difference(&below).copied().collect()),
             })
             .collect();
-        Some(merge_configs(base, &config_tips))
+        Some(merge_configs(base, &config_tips, self.rules_version))
     }
 }
 
-/// Checks a config DAG the way `apply` and `merge_sides` build it, returning the head's config (`None` for an empty
-/// chain):
+/// Checks a config DAG the way `apply` and `merge_sides` build it at rules version `rules_version`, returning the
+/// head's config (`None` for an empty chain). A chain is checked at the rules version of the state holding it (or, by
+/// a tool without one, the highest this build applies): a network's rules version only rises, and a later rules
+/// version must accept every config an earlier one accepts, so a chain applied under earlier rules verifies under
+/// later ones.
 /// - entries in strictly ascending `(version, id)`, every one an ancestor of the last;
 /// - `Signed`: its parent an earlier entry (`None` only for a first config: any version from 1, signed by its own key);
 ///   accepted against the parent config by [`accepts_signed`] plus a quorum proof that holds under the parent's
@@ -216,8 +221,11 @@ impl<'a> Dag<'a> {
 ///
 /// A `Merged` entry over tips without a common ancestor (unrelated roots) is refused (`BadParent`), so a chain that
 /// verifies has exactly one root. Who may root it is not checked here: [`verify_chain_rooted`] is the trust decision.
-pub fn verify_chain(chain: &[ChainEntry]) -> Result<Option<NetConfig>, ChainError> {
-    let mut dag = Dag::new();
+pub fn verify_chain(
+    chain: &[ChainEntry],
+    rules_version: u16,
+) -> Result<Option<NetConfig>, ChainError> {
+    let mut dag = Dag::new(rules_version);
     let mut previous: Option<(u64, EntryId)> = None;
     for (index, entry) in chain.iter().enumerate() {
         let err = |rejection| ChainError { index, rejection };
@@ -238,12 +246,20 @@ pub fn verify_chain(chain: &[ChainEntry]) -> Result<Option<NetConfig>, ChainErro
                     Some(p) => Some(dag.config(p).ok_or(err(Rejection::BadParent))?),
                 };
                 match quorum {
-                    None => accepts(current, &signed.config, &signed.signature, signed.votes),
-                    Some(proof) => accepts_signed(current, &signed.config, &signed.signature)
-                        .and_then(|()| match current {
-                            Some(c) if !proof_holds(c, proof) => Err(Rejection::BadQuorum),
-                            _ => Ok(()),
-                        }),
+                    None => accepts(
+                        current,
+                        &signed.config,
+                        &signed.signature,
+                        signed.votes,
+                        rules_version,
+                    ),
+                    Some(proof) => {
+                        accepts_signed(current, &signed.config, &signed.signature, rules_version)
+                            .and_then(|()| match current {
+                                Some(c) if !proof_holds(c, proof) => Err(Rejection::BadQuorum),
+                                _ => Ok(()),
+                            })
+                    }
                 }
                 .map_err(err)?;
                 signed.config.clone()
@@ -256,7 +272,7 @@ pub fn verify_chain(chain: &[ChainEntry]) -> Result<Option<NetConfig>, ChainErro
                 let config = dag
                     .merged_config(parents)
                     .ok_or(err(Rejection::BadParent))?;
-                if config.version != *version || config.check().is_err() {
+                if config.version != *version || config.check_at(rules_version).is_err() {
                     return Err(err(Rejection::BadMerge));
                 }
                 config
@@ -285,6 +301,7 @@ pub fn verify_chain(chain: &[ChainEntry]) -> Result<Option<NetConfig>, ChainErro
 pub fn verify_chain_rooted(
     chain: &[ChainEntry],
     root: Option<[u8; 32]>,
+    rules_version: u16,
 ) -> Result<Option<NetConfig>, ChainError> {
     for (index, entry) in chain.iter().enumerate() {
         if let ChainEntry::Signed {
@@ -300,7 +317,7 @@ pub fn verify_chain_rooted(
             });
         }
     }
-    verify_chain(chain)
+    verify_chain(chain, rules_version)
 }
 
 /// The proof's side votes are at most what its side holds under `parent`, its total at most the parent's total, and
@@ -324,15 +341,16 @@ fn proof_holds(parent: &NetConfig, proof: &QuorumProof) -> bool {
 /// brings it in nor leaves an unverifiable chain behind. Chains with different roots (two first configs, both signed
 /// by the admin, say on both sides of a split before any config) are not reconciled: the chains rooted at the root of
 /// the strongest head (most votes of its side under its own config, then the lower config hash) are kept, the others
-/// dropped, and the result verifies.
+/// dropped, and the result verifies. Chains are verified and configs merged at `rules_version`, the merged state's.
 pub fn merge_chains(
     chains: &[(&[ChainEntry], BTreeSet<ServerId>)],
     root: Option<[u8; 32]>,
+    rules_version: u16,
 ) -> (Vec<ChainEntry>, Option<NetConfig>) {
     let verified: Vec<(&[ChainEntry], &BTreeSet<ServerId>, Option<NetConfig>)> = chains
         .iter()
         .filter_map(|(chain, side)| {
-            verify_chain_rooted(chain, root)
+            verify_chain_rooted(chain, root, rules_version)
                 .ok()
                 .map(|head| (*chain, side, head))
         })
@@ -380,7 +398,7 @@ pub fn merge_chains(
     let mut heads = collapsed;
     let mut order: Vec<(u64, EntryId)> = by_id.iter().map(|(id, e)| (e.version(), *id)).collect();
     order.sort();
-    let mut dag = Dag::new();
+    let mut dag = Dag::new(rules_version);
     for (_, id) in &order {
         let entry = by_id[id];
         let config = match entry {
@@ -529,8 +547,9 @@ fn find_member(config: &NetConfig, id: ServerId) -> Option<&NetMember> {
 ///
 /// If the result is not well formed (say both sides removed their own hubs, or two additions share a name), member
 /// names are deduplicated (the ancestor's member, else the lowest id, keeps a name); if it still fails `check`, the
-/// conflict rule's strongest tip is taken whole at the merged version.
-pub fn merge_configs(ancestor: &NetConfig, tips: &[ConfigTip]) -> NetConfig {
+/// conflict rule's strongest tip is taken whole at the merged version. Well formed means [`NetConfig::check_at`]
+/// `rules_version`, the rules version of the merged state.
+pub fn merge_configs(ancestor: &NetConfig, tips: &[ConfigTip], rules_version: u16) -> NetConfig {
     let rank = |t: &ConfigTip| -> Rank {
         (
             Reverse(side_weight(ancestor, &t.side)),
@@ -630,7 +649,7 @@ pub fn merge_configs(ancestor: &NetConfig, tips: &[ConfigTip]) -> NetConfig {
         .filter(|(a, b)| names.contains(a.as_str()) && names.contains(b.as_str()))
         .map(|(a, b)| super::NetLink { a, b })
         .collect();
-    if merged.check().is_ok() {
+    if merged.check_at(rules_version).is_ok() {
         return merged;
     }
     match tips.iter().min_by_key(|t| rank(t)) {

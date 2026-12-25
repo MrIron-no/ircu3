@@ -44,7 +44,8 @@ const SEED_CAP: u64 = 50;
 
 /// The rules version a network of default nodes activates.
 const DEFAULT_RULES: u16 = ircu3_node::config::DEFAULT_MAX_RULES_VERSION;
-/// The unreleased rules version the activation suites advertise (`allow_unreleased_rules`).
+/// The rules version the activation suites advertise (`allow_unreleased_rules`, needed once it is above the released
+/// ones).
 const NEXT: u16 = ircu3_core::rules::UNRELEASED_MAX_RULES;
 
 /// `mesh` with every member advertising [`NEXT`].
@@ -984,13 +985,13 @@ fn rules_activation_racing_partition() {
     }
 }
 
-/// One member only supports the released rules and sits across a partition at the activation instant: the
+/// One member advertises only rules 1 and sits across a partition at the activation instant: the
 /// network stays on them everywhere (never the next version), and nothing halts.
 #[test]
 fn rules_activation_with_old_member_across_partition() {
     for seed in seeds() {
         let (mut specs, links) = unreleased(mesh(4));
-        specs[3].config.max_rules_version = DEFAULT_RULES;
+        specs[3].config.max_rules_version = ircu3_core::rules::INITIAL_RULES;
         let mut run = Run::new(
             "rules_activation_with_old_member_across_partition",
             seed,
@@ -1008,7 +1009,8 @@ fn rules_activation_with_old_member_across_partition() {
         let snaps = run.settle();
         for (name, s) in &snaps {
             assert_eq!(
-                s.state.rules_version, DEFAULT_RULES,
+                s.state.rules_version,
+                ircu3_core::rules::INITIAL_RULES,
                 "seed {seed}: {name} must stay on the common maximum"
             );
         }

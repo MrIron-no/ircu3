@@ -850,7 +850,7 @@ fn network_config_chain_records_every_accepted_config_with_its_proof() {
     assert_eq!(recorded, vec![proof(&first), proof(&second)]);
     assert_eq!(st.network_chain.len(), 2);
     assert_eq!(
-        netconfig::verify_chain(&st.network_chain),
+        netconfig::verify_chain(&st.network_chain, crate::rules::INITIAL_RULES),
         Ok(st.network.clone())
     );
     assert_eq!(st.validate(), Ok(()));
@@ -1416,7 +1416,7 @@ proptest! {
             }
             prop_assert!(nick_index_consistent(&st));
             prop_assert_eq!(
-                crate::netconfig::verify_chain(&st.network_chain),
+                crate::netconfig::verify_chain(&st.network_chain, crate::rules::INITIAL_RULES),
                 Ok(st.network.clone())
             );
         }

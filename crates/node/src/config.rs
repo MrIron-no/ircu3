@@ -1213,8 +1213,9 @@ mod tests {
         assert_eq!(invalid_field(&c), "max_rules_version");
     }
 
-    /// The released rules versions are named without the test-only override, and the highest is the default. An
-    /// unreleased version is advertisable only under the override, and nothing above it.
+    /// The released rules versions are named without the test-only override, and the highest is the default. A
+    /// version past the released ones is advertisable only under the override and only up to
+    /// `UNRELEASED_MAX_RULES` (with no unreleased version in the build, not at all).
     #[test]
     fn released_and_unreleased_rules() {
         let mut c = cfg(mesh());
@@ -1224,11 +1225,17 @@ mod tests {
             c.max_rules_version = v;
             assert_eq!(c.validate(), Ok(()), "rules v{v}");
         }
-        c.max_rules_version = rules::UNRELEASED_MAX_RULES;
+        c.max_rules_version = rules::SUPPORTED_MAX_RULES + 1;
         assert_eq!(invalid_field(&c), "max_rules_version");
         c.allow_unreleased_rules = true;
         assert_eq!(c.runnable_max_rules(), rules::UNRELEASED_MAX_RULES);
-        assert_eq!(c.validate(), Ok(()), "unreleased rules under the override");
+        assert_eq!(
+            c.validate().is_ok(),
+            rules::SUPPORTED_MAX_RULES < rules::UNRELEASED_MAX_RULES,
+            "the next version under the override, if the build has one"
+        );
+        c.max_rules_version = rules::UNRELEASED_MAX_RULES;
+        assert_eq!(c.validate(), Ok(()), "up to the unreleased maximum");
         c.max_rules_version = rules::UNRELEASED_MAX_RULES + 1;
         assert_eq!(invalid_field(&c), "max_rules_version");
     }

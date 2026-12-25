@@ -123,6 +123,15 @@ impl App {
         self.live().compare = view;
     }
 
+    /// The rules version the network runs, as the hub's latest poll shows it: what a posted config is checked
+    /// at. The initial rules version before the first good poll.
+    fn network_rules(&self) -> u16 {
+        let l = self.inner.live.read().unwrap_or_else(|e| e.into_inner());
+        l.map
+            .as_ref()
+            .map_or(ircu3_core::rules::INITIAL_RULES, |m| m.hub.rules_version)
+    }
+
     fn live(&self) -> std::sync::RwLockWriteGuard<'_, Live> {
         self.inner.live.write().unwrap_or_else(|e| e.into_inner())
     }

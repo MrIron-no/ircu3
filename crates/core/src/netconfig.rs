@@ -564,8 +564,15 @@ impl NetConfig {
     /// `1..=MAX_NICKLEN`, `quorum.suspend_ms >= 10 * rules::PARTITION_SETTLE_MS`, valid settings, and at most
     /// [`MAX_NICK_JUPES`] nick jupes, each [`nick_jupe_ok`] and none twice (casefolded), and at most
     /// `oper::MAX_OPER_CLASSES` operator classes sorted by strictly ascending name, each name `oper::class_name_ok`,
-    /// only grantable privileges, and a well-formed scope naming members only.
+    /// only grantable privileges, and a well-formed scope naming members only. Checked at the initial rules
+    /// version ([`crate::rules::INITIAL_RULES`]); [`NetConfig::check_at`] checks at another.
     pub fn check(&self) -> Result<(), &'static str> {
+        self.check_at(crate::rules::INITIAL_RULES)
+    }
+
+    /// [`NetConfig::check`] at rules version `rules_version`: what a state at that rules version accepts. Only the
+    /// service grants depend on it ([`crate::service::check_all`]).
+    pub fn check_at(&self, rules_version: u16) -> Result<(), &'static str> {
         if self.members.is_empty() {
             return Err("no members");
         }
@@ -643,7 +650,7 @@ impl NetConfig {
         if let Some(sline) = &self.sline {
             sline.check()?;
         }
-        crate::service::check_all(self)?;
+        crate::service::check_all(self, rules_version)?;
         self.check_gateways()?;
         self.check_p10()
     }
@@ -923,7 +930,8 @@ pub enum Rejection {
     OtherNetwork,
 }
 
-/// The acceptance test of `Payload::NetworkConfig`: well formed (`NetConfig::check`);
+/// The acceptance test of `Payload::NetworkConfig`: well formed at `rules_version` (`NetConfig::check_at`, the
+/// rules version of the state applying it);
 /// any version from 1 when there is no current config, else above the current one; signed by the current
 /// `admin_key` (or, with no current config, by the new config's own key: the core accepts the
 /// first config on its own signature and every node pins the key it must carry, see the node's
@@ -939,8 +947,9 @@ pub fn accepts(
     config: &NetConfig,
     signature: &[u8],
     votes: u16,
+    rules_version: u16,
 ) -> Result<(), Rejection> {
-    accepts_signed(current, config, signature)?;
+    accepts_signed(current, config, signature, rules_version)?;
     if let Some(c) = current {
         let total = u64::from(c.total_votes());
         if u64::from(votes) > total {
@@ -953,16 +962,17 @@ pub fn accepts(
     Ok(())
 }
 
-/// [`accepts`] without the claimed votes: well formed, of the current network (the same `name`, compared exactly),
-/// at least 1 with no current config or above the current one, signed by the current `admin_key` (or its own key when
-/// first). Apply takes the quorum from the state instead ([`quorum_ok`]); the claimed votes are the emitting node's own
-/// check.
+/// [`accepts`] without the claimed votes: well formed at `rules_version`, of the current network (the same `name`,
+/// compared exactly), at least 1 with no current config or above the current one, signed by the current `admin_key`
+/// (or its own key when first). Apply takes the quorum from the state instead ([`quorum_ok`]); the claimed votes are
+/// the emitting node's own check.
 pub fn accepts_signed(
     current: Option<&NetConfig>,
     config: &NetConfig,
     signature: &[u8],
+    rules_version: u16,
 ) -> Result<(), Rejection> {
-    config.check().map_err(Rejection::Invalid)?;
+    config.check_at(rules_version).map_err(Rejection::Invalid)?;
     if current.is_some_and(|c| c.name != config.name) {
         return Err(Rejection::OtherNetwork);
     }
@@ -1274,6 +1284,9 @@ pub mod key_hex_opt {
 
 #[cfg(test)]
 mod tests {
+    /// The rules version the tests check configs at.
+    const R1: u16 = crate::rules::INITIAL_RULES;
+
     use super::*;
 
     const SECRET: [u8; 32] = TEST_SECRET;
@@ -1343,12 +1356,15 @@ mod tests {
     #[test]
     fn accepts_first_use_needs_only_own_key_signature() {
         let c = config(1);
-        assert_eq!(accepts(None, &c, &c.sign(&SECRET), 0), Ok(()));
+        assert_eq!(accepts(None, &c, &c.sign(&SECRET), 0, R1), Ok(()));
         let mut foreign = config(1);
         foreign.admin_key = public_key(&OTHER);
-        assert_eq!(accepts(None, &foreign, &foreign.sign(&OTHER), 0), Ok(()));
         assert_eq!(
-            accepts(None, &foreign, &foreign.sign(&SECRET), 0),
+            accepts(None, &foreign, &foreign.sign(&OTHER), 0, R1),
+            Ok(())
+        );
+        assert_eq!(
+            accepts(None, &foreign, &foreign.sign(&SECRET), 0, R1),
             Err(Rejection::BadSignature)
         );
     }
@@ -1358,25 +1374,25 @@ mod tests {
         let cur = config(1);
         let next = config(2);
         let sig = next.sign(&SECRET);
-        assert_eq!(accepts(Some(&cur), &next, &sig, 2), Ok(()));
+        assert_eq!(accepts(Some(&cur), &next, &sig, 2, R1), Ok(()));
         // Exactly half of 3 rounds down to 1; 2 * 1 = 2 <= 3.
         assert_eq!(
-            accepts(Some(&cur), &next, &sig, 1),
+            accepts(Some(&cur), &next, &sig, 1, R1),
             Err(Rejection::NoMajority)
         );
         assert_eq!(
-            accepts(Some(&cur), &cur, &cur.sign(&SECRET), 3),
+            accepts(Some(&cur), &cur, &cur.sign(&SECRET), 3, R1),
             Err(Rejection::NotNewer)
         );
         // Signed by the new key only: the current key decides after first use.
         let mut rotated = config(2);
         rotated.admin_key = public_key(&OTHER);
         assert_eq!(
-            accepts(Some(&cur), &rotated, &rotated.sign(&OTHER), 3),
+            accepts(Some(&cur), &rotated, &rotated.sign(&OTHER), 3, R1),
             Err(Rejection::BadSignature)
         );
         assert_eq!(
-            accepts(Some(&cur), &rotated, &rotated.sign(&SECRET), 3),
+            accepts(Some(&cur), &rotated, &rotated.sign(&SECRET), 3, R1),
             Ok(())
         );
     }
@@ -1389,16 +1405,16 @@ mod tests {
         let mut other = config(2);
         other.name = format!("{}-other", cur.name);
         assert_eq!(
-            accepts(Some(&cur), &other, &other.sign(&SECRET), 3),
+            accepts(Some(&cur), &other, &other.sign(&SECRET), 3, R1),
             Err(Rejection::OtherNetwork)
         );
         assert_eq!(
-            accepts_signed(Some(&cur), &other, &other.sign(&SECRET)),
+            accepts_signed(Some(&cur), &other, &other.sign(&SECRET), R1),
             Err(Rejection::OtherNetwork)
         );
         other.name = cur.name.to_uppercase();
         assert_eq!(
-            accepts(Some(&cur), &other, &other.sign(&SECRET), 3),
+            accepts(Some(&cur), &other, &other.sign(&SECRET), 3, R1),
             Err(Rejection::OtherNetwork),
             "names compare exactly"
         );
@@ -1411,10 +1427,10 @@ mod tests {
         let next = config(2);
         let sig = next.sign(&SECRET);
         assert_eq!(
-            accepts(Some(&cur), &next, &sig, 2),
+            accepts(Some(&cur), &next, &sig, 2, R1),
             Err(Rejection::NoMajority)
         );
-        assert_eq!(accepts(Some(&cur), &next, &sig, 3), Ok(()));
+        assert_eq!(accepts(Some(&cur), &next, &sig, 3, R1), Ok(()));
     }
 
     #[test]
@@ -1422,7 +1438,7 @@ mod tests {
         let mut c = config(1);
         c.members.reverse();
         assert_eq!(
-            accepts(None, &c, &c.sign(&SECRET), 0),
+            accepts(None, &c, &c.sign(&SECRET), 0, R1),
             Err(Rejection::Invalid("members not sorted by unique id"))
         );
     }
@@ -1608,7 +1624,7 @@ mod tests {
             assert_eq!(c.check(), Err(why));
             assert!(!c.is_well_formed());
             assert_eq!(
-                accepts(None, &c, &c.sign(&SECRET), 0),
+                accepts(None, &c, &c.sign(&SECRET), 0, R1),
                 Err(Rejection::Invalid(why))
             );
         }
@@ -1630,7 +1646,7 @@ mod tests {
         }
         assert_eq!(without.check(), Ok(()));
         let sig = without.sign(&SECRET);
-        assert_eq!(accepts(None, &without, &sig, 0), Ok(()));
+        assert_eq!(accepts(None, &without, &sig, 0, R1), Ok(()));
         let back: NetConfig = encoding::decode(&without.signing_bytes()).expect("decode");
         assert_eq!(back, without);
         assert_ne!(with.signing_bytes(), without.signing_bytes());
@@ -1723,11 +1739,15 @@ mod tests {
         // The signing tool stamps versions with the signing time, so a network's first config is any version >= 1.
         for version in [1, 2, 1_765_000_000_000, u64::MAX - 1] {
             let c = config(version);
-            assert_eq!(accepts(None, &c, &c.sign(&SECRET), 0), Ok(()), "{version}");
+            assert_eq!(
+                accepts(None, &c, &c.sign(&SECRET), 0, R1),
+                Ok(()),
+                "{version}"
+            );
         }
         let c = config(0);
         assert_eq!(
-            accepts(None, &c, &c.sign(&SECRET), 0),
+            accepts(None, &c, &c.sign(&SECRET), 0, R1),
             Err(Rejection::NotFirst)
         );
     }
@@ -1737,13 +1757,13 @@ mod tests {
         let cur = config(1); // 3 votes
         let next = config(2);
         let sig = next.sign(&SECRET);
-        assert_eq!(accepts(Some(&cur), &next, &sig, 3), Ok(()));
+        assert_eq!(accepts(Some(&cur), &next, &sig, 3, R1), Ok(()));
         assert_eq!(
-            accepts(Some(&cur), &next, &sig, 4),
+            accepts(Some(&cur), &next, &sig, 4, R1),
             Err(Rejection::TooManyVotes)
         );
         assert_eq!(
-            accepts(Some(&cur), &next, &sig, u16::MAX),
+            accepts(Some(&cur), &next, &sig, u16::MAX, R1),
             Err(Rejection::TooManyVotes)
         );
     }
@@ -1909,14 +1929,14 @@ mod tests {
 
     #[test]
     fn verify_chain_accepts_applied_chains() {
-        assert_eq!(verify_chain(&[]), Ok(None));
+        assert_eq!(verify_chain(&[], R1), Ok(None));
         let mut chain = vec![
             signed_link(&config(1), 0),
             signed_link(&config(2), 2),
             signed_link(&config(5), 3),
         ];
         assert_eq!(
-            verify_chain(&linear_chain(chain.clone())),
+            verify_chain(&linear_chain(chain.clone()), R1),
             Ok(Some(config(5)))
         );
         // A rotation signed by the old key, then a config signed by the new one.
@@ -1929,13 +1949,13 @@ mod tests {
             signature: after.sign(&OTHER),
             ..signed_link(&after, 2)
         });
-        assert_eq!(verify_chain(&linear_chain(chain)), Ok(Some(after)));
+        assert_eq!(verify_chain(&linear_chain(chain), R1), Ok(Some(after)));
     }
 
     #[test]
     fn verify_chain_names_the_first_refused_link() {
         assert_eq!(
-            verify_chain(&linear_chain(vec![signed_link(&config(0), 0)])),
+            verify_chain(&linear_chain(vec![signed_link(&config(0), 0)]), R1),
             Err(ChainError {
                 index: 0,
                 rejection: Rejection::NotFirst
@@ -1944,17 +1964,17 @@ mod tests {
         let mut forged = signed_link(&config(2), 2);
         forged.signature[0] ^= 1;
         assert_eq!(
-            verify_chain(&linear_chain(vec![signed_link(&config(1), 0), forged])),
+            verify_chain(&linear_chain(vec![signed_link(&config(1), 0), forged]), R1),
             Err(ChainError {
                 index: 1,
                 rejection: Rejection::BadSignature
             })
         );
         assert_eq!(
-            verify_chain(&linear_chain(vec![
-                signed_link(&config(1), 0),
-                signed_link(&config(2), 1)
-            ])),
+            verify_chain(
+                &linear_chain(vec![signed_link(&config(1), 0), signed_link(&config(2), 1)]),
+                R1
+            ),
             Err(ChainError {
                 index: 1,
                 rejection: Rejection::NoMajority
@@ -1967,7 +1987,10 @@ mod tests {
             votes: 3,
         };
         assert_eq!(
-            verify_chain(&linear_chain(vec![signed_link(&config(1), 0), unsigned])),
+            verify_chain(
+                &linear_chain(vec![signed_link(&config(1), 0), unsigned]),
+                R1
+            ),
             Err(ChainError {
                 index: 1,
                 rejection: Rejection::BadSignature

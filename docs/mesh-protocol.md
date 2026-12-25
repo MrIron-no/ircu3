@@ -189,7 +189,9 @@ server.
   [design/seed-bootstrap.md](design/seed-bootstrap.md).
 
 Behaviour changes that every server must apply identically are versioned separately, as a **rules version**; the
-network moves to a new one only when every member advertises it. Details:
+network moves to a new one only when every member advertises it, and never back. A network starts on rules 1; this
+build runs rules 1 and 2 and advertises 2, so a network whose members all run it moves to rules 2 by itself, while
+one member advertising 1 keeps it on rules 1. Details:
 [operating.md](operating.md#network-config-and-membership-changes-networktoml) and
 [design/split-semantics.md](design/split-semantics.md) (Addendum A).
 

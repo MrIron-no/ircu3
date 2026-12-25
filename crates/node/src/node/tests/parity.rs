@@ -762,12 +762,13 @@ fn v6_inject_ops_json_forms() {
     }
 }
 
-/// [`mesh_with`] whose nodes advertise rules 2 (`allow_unreleased_rules`), ticked until every node runs it.
-fn rules2_mesh() -> Mesh {
+/// [`mesh_with`] whose nodes advertise rules up to `max` (`allow_unreleased_rules` above the released ones), ticked
+/// until every node runs it.
+fn mesh_at_rules(max: u16) -> Mesh {
     let mut m = Mesh::new_with(3, &[(0, 1), (1, 2), (0, 2)], |c| {
         pinned(c);
-        c.allow_unreleased_rules = true;
-        c.max_rules_version = 2;
+        c.allow_unreleased_rules = max > ircu3_core::rules::SUPPORTED_MAX_RULES;
+        c.max_rules_version = max;
     });
     m.run();
     let mut ms = 500;
@@ -788,8 +789,8 @@ fn rules2_mesh() -> Mesh {
     m.absorb(0, out);
     m.run();
     let mut ms = 3_500;
-    while m.nodes.iter().any(|n| n.state().rules_version != 2) {
-        assert!(ms < 30_000, "rules 2 not activated");
+    while m.nodes.iter().any(|n| n.state().rules_version != max) {
+        assert!(ms < 30_000, "rules {max} not activated");
         m.tick_all(ms);
         ms += 500;
     }
@@ -861,13 +862,13 @@ fn tls_fingerprints_follow_the_rules_version() {
         p => panic!("{p:?}"),
     };
 
-    let mut m = mesh_with(|_| {});
+    let mut m = mesh_at_rules(1);
     let out = hinject(&mut m, 0, 101, with_fp(1, "alice", true));
     assert_eq!(carried(&out), None, "rules 1");
     let out = hinject(&mut m, 0, 12, update(Some("1e".repeat(32))));
     assert_eq!(refused(&out), Some(ParityRefusal::Rules(2).to_string()));
 
-    let mut m = rules2_mesh();
+    let mut m = mesh_at_rules(2);
     let out = hinject(&mut m, 0, 101, with_fp(1, "alice", true));
     assert_eq!(carried(&out), Some(fp.clone()));
     let out = hinject(&mut m, 0, 102, with_fp(2, "bob", false));

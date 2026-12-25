@@ -4,7 +4,8 @@ use ircu3_core::event::{ChanFlag, ModeChange, UserModeChange};
 
 use super::*;
 
-/// The unreleased rules version the activation tests advertise (`NodeConfig::allow_unreleased_rules`).
+/// The rules version the activation tests advertise, under `NodeConfig::allow_unreleased_rules` (needed once it is
+/// above the released ones); a node held back advertises `INITIAL_RULES`.
 const NEXT: u16 = ircu3_core::rules::UNRELEASED_MAX_RULES;
 
 /// A node that advertises [`NEXT`].
@@ -43,12 +44,19 @@ fn tick_range(m: &mut Mesh, from: u64, to: u64) {
     }
 }
 
-/// A one-member network, Ready by itself; it activates nothing (nothing is advertised above the initial version).
+/// A one-member network, Ready by itself; it activates the build's highest rules version, which it advertises by
+/// default.
 fn ready_node() -> Node {
     let mut n = node(1, 1);
     tick(&mut n, 2_500);
-    assert_eq!(activations(&n), Vec::<u16>::new());
-    assert_eq!(n.snapshot().rules_version, 1);
+    assert_eq!(
+        activations(&n),
+        vec![ircu3_core::rules::SUPPORTED_MAX_RULES]
+    );
+    assert_eq!(
+        n.snapshot().rules_version,
+        ircu3_core::rules::SUPPORTED_MAX_RULES
+    );
     n
 }
 
@@ -198,6 +206,8 @@ fn no_activation_while_any_member_lacks_support() {
     let mut m = Mesh::new_with(3, &[(0, 1), (1, 2), (0, 2)], |c| {
         if c.server_id != ServerId(3) {
             unreleased(c);
+        } else {
+            c.max_rules_version = ircu3_core::rules::INITIAL_RULES;
         }
     });
     m.run();

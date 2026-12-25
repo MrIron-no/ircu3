@@ -1,8 +1,8 @@
 //! The mixed-version scenario, on the simulator and Docker.
 //!
-//! - `rules_activate_after_upgrade`: every member may run the next (unreleased) rules version but hubs 1-2 and the
-//!   first half of the leaves are held at the released one, which blocks activation. After those nodes restart with
-//!   the topology's maximum the network activates it within 10 s.
+//! - `rules_activate_after_upgrade`: every member may run the build's highest rules version but hubs 1-2 and the
+//!   first half of the leaves are held at rules 1 (`max_rules_version = 1`), which blocks activation. After those
+//!   nodes restart with the topology's maximum the network activates it within 10 s.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -14,10 +14,10 @@ use ircu3_harness::{ConvergedReport, NodeOverrides};
 use ircu3_scenarios::{Ctx, scenario};
 use ircu3_sim::workload::WorkloadConfig;
 
-/// The released rules version.
-const RELEASED: u16 = ircu3_core::rules::SUPPORTED_MAX_RULES;
+/// The rules version the held-back nodes advertise.
+const RELEASED: u16 = ircu3_core::rules::INITIAL_RULES;
 /// The next rules version, which every member of the topology may run.
-const NEXT: u16 = ircu3_core::rules::UNRELEASED_MAX_RULES;
+const NEXT: u16 = ircu3_core::rules::SUPPORTED_MAX_RULES;
 
 /// Activation budget after the last upgraded node is ready (spec: 10 s).
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(10);

@@ -469,14 +469,9 @@ fn check_ircu(seed: u64, what: &str, sides: &[State], merged: &State) {
 
 /// One branch per group: before the split some traffic everywhere, then traffic on every group while split,
 /// quiet, the side states, the heal, convergence and the IRCu check. Returns the trace hash.
+/// On rules 1 (`two_way_split_on_rules_2_heals_to_the_ircu_outcome` covers rules 2).
 fn split_and_heal(seed: u64, n: usize, groups: &[Vec<usize>], what: &str) -> [u8; 32] {
-    split_and_heal_at(
-        seed,
-        n,
-        groups,
-        what,
-        ircu3_core::rules::SUPPORTED_MAX_RULES,
-    )
+    split_and_heal_at(seed, n, groups, what, ircu3_core::rules::INITIAL_RULES)
 }
 
 /// [`split_and_heal`] with every node advertising rules version `rules`, which the network runs.
@@ -665,10 +660,11 @@ fn random_partitions_and_heals_converge() {
 
 /// The seed of `random_partitions_and_heals_converge` that hits the known base-conflict race
 /// (docs/known-issues.md): n2 and n3 fold n4's events into their base before an older, undelivered Partition of n1
-/// arrives at the heal, and repair it by rebuilding their history. Pinned so a change to it shows.
+/// arrives at the heal, and repair it by rebuilding their history. Pinned so a change to it shows, on rules 1 (where
+/// the seed was found: the `ActivateRules` of a network on rules 2 changes the run).
 #[test]
 fn random_partitions_seed_828_repairs_its_base_conflict_locally() {
-    let w = random_partitions_and_heals(828);
+    let w = random_partitions_and_heals_at(828, ircu3_core::rules::INITIAL_RULES);
     let s = w.snapshot("n2").expect("n2");
     assert_eq!(s.counters.base_conflicts, 1);
     assert!(s.counters.history_rebuilds >= 1);
@@ -677,9 +673,17 @@ fn random_partitions_seed_828_repairs_its_base_conflict_locally() {
 /// One run of `random_partitions_and_heals_converge`: 2-5 rounds of random partitions with traffic, a heal, and
 /// convergence.
 fn random_partitions_and_heals(seed: u64) -> World {
+    random_partitions_and_heals_at(seed, ircu3_core::rules::SUPPORTED_MAX_RULES)
+}
+
+/// [`random_partitions_and_heals`] with every node advertising rules up to `rules`.
+fn random_partitions_and_heals_at(seed: u64, rules: u16) -> World {
     let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0xf1a9);
     let n = rng.random_range(3..=5);
-    let mut w = world(seed, n);
+    let mut w = world_cfg(seed, n, |c| {
+        c.allow_unreleased_rules = rules > ircu3_core::rules::SUPPORTED_MAX_RULES;
+        c.max_rules_version = rules;
+    });
     let all = names(n);
     let mut traffic = Traffic::new(seed);
     for _ in 0..rng.random_range(2..=5) {
@@ -1029,7 +1033,8 @@ fn long_split_costs_nothing_for_the_far_side() {
 // cannot do as cheaply. What clients see of a split and its heal is checked here instead, with scripted IRC clients
 // on the world's servers, line by line.
 
-/// `n` fully meshed hubs n1..nN, with IRCu's head-in-sand defaults when `his`.
+/// `n` fully meshed hubs n1..nN, with IRCu's head-in-sand defaults when `his`, on rules 1 (where a channel created
+/// later in the same second loses at a heal, as the expected lines show).
 fn irc_world(seed: u64, n: usize, his: bool) -> World {
     let members: Vec<(String, ServerId)> = names(n)
         .into_iter()
@@ -1049,6 +1054,7 @@ fn irc_world(seed: u64, n: usize, his: bool) -> World {
             name: name.clone(),
             config: NodeConfig {
                 netsplit_delay_ms: Some(0),
+                max_rules_version: ircu3_core::rules::INITIAL_RULES,
                 ..NodeConfig::with_defaults(name, *id, net.clone())
             },
         })

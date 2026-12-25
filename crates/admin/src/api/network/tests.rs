@@ -67,7 +67,12 @@ async fn stub_post(hub: StubHub, headers: HeaderMap, body: axum::body::Bytes) ->
     }
     let sig = signed.signature_bytes().expect("signature");
     let current = hub.current();
-    if let Err(why) = netconfig::accepts_signed(current.as_ref(), &signed.config, &sig) {
+    if let Err(why) = netconfig::accepts_signed(
+        current.as_ref(),
+        &signed.config,
+        &sig,
+        ircu3_core::rules::INITIAL_RULES,
+    ) {
         return (
             StatusCode::CONFLICT,
             Json(json!({"accepted": false, "error": why.to_string()})),

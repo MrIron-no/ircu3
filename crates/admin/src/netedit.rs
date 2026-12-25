@@ -205,10 +205,11 @@ fn config_error(e: &anyhow::Error, offset: usize) -> (Option<usize>, String) {
     }
 }
 
-/// What `ircd network sign` would refuse in `config`: `NetConfig::check` and the member name checks.
-pub fn problems(config: &NetConfig) -> Vec<String> {
+/// What the network would refuse in `config`: `NetConfig::check_at` the network's `rules_version` and the member
+/// name checks (as `ircd network sign` refuses them).
+pub fn problems(config: &NetConfig, rules_version: u16) -> Vec<String> {
     let mut out = Vec::new();
-    if let Err(why) = config.check() {
+    if let Err(why) = config.check_at(rules_version) {
         out.push(why.to_string());
     }
     if let Err(why) = config.check_member_names() {
@@ -1257,7 +1258,7 @@ pub fn history(chain: &[ChainEntry]) -> Vec<HistoryEntry> {
 }
 
 /// The config of the entry `id` (hex): stored for a `signed` entry, recomputed for a `merged` one (by verifying the
-/// entry with its ancestors).
+/// entry with its ancestors, at the highest rules version this build applies).
 pub fn config_at(chain: &[ChainEntry], id: &str) -> Result<NetConfig, String> {
     let at = chain
         .iter()
@@ -1284,7 +1285,7 @@ pub fn config_at(chain: &[ChainEntry], id: &str) -> Result<NetConfig, String> {
         );
     }
     let sub: Vec<ChainEntry> = keep.into_iter().map(|i| chain[i].clone()).collect();
-    netconfig::verify_chain(&sub)
+    netconfig::verify_chain(&sub, ircu3_core::rules::SUPPORTED_MAX_RULES)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "empty chain".to_string())
 }

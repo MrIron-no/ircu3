@@ -1172,6 +1172,111 @@ fn opmode_world() -> State {
     s
 }
 
+/// From rules 2 (`rules::OPMODE_WITHOUT_CLASS_RULES`) a `user.opmode` grant may list no operator classes: the config
+/// is well formed and applies, and the service may set `+x` and take `+o` away but not give it (`OPMODE +o` finds no
+/// class). Below it such a config is refused, by the check and by `apply`.
+#[test]
+fn user_opmode_without_classes_from_rules_2() {
+    use ircu3_core::p10::UserOpMode;
+    use ircu3_core::rules;
+    assert_eq!(rules::OPMODE_WITHOUT_CLASS_RULES, 2);
+    assert!(!rules::opmode_without_class(1) && rules::opmode_without_class(2));
+    let mut c = config(2);
+    let x = c.services.iter_mut().find(|g| g.member == "s9").expect("x");
+    x.scopes = x.scopes.with(Scope::UserOpmode);
+    x.oper_classes.clear();
+    let why = "service with the user.opmode scope has no oper_classes";
+    assert_eq!(c.check(), Err(why), "check is at rules 1");
+    assert_eq!(c.check_at(1), Err(why));
+    assert_eq!(c.check_at(2), Ok(()));
+    let sig = c.sign(&SECRET);
+    assert_eq!(
+        netconfig::accepts_signed(None, &c, &sig, 1),
+        Err(netconfig::Rejection::Invalid(why))
+    );
+    assert_eq!(netconfig::accepts_signed(None, &c, &sig, 2), Ok(()));
+
+    // Rules 1: the config does not apply.
+    let mut one = base();
+    assert_eq!(one.rules_version, 1);
+    apply(&mut one, &signed(10, &c));
+    assert_eq!(one.network.as_ref().map(|n| n.version), Some(1));
+
+    // Rules 2: it applies, and its chain verifies at the state's rules version (not at rules 1).
+    let mut s = base();
+    s.rules_version = 2;
+    apply(&mut s, &signed(10, &c));
+    assert_eq!(s.network.as_ref().map(|n| n.version), Some(2));
+    assert!(s.chain_rooted_at(Some(netconfig::public_key(&SECRET))));
+    assert!(netconfig::verify_chain(&s.network_chain, 1).is_err());
+
+    let act = |wall: u64, mode| {
+        ev(
+            SVC,
+            wall,
+            None,
+            Payload::ServiceAct {
+                act: ServiceAct::UserOpMode {
+                    target: ALICE,
+                    mode,
+                    class: None,
+                },
+                by: None,
+            },
+        )
+    };
+    // +o: no class to give.
+    assert_eq!(
+        refused(&s, &act(20, UserOpMode::Oper)),
+        Some(Refusal::OperClass)
+    );
+    assert_eq!(Refusal::OperClass.to_string(), "operator class not granted");
+    let mut n = s.clone();
+    apply(&mut n, &act(20, UserOpMode::Oper));
+    assert_eq!(n, s, "a refused act changes nothing");
+    // +x for a user with an account.
+    apply(
+        &mut s,
+        &ev(
+            SVC,
+            21,
+            None,
+            Payload::UserAccount {
+                session: ALICE,
+                account: "alice".into(),
+                id: 1,
+                flags: None,
+            },
+        ),
+    );
+    assert_eq!(refused(&s, &act(22, UserOpMode::HideHost)), None);
+    apply(&mut s, &act(22, UserOpMode::HideHost));
+    assert!(s.users[&ALICE].umodes.hidden_host);
+    // -o removes an operator grant of any source.
+    let own = oper::OperGrant::Oper {
+        class: "admin".into(),
+        scope: None,
+        entry: "alice".into(),
+        node: ServerId(1),
+    };
+    apply(
+        &mut s,
+        &ev(
+            1,
+            23,
+            Some(ALICE),
+            Payload::UserMode {
+                session: ALICE,
+                changes: vec![UserModeChange::Oper { grant: own.clone() }],
+            },
+        ),
+    );
+    assert_eq!(s.users[&ALICE].oper, Some(own));
+    assert_eq!(refused(&s, &act(24, UserOpMode::Deoper)), None);
+    apply(&mut s, &act(24, UserOpMode::Deoper));
+    assert_eq!(s.users[&ALICE].oper, None);
+}
+
 /// The server-sourced user `OPMODE`: `+o` grants the grant's class as a service grant (an operator keeps its own),
 /// `-o` removes any grant, `+x` needs an account; refused without the scope, for the service's own pseudo-users, for
 /// P10 users and without a class. Another service's pseudo-user is an ordinary target.

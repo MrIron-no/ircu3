@@ -933,7 +933,7 @@ async fn a_crash_after_commit_is_an_ordinary_crash() {
 }
 
 /// A successor config below the advertised rules version is refused without `--allow-rules-downgrade`, below the
-/// active one even with it. The unreleased version stands in for a newer release (`allow_unreleased_rules`).
+/// active one even with it. Rules 1 stands in for the older release, the build's highest for the newer one.
 #[cfg(feature = "test-control")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rules_downgrade_is_refused_with_a_clear_message() {
@@ -941,10 +941,10 @@ async fn a_rules_downgrade_is_refused_with_a_clear_message() {
         return;
     }
     let (released, next) = (
+        ircu3_core::rules::INITIAL_RULES,
         ircu3_core::rules::SUPPORTED_MAX_RULES,
-        ircu3_core::rules::UNRELEASED_MAX_RULES,
     );
-    // hub1 supports the next version but hub2 only the released one: the released one runs, the next is advertised.
+    // hub1 supports the next version but hub2 only rules 1: rules 1 runs, the next is advertised.
     let mut net = Net::new("rules", true, &[next, released]);
     net.start(&[]);
     let hub1 = net.hub(0);

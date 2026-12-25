@@ -16,6 +16,9 @@ use ircu3_core::netconfig::{
 };
 use ircu3_core::state::{InvalidState, State};
 
+/// The rules version the tests check configs at.
+const R1: u16 = ircu3_core::rules::INITIAL_RULES;
+
 const ADMIN: [u8; 32] = [7; 32];
 const EVIL: [u8; 32] = [42; 32];
 
@@ -197,12 +200,12 @@ fn foreign_root_merged_over_the_pinned_chain_is_refused() {
         "the first entry is the admin's: a check of the first root alone passes"
     );
     assert_ne!(
-        netconfig::verify_chain(&chain),
+        netconfig::verify_chain(&chain, R1),
         Ok(Some(evil.clone())),
         "the attacker's config must not come out"
     );
     assert_eq!(
-        netconfig::verify_chain(&chain).map_err(|e| e.rejection),
+        netconfig::verify_chain(&chain, R1).map_err(|e| e.rejection),
         Err(Rejection::BadParent)
     );
     // The foreign root alone under the pinned key: refused at its index.
@@ -211,7 +214,7 @@ fn foreign_root_merged_over_the_pinned_chain_is_refused() {
         .position(|e| e.signed_config().is_some_and(|c| c.admin_key != pinned()))
         .expect("foreign root");
     assert_eq!(
-        netconfig::verify_chain_rooted(&chain[..=foreign_index], Some(pinned())),
+        netconfig::verify_chain_rooted(&chain[..=foreign_index], Some(pinned()), R1),
         Err(netconfig::ChainError {
             index: foreign_index,
             rejection: Rejection::WrongRoot,
@@ -230,19 +233,19 @@ fn foreign_root_merged_over_the_pinned_chain_is_refused() {
 fn rooted_verification_needs_the_pinned_key_on_every_root() {
     let s = honest();
     assert_eq!(
-        netconfig::verify_chain_rooted(&s.network_chain, Some(pinned())),
+        netconfig::verify_chain_rooted(&s.network_chain, Some(pinned()), R1),
         Ok(Some(legit(2)))
     );
     assert_eq!(
-        netconfig::verify_chain_rooted(&s.network_chain, None).map_err(|e| e.rejection),
+        netconfig::verify_chain_rooted(&s.network_chain, None, R1).map_err(|e| e.rejection),
         Err(Rejection::WrongRoot)
     );
     assert_eq!(
-        netconfig::verify_chain_rooted(&s.network_chain, Some(netconfig::public_key(&EVIL)))
+        netconfig::verify_chain_rooted(&s.network_chain, Some(netconfig::public_key(&EVIL)), R1)
             .map_err(|e| e.rejection),
         Err(Rejection::WrongRoot)
     );
-    assert_eq!(netconfig::verify_chain_rooted(&[], None), Ok(None));
+    assert_eq!(netconfig::verify_chain_rooted(&[], None, R1), Ok(None));
     assert!(s.chain_rooted_at(Some(pinned())));
     assert!(!s.chain_rooted_at(Some(netconfig::public_key(&EVIL))));
 }
@@ -263,7 +266,7 @@ fn merge_drops_a_side_chain_with_a_forged_entry() {
     assert_eq!(out.network, Some(legit(2)));
     assert_eq!(out.network_chain, honest.network_chain);
     assert_eq!(
-        netconfig::verify_chain_rooted(&out.network_chain, Some(pinned())),
+        netconfig::verify_chain_rooted(&out.network_chain, Some(pinned()), R1),
         Ok(out.network.clone())
     );
 }

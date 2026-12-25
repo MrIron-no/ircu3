@@ -248,7 +248,10 @@ mod tests {
         assert!(c.links.iter().all(|l| l.a != "leaf1" && l.b != "leaf1"));
         assert_eq!(c.check(), Ok(()));
         let sig = signed.signature_bytes().expect("hex");
-        assert_eq!(netconfig::accepts(None, c, &sig, 0), Ok(()));
+        assert_eq!(
+            netconfig::accepts(None, c, &sig, 0, ircu3_core::rules::INITIAL_RULES),
+            Ok(())
+        );
         assert_eq!(signed.signature.len(), 128);
     }
 
@@ -270,7 +273,10 @@ mod tests {
             .expect("signed");
         assert!(on.config.features.ban_exceptions);
         let sig = on.signature_bytes().expect("hex");
-        assert_eq!(netconfig::accepts(None, &on.config, &sig, 0), Ok(()));
+        assert_eq!(
+            netconfig::accepts(None, &on.config, &sig, 0, ircu3_core::rules::INITIAL_RULES),
+            Ok(())
+        );
         let v = serde_json::to_value(&on).expect("json");
         assert_eq!(v["config"]["features"]["ban_exceptions"], true);
     }
