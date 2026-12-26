@@ -3552,7 +3552,7 @@ fn p10_snapshot_join_keeps_a_folded_merge_against_a_late_rival() {
 /// that far).
 #[test]
 fn p10_random_link_run_regressions() {
-    let cases: [(u64, Mix, &str); 33] = [
+    let cases: [(u64, Mix, &str); 34] = [
         (
             233,
             Mix::Hard,
@@ -3717,6 +3717,12 @@ fn p10_random_link_run_regressions() {
             764,
             Mix::Moves,
             "snapshot join made a folded Merge lose to a rival the provider got late: snapshot_mismatches",
+        ),
+        (
+            1798169274,
+            Mix::Moves,
+            "new gateway opened right after a snapshot took it off the old gateway's branch, whose lease its \
+             echoes still held: two P10 links",
         ),
     ];
     let mut failed = Vec::new();

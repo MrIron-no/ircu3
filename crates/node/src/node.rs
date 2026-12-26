@@ -221,6 +221,11 @@ pub struct Node {
     /// The hub lease's end as last computed (`Node::note_hub_lease`): it lapsed if a later input comes after it.
     #[serde(default = "unknown_hub_lease_end")]
     hub_lease_until: u64,
+    /// When (monotonic ns) a snapshot last moved this node from one branch to another (`swap_log`). Its echoes on the
+    /// old branch may still hold a gateway there leased (`lease.rs`), which no `Partition` waited out: the P10 link
+    /// gate stays shut until that lease has certainly run out (`Node::p10_link_gate`).
+    #[serde(default)]
+    branch_moved_ns: Option<u64>,
     /// Per origin whose own `Partition` left this node out while this node's branch still has its server,
     /// its later events, held back from the log until this branch decides about that server (split-semantics.md
     /// "A split-off server's tail", `node/events.rs`).
@@ -551,6 +556,7 @@ impl Node {
             p10: p10::P10Book::default(),
             hub_lease_since: None,
             hub_lease_until: 0,
+            branch_moved_ns: None,
             split_tails: BTreeMap::new(),
             foreign_unacked: BTreeMap::new(),
             protocols: ProtocolRange::BUILD,

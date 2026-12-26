@@ -484,6 +484,12 @@ impl Node {
     /// Readmit bookkeeping are cleared.
     fn swap_log(&mut self, new: Log) {
         self.carried = sum_log_counters(self.carried, self.log.counters());
+        // A lease rests only on echoes given on the leased server's own branch (`lease::Echoes`). A log without a
+        // branch yet is a node that just started joining (the echoes of its old incarnation went with it,
+        // `lease::Echo::origin`) or one on a network that never split.
+        if self.log.branch_id().is_some() && self.log.branch_id() != new.branch_id() {
+            self.branch_moved_ns = Some(self.now.mono_ns);
+        }
         self.log = new;
         if self.final_events {
             self.out.push(Output::FinalReset {

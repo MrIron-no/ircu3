@@ -213,10 +213,31 @@ impl Node {
         {
             return P10LinkGate::CatchingUp;
         }
-        if !self.p10_handoff_done() {
+        if !self.p10_handoff_done() || self.p10_old_branch_leased(now) {
             return P10LinkGate::Handoff;
         }
         P10LinkGate::Open
+    }
+
+    /// A snapshot moved this node to another branch (`branch_moved_ns`) so recently that a gateway on the old branch
+    /// may still hold a lease on its echoes from there: the lease, the margin and the longest back-off a server
+    /// announces (its confirmations count from `base`, up to `(k - 1)` reachability timeouts after the echoed beacon,
+    /// `lease.rs`). The handoff fence cannot see this: such a gateway is outside the side, and the hubs of the side
+    /// that hold the move do not include this node. A `Partition` would have left the old branch no earlier than a
+    /// reachability timeout and `partition_settle_ms` after the last echo, past the lease.
+    fn p10_old_branch_leased(&self, now: Time) -> bool {
+        let Some(moved) = self.branch_moved_ns else {
+            return false;
+        };
+        let timeout_ns = self.cfg.reachability_timeout_ms.saturating_mul(1_000_000);
+        let stretch = crate::mesh::stretch(
+            self.cfg.beacon_idle_interval_ms,
+            self.cfg.heartbeat_interval_ms,
+        );
+        let hold_ns = (self.cfg.hydra_lease_ms + crate::lease::HYDRA_LEASE_MARGIN_MS)
+            .saturating_mul(1_000_000)
+            .saturating_add(timeout_ns.saturating_mul(stretch.saturating_sub(1)));
+        now.mono_ns < moved.saturating_add(hold_ns)
     }
 
     /// End of `handle`: on a gateway member, notes since when its hub lease has held without a lapse
