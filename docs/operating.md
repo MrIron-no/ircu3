@@ -1689,8 +1689,8 @@ The rules version names the replicated behaviour every member applies: the event
 member must apply the same rules, so a change to them is a new rules version that the network activates as a whole.
 A network starts on rules **1**, which holds everything the network replicates (channels and IRCu's merge rules,
 splits, the signed network config, Hydra and resume, IRCu parity with the operator commands and network-wide operator
-status, the P10 border, S-lines and service members). This build runs rules up to **2** and advertises 2
-(`max_rules_version` defaults to it).
+status, the P10 border, S-lines and service members). This build runs the released rules up to **2** and advertises
+2 (`max_rules_version` defaults to it); it also holds the unreleased rules 3 (below).
 
 Rules version **2** adds, on top of 1:
 
@@ -1707,6 +1707,14 @@ Rules version **2** adds, on top of 1:
   rules 1 lets the earlier one win alone;
 - a service grant with the `user.opmode` scope may list no `oper_classes`: the service then sets `+x` and takes
   `+o` away, but cannot give `+o`. On rules 1 a signed config with such a grant is refused.
+
+Rules version **3** is unreleased: this build applies it but advertises it only under the test-only
+`[test] allow_unreleased_rules`, so no production network activates it yet. It adds, on top of 2:
+
+- a service member's pseudo-user has no SILENCE cap: every change that applies is kept, past 25 entries and the
+  list's byte budget, as ircu2 checks those limits only for its own users and so not for a services server's (GNUWorld's
+  X). Every other user is capped as before. On rules 2 a pseudo-user's list is capped as every user's. Nothing
+  changes on the wire or in the state's encodings.
 
 On rules 1 servers of this build apply exactly as a rules-1 build does and create nothing a rules-1 build cannot
 read: no fingerprint event or op is sent, the timestamped modes are refused, a `user.opmode` grant without classes
@@ -1729,8 +1737,8 @@ link drops). Upgrade the **service members first**, then the leaves and hubs: se
 activation, so a service member still on a rules-1 build halts when the last hub advertises 2 and the network
 activates it. To upgrade without activating rules 2 yet, set `max_rules_version = 1` on at least one member that is
 not a service member and raise it later by a hot reload. `[test] allow_unreleased_rules` (test-control builds only)
-lets a server advertise a version past the released one, for testing the next version before its release; with no
-such version in this build it changes nothing.
+lets a server advertise a version past the released one (rules 3 in this build), for testing the next version
+before its release.
 
 ## Upgrading
 

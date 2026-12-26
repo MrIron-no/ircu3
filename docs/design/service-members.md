@@ -69,6 +69,13 @@ binary encoding.
 A pseudo-user acting as an ordinary user under IRCu's rules needs **no scope** (join, part, invite, away, SILENCE,
 realname, quit; `MODE`/`KICK`/`TOPIC` as a channel operator it really is). A scope is authority beyond that.
 
+A pseudo-user's SILENCE list has no entry or length cap from rules 3 (`rules::SERVICE_SILENCE_UNCAPPED_RULES`,
+unreleased): `UserSilence` keeps every change that applies (`silence::update_remote`), past `MAXSILES` (25) entries
+and the byte budget, as ircu2's `forward_silences` checks those limits only for its own users (`m_silence.c`
+128-170) and so never for a services server's. A service can thus silence many flooders at once; the silence is
+enforced at each flooder's own server, which drops its messages to the pseudo-user. Below rules 3 the list is capped
+as every user's.
+
 A channel a pseudo-user creates by joining it gives it ops, as a services server's `CREATE` does over P10 (ircu2
 `m_create.c`: the creator joins as a channel operator).
 

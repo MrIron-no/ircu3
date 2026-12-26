@@ -86,6 +86,9 @@ this release speaks mesh protocols 2 and 3.
   rules 2 by itself once every member advertises it, and never goes back; upgrade service members before hubs, as a
   service member on a rules-1 build halts when the network activates rules 2, and keep `max_rules_version = 1` on a
   member to hold the network on rules 1.
+- Rules version 3, unreleased (advertised only under the test-only `allow_unreleased_rules`): a service member's
+  pseudo-user has no SILENCE entry or length cap, as ircu2 checks `MAXSILES` and the byte budget only for its own
+  users, so a services server's X can silence many flooders at once. Below rules 3 its list is capped as every user's.
 - The P10 gateway sends a channel timestamp the mesh lowered outside a net junction (a heal without a netjoin, a
   service's `MODE` with an older timestamp) as a `MODE` carrying it, with every change explicit, instead of a `BURST`,
   which made ircu2 wipe the channel's modes and status.

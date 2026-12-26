@@ -3021,3 +3021,110 @@ fn a_service_mode_with_an_older_ts_takes_it_without_a_wipe() {
         Some("service: not a service payload")
     );
 }
+
+/// [`node_config`] advertising the unreleased rules (`allow_unreleased_rules`).
+fn unreleased_config(name: &str, id: u32) -> NodeConfig {
+    let mut config = node_config(name, id);
+    config.allow_unreleased_rules = true;
+    config.max_rules_version = ircu3_core::rules::UNRELEASED_MAX_RULES;
+    config
+}
+
+/// [`unreleased_config`], but h3 is held at the released rules.
+fn unreleased_but_h3_config(name: &str, id: u32) -> NodeConfig {
+    if name == "h3" {
+        node_config(name, id)
+    } else {
+        unreleased_config(name, id)
+    }
+}
+
+/// X silences more senders at once than `MAXSILES` allows a user, as ircu2 lets a services server's user do
+/// (`forward_silences` checks the limits only `if (MyUser(sptr))`): from rules 3 every node keeps all of X's entries,
+/// and a sender silenced past the 25th entry has its message dropped at its own server (X's service never sees it),
+/// while an unsilenced sender's message is answered. With h3 held at rules 2 the network stays at rules 2 and X's
+/// list is capped at 25, so that sender is answered.
+#[test]
+fn a_pseudo_user_silences_more_senders_than_maxsiles_from_rules_3() {
+    use ircu3_core::event::SilenceChange;
+    use ircu3_core::rules;
+    assert_eq!(rules::SERVICE_SILENCE_UNCAPPED_RULES, 3);
+    let flooders = rules::MAX_SILENCE + 5;
+    let late = format!("flood{}", flooders - 1);
+    for seed in seed_range_capped(3) {
+        for want in [3, 2] {
+            let config: fn(&str, u32) -> NodeConfig = if want == 3 {
+                unreleased_config
+            } else {
+                unreleased_but_h3_config
+            };
+            let mut w = world_configured(
+                seed,
+                WorldOptions::default(),
+                Vec::new(),
+                default_grants(),
+                None,
+                config,
+            );
+            for n in HUBS {
+                let st = w.server(n).expect("hub").state();
+                assert_eq!(st.rules_version, want, "seed {seed}: {n}");
+            }
+            w.attach_fake_service(
+                "x",
+                FakeService {
+                    echo: true,
+                    ..FakeService::default()
+                },
+            );
+            let r = introduce_x(&mut w);
+            w.run_for_ms(1_000);
+            assert!(confirmed(&w, r), "seed {seed}");
+            let changes: Vec<SilenceChange> = (0..flooders)
+                .map(|i| SilenceChange {
+                    mask: format!("flood{i}!*@*"),
+                    on: true,
+                })
+                .collect();
+            let r = w
+                .inject(
+                    "x",
+                    InjectOp::Silence {
+                        session: X,
+                        changes,
+                    },
+                )
+                .expect("x");
+            w.run_for_ms(1_000);
+            assert!(confirmed(&w, r), "seed {seed}: {:?}", w.inject_outcome(r));
+            let held = if want == 3 {
+                flooders
+            } else {
+                rules::MAX_SILENCE
+            };
+            for n in ["h1", "h2", "h3", "x"] {
+                let st = w.server(n).expect("alive").state();
+                assert_eq!(st.users[&X].silence.len(), held, "seed {seed}: {n}");
+            }
+
+            let (f, _) = client(&mut w, "h2", &late, "10.2.2.3");
+            let (a, _) = client(&mut w, "h2", "alice", "10.2.2.2");
+            let lines = ask(&mut w, a, "PRIVMSG X :hello");
+            assert!(
+                has(&lines, "NOTICE alice :echo: hello"),
+                "seed {seed}: {lines:?}"
+            );
+            let lines = ask(&mut w, f, "PRIVMSG X :spam");
+            let seen = w.service_events("x").iter().any(
+                |e| matches!(e, ServiceEvent::Message { message, .. } if message.text == "spam"),
+            );
+            if want == 3 {
+                assert!(lines.is_empty(), "seed {seed}: {lines:?}");
+                assert!(!seen, "seed {seed}: dropped at h2");
+            } else {
+                assert!(has(&lines, "echo: spam"), "seed {seed}: {lines:?}");
+                assert!(seen, "seed {seed}");
+            }
+        }
+    }
+}

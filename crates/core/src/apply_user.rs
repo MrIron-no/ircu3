@@ -339,10 +339,28 @@ pub(crate) fn account(
 /// `UserSilence`: IRCu's `forward_silences` for the user (`m_silence.c` 117-218, [`crate::silence::update`]): each
 /// change through `apply_ban` (an addition covered by an entry is dropped, entries it covers go; a removal takes
 /// every entry it covers; `~` marks an exception), additions past [`rules::MAX_SILENCE`] entries or
-/// [`crate::silence::MAX_SILENCE_LENGTH`] bytes refused.
+/// [`crate::silence::MAX_SILENCE_LENGTH`] bytes refused. From [`rules::SERVICE_SILENCE_UNCAPPED_RULES`] a service
+/// member's pseudo-user has no limits ([`crate::silence::update_remote`]), as ircu2 checks them only for its own users.
 pub(crate) fn silence(state: &mut State, session: SessionId, changes: &[SilenceChange]) {
+    let uncapped = silence_uncapped(state, session);
     let Some(user) = state.users.get_mut(&session) else {
         return;
     };
-    user.silence = crate::silence::update(&user.silence, changes).list;
+    user.silence = if uncapped {
+        crate::silence::update_remote(&user.silence, changes).list
+    } else {
+        crate::silence::update(&user.silence, changes).list
+    };
+}
+
+/// `session`'s SILENCE list has no limits at `state`'s rules version: it is a service member's pseudo-user and the
+/// network runs [`rules::SERVICE_SILENCE_UNCAPPED_RULES`].
+pub(crate) fn silence_uncapped(state: &State, session: SessionId) -> bool {
+    rules::service_silence_uncapped(state.rules_version)
+        && state.users.get(&session).is_some_and(|u| {
+            state
+                .network
+                .as_ref()
+                .is_some_and(|n| crate::service::is_service(n, u.owner.server))
+        })
 }

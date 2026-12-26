@@ -18,8 +18,8 @@ pub const SUPPORTED_MAX_RULES: u16 = 2;
 /// Highest rules version a node may advertise under the test-only `NodeConfig::allow_unreleased_rules`. A semantic
 /// change to `apply` gets a version above [`SUPPORTED_MAX_RULES`] here, gated on `state.rules_version`, and is
 /// released by raising [`SUPPORTED_MAX_RULES`] to it. Equal to [`SUPPORTED_MAX_RULES`] while no such change is
-/// pending.
-pub const UNRELEASED_MAX_RULES: u16 = 2;
+/// pending. Rules 3 holds [`SERVICE_SILENCE_UNCAPPED_RULES`].
+pub const UNRELEASED_MAX_RULES: u16 = 3;
 const _: () = assert!(INITIAL_RULES <= SUPPORTED_MAX_RULES);
 const _: () = assert!(SUPPORTED_MAX_RULES <= UNRELEASED_MAX_RULES);
 /// From this rules version users carry their TLS client certificate fingerprint ([`State::tls_fingerprints`]):
@@ -40,10 +40,16 @@ pub const CHANNEL_TS_SECONDS_RULES: u16 = 2;
 /// ([`crate::service::check_all`]): the service may then set `+x` and take `+o` away, but never give it
 /// (`OPMODE +o` finds no class to grant). Below it a network config with such a grant is not well formed.
 pub const OPMODE_WITHOUT_CLASS_RULES: u16 = 2;
+/// From this rules version a service member's pseudo-user keeps every SILENCE change that applies
+/// ([`crate::silence::update_remote`]): ircu2's `forward_silences` checks [`MAX_SILENCE`] and the byte budget only for
+/// its own users (`MyUser(sptr)`, `m_silence.c` 128-170), so a services server's users have no cap. Below it a
+/// pseudo-user's list is capped as every user's ([`crate::silence::update`]).
+pub const SERVICE_SILENCE_UNCAPPED_RULES: u16 = 3;
 const _: () = assert!(TLS_FINGERPRINT_RULES <= UNRELEASED_MAX_RULES);
 const _: () = assert!(MODE_TS_RULES <= UNRELEASED_MAX_RULES);
 const _: () = assert!(CHANNEL_TS_SECONDS_RULES <= UNRELEASED_MAX_RULES);
 const _: () = assert!(OPMODE_WITHOUT_CLASS_RULES <= UNRELEASED_MAX_RULES);
+const _: () = assert!(SERVICE_SILENCE_UNCAPPED_RULES <= UNRELEASED_MAX_RULES);
 
 /// Users carry their TLS certificate fingerprint at `state`'s rules version ([`TLS_FINGERPRINT_RULES`]).
 pub fn tls_fingerprints(state: &State) -> bool {
@@ -65,6 +71,12 @@ pub fn channel_ts_in_seconds(rules_version: u16) -> bool {
 /// ([`OPMODE_WITHOUT_CLASS_RULES`]).
 pub fn opmode_without_class(rules_version: u16) -> bool {
     rules_version >= OPMODE_WITHOUT_CLASS_RULES
+}
+
+/// A service member's pseudo-user has no SILENCE cap at rules version `rules_version`
+/// ([`SERVICE_SILENCE_UNCAPPED_RULES`]).
+pub fn service_silence_uncapped(rules_version: u16) -> bool {
+    rules_version >= SERVICE_SILENCE_UNCAPPED_RULES
 }
 
 /// A TLS client certificate fingerprint as ircu2 keeps one (`cli_tls_fingerprint`, written by `tls_openssl.c` with
@@ -990,7 +1002,8 @@ mod tests {
     fn rules_constants() {
         assert_eq!(INITIAL_RULES, 1);
         assert_eq!(SUPPORTED_MAX_RULES, 2);
-        assert_eq!(UNRELEASED_MAX_RULES, 2);
+        assert_eq!(UNRELEASED_MAX_RULES, 3);
+        assert_eq!(SERVICE_SILENCE_UNCAPPED_RULES, 3);
         assert_eq!(MAX_HYDRA_STANDBYS, 3);
         assert_eq!(MAX_HYDRA_SESSIONS_PER_ACCOUNT, 5);
         assert_eq!(PARTITION_SETTLE_MS, 2000);

@@ -2489,3 +2489,79 @@ fn service_mode_ts_needs_the_scope_and_rules_2() {
         assert_eq!(t.channels["#old"].created, s.channels["#old"].created);
     }
 }
+
+fn silence_of(server: u32, wall: u64, session: SessionId, masks: &[String], on: bool) -> Event {
+    use ircu3_core::event::SilenceChange;
+    ev(
+        server,
+        wall,
+        Some(session),
+        Payload::UserSilence {
+            session,
+            changes: masks
+                .iter()
+                .map(|mask| SilenceChange {
+                    mask: mask.clone(),
+                    on,
+                })
+                .collect(),
+        },
+    )
+}
+
+/// A service pseudo-user's SILENCE list has no entry or byte cap from `SERVICE_SILENCE_UNCAPPED_RULES`: ircu2's
+/// `forward_silences` checks the limits only for its own users (`m_silence.c` 128-170), so a services server's users
+/// have none. Below it, and for every other user at any rules version, the limits hold.
+#[test]
+fn pseudo_user_silence_is_uncapped_from_rules_3() {
+    use ircu3_core::rules;
+    use ircu3_core::silence::MAX_SILENCE_LENGTH;
+    assert_eq!(rules::SERVICE_SILENCE_UNCAPPED_RULES, 3);
+    assert!(!rules::service_silence_uncapped(2) && rules::service_silence_uncapped(3));
+    let many = rules::MAX_SILENCE + 15;
+    let masks: Vec<String> = (0..many).map(|i| format!("*!*@flood{i}.example")).collect();
+    let after = |version: u16, server: u32, session: SessionId| {
+        let mut s = base();
+        apply(&mut s, &ev(1, 10, None, Payload::ActivateRules { version }));
+        assert_eq!(s.rules_version, version);
+        let e = silence_of(server, 20, session, &masks, true);
+        assert_eq!(refused(&s, &e), None);
+        apply(&mut s, &e);
+        s
+    };
+    // Rules 2: X is capped as any user.
+    assert_eq!(
+        after(2, SVC, XUSER).users[&XUSER].silence.len(),
+        rules::MAX_SILENCE
+    );
+    // Rules 3: X holds every entry; alice (a node's user) is still capped.
+    assert_eq!(after(3, SVC, XUSER).users[&XUSER].silence, masks);
+    assert_eq!(
+        after(3, 1, ALICE).users[&ALICE].silence.len(),
+        rules::MAX_SILENCE
+    );
+
+    // Nor is X's list held to the byte budget; apply_ban still drops covered entries, and removals apply.
+    let long: Vec<String> = (0..rules::MAX_SILENCE * 3)
+        .map(|i| format!("*!*@{}{i}.example", "h".repeat(60)))
+        .collect();
+    let mut s = after(3, SVC, XUSER);
+    apply(&mut s, &silence_of(SVC, 21, XUSER, &long, true));
+    let list = &s.users[&XUSER].silence;
+    assert_eq!(list.len(), many + long.len());
+    assert!(list.iter().map(String::len).sum::<usize>() > MAX_SILENCE_LENGTH);
+    apply(
+        &mut s,
+        &silence_of(SVC, 22, XUSER, &["*!*@flood*".into()], true),
+    );
+    assert_eq!(
+        s.users[&XUSER].silence.len(),
+        long.len() + 1,
+        "covered entries go"
+    );
+    apply(
+        &mut s,
+        &silence_of(SVC, 23, XUSER, &["*!*@*".into()], false),
+    );
+    assert!(s.users[&XUSER].silence.is_empty());
+}
