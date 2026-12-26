@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ircu3_core::event::Event;
+use ircu3_core::event::{Event, Payload};
 use ircu3_core::ids::{OriginId, ServerId};
 use ircu3_core::log::{InsertOutcome, LoadError, Log};
 use ircu3_core::netconfig;
@@ -447,6 +447,14 @@ pub(crate) fn rooted_at(state: &State, pinned: Option<[u8; 32]>) -> bool {
 /// have a gap above `new`'s coverage (its events were folded and dropped here, never archived)
 /// stops at the gap; delivery re-requests the rest from peers, as for any lagging origin.
 ///
+/// A `Merge` is the exception: it goes in behind a gap as well, as on receipt (`node/events.rs`: a Merge goes to the
+/// log at once, whatever its origin's events before it). A node that joins by snapshot while the leader takes it in
+/// with a growth checkpoint can hold that checkpoint without the leader's event before it (the Merge went to its log
+/// ahead of the gap, and the snapshot it loaded was taken before both). Left out, the checkpoint was lost for good:
+/// its cut subsumes the gap, so the event before it is never sent again once the checkpoint is final (every peer
+/// pruned it), and the node, never taken in, was stranded outside the side and had to adopt a snapshot. What the
+/// Merge subsumes counts as held from then on.
+///
 /// Any insert outcome other than placed, held, unplaced or duplicate fails the re-entry: the
 /// snapshot contradicts events this node holds. On success, returns how many events were
 /// skipped behind such a gap (the node counts them as `reentry_skipped`).
@@ -461,8 +469,13 @@ pub(crate) fn reenter(
         if new.contains(origin, seq) {
             continue;
         }
-        let top = held.entry(origin).or_insert(0);
-        if seq != *top + 1 {
+        let top = held.get(&origin).copied().unwrap_or(0);
+        if seq <= top {
+            // Covered by what a Merge re-entered earlier subsumes.
+            continue;
+        }
+        let merge = matches!(e.payload, Payload::Merge { .. });
+        if seq != top + 1 && !merge {
             skipped += 1;
             continue;
         }
@@ -471,7 +484,16 @@ pub(crate) fn reenter(
             | InsertOutcome::Rewound { .. }
             | InsertOutcome::Held
             | InsertOutcome::Unplaced
-            | InsertOutcome::Foreign => *top = seq,
+            | InsertOutcome::Foreign => {
+                if merge {
+                    for (o, s) in new.held_seq_vector() {
+                        let t = held.entry(o).or_insert(0);
+                        *t = (*t).max(s);
+                    }
+                } else {
+                    held.insert(origin, seq);
+                }
+            }
             InsertOutcome::Duplicate => {}
             outcome => return Err(LoadFailure::Reentry(origin, seq, outcome)),
         }
@@ -1147,6 +1169,21 @@ mod tests {
             twin.insert(e);
         }
         assert_eq!(new.hash(), twin.hash());
+    }
+
+    /// A Merge goes in behind its origin's gap, as on receipt; the origin's other events after the gap still wait.
+    #[test]
+    fn reentry_takes_a_merge_in_behind_a_gap() {
+        let mut new = Log::new(State::new());
+        new.insert(ev(o(1), 1, 10));
+        let mut merge = ev(o(1), 3, 30);
+        merge.payload = Payload::Merge { sides: Vec::new() };
+        // hub1's 2 is missing: its Merge at 3 goes in, its 4 is skipped behind the gap.
+        let old = vec![ev(o(1), 4, 40), merge];
+        assert_eq!(reenter(&mut new, old), Ok(1));
+        assert!(new.contains(o(1), 3));
+        assert!(!new.contains(o(1), 2));
+        assert!(!new.contains(o(1), 4));
     }
 
     #[test]

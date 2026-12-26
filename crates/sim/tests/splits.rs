@@ -710,45 +710,75 @@ fn random_partitions_and_heals_at(seed: u64, rules: u16) -> World {
 #[test]
 fn a_restarted_node_joins_from_the_latest_checkpoint() {
     for seed in seeds() {
-        let mut w = world_cfg(seed, 4, |c| c.checkpoint_interval_ms = 10_000);
-        let all = names(4);
-        let mut traffic = Traffic::new(seed);
-        traffic.run(&mut w, &all, 20, 20_000);
-        let cfg = w.node("n4").expect("alive").config().clone();
-        w.kill("n4");
-        let rest = all[..3].to_vec();
-        traffic.run(&mut w, &rest, 30, 40_000);
-        for n in &rest {
-            let node = w.node(n).expect("alive");
-            assert_eq!(
-                node.branch_side().map(BTreeSet::len),
-                Some(3),
-                "seed {seed}: {n}"
-            );
-        }
-        // Let the latest checkpoint settle; each of them pruned the history the restarted node would need.
-        w.run_for_ms(5_000);
-        for n in &rest {
-            let c = w.snapshot(n).expect("alive").counters;
-            assert!(c.merges_applied >= 2, "seed {seed}: {n}: {c:?}");
-        }
-        w.restart("n4", cfg);
-        traffic.run(&mut w, &all, 20, 10_000);
-        converge(&mut w, seed, "snapshot join");
-        let s = w.snapshot("n4").expect("alive");
-        assert_eq!(
-            s.counters.snapshot_joins, 1,
-            "seed {seed}: {:?}",
-            s.counters
+        restarted_node_joins_from_the_latest_checkpoint(
+            seed,
+            ircu3_core::rules::SUPPORTED_MAX_RULES,
         );
-        assert_eq!((s.counters.adoptions, s.counters.snapshots_loaded), (0, 0));
-        for n in &all {
-            assert_eq!(
-                w.node(n).expect("alive").branch_side().map(BTreeSet::len),
-                Some(4),
-                "seed {seed}: {n} not back to the whole side"
-            );
-        }
+    }
+}
+
+/// Regression (found by a `SIM_SEEDS=10000` sweep, on rules 1): the leader's growth checkpoint reached n4 while it
+/// joined, ahead of the leader's event before it, and the snapshot n4 loaded was taken before both. Re-entry left the
+/// checkpoint out behind that gap, no peer could send the gap again once the checkpoint was final, and n4, never taken
+/// in, was stranded outside the side and adopted a snapshot. Re-entry now takes a Merge in behind a gap, as receipt
+/// does.
+#[test]
+fn a_restarted_node_keeps_the_growth_checkpoint_it_got_while_joining() {
+    restarted_node_joins_from_the_latest_checkpoint(
+        1_798_174_852,
+        ircu3_core::rules::INITIAL_RULES,
+    );
+}
+
+/// [`a_restarted_node_joins_from_the_latest_checkpoint`] for one seed, every node advertising rules up to `rules`.
+fn restarted_node_joins_from_the_latest_checkpoint(seed: u64, rules: u16) {
+    let mut w = world_cfg(seed, 4, |c| {
+        c.checkpoint_interval_ms = 10_000;
+        c.allow_unreleased_rules = rules > ircu3_core::rules::SUPPORTED_MAX_RULES;
+        c.max_rules_version = rules;
+    });
+    let all = names(4);
+    let mut traffic = Traffic::new(seed);
+    traffic.run(&mut w, &all, 20, 20_000);
+    let cfg = w.node("n4").expect("alive").config().clone();
+    w.kill("n4");
+    let rest = all[..3].to_vec();
+    traffic.run(&mut w, &rest, 30, 40_000);
+    for n in &rest {
+        let node = w.node(n).expect("alive");
+        assert_eq!(
+            node.branch_side().map(BTreeSet::len),
+            Some(3),
+            "seed {seed}: {n}"
+        );
+    }
+    // Let the latest checkpoint settle; each of them pruned the history the restarted node would need.
+    w.run_for_ms(5_000);
+    for n in &rest {
+        let c = w.snapshot(n).expect("alive").counters;
+        assert!(c.merges_applied >= 2, "seed {seed}: {n}: {c:?}");
+    }
+    w.restart("n4", cfg);
+    traffic.run(&mut w, &all, 20, 10_000);
+    converge(&mut w, seed, "snapshot join");
+    let s = w.snapshot("n4").expect("alive");
+    assert_eq!(
+        s.counters.snapshot_joins, 1,
+        "seed {seed}: {:?}",
+        s.counters
+    );
+    assert_eq!(
+        (s.counters.adoptions, s.counters.snapshots_loaded),
+        (0, 0),
+        "seed {seed}: {:?}",
+        s.counters
+    );
+    for n in &all {
+        assert_eq!(
+            w.node(n).expect("alive").branch_side().map(BTreeSet::len),
+            Some(4),
+            "seed {seed}: {n} not back to the whole side"
+        );
     }
 }
 
