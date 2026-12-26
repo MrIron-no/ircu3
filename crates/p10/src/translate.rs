@@ -180,7 +180,8 @@ pub struct Translator {
 /// peer has certainly taken: P10 links are FIFO both ways, so once the peer answers a `PING` we sent after a line
 /// (`ms_ping` answers at once, `ircd/m_ping.c`), every line it sends from then on was sent after it took that line.
 /// [`left_to_ours`] uses it to tell a channel the peer certainly kept from one it may have destroyed before our
-/// members' lines reached it.
+/// members' lines reached it. Our users' channel changes are fenced too, for a peer that removes the user before it
+/// reads them ([`Translator::take_back_crossed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinFence {
     /// Lines sent on the link so far.
@@ -192,6 +193,11 @@ pub struct JoinFence {
     taken: u64,
     /// The `PING` in flight: its origin token and the number of the last line sent before it.
     ping: Option<(String, u64)>,
+    /// Our users' lines that change a channel (`MODE`, `OPMODE`, `KICK`, `TOPIC`) the peer may not have taken: the
+    /// number of each, its source and its wire form. If the peer removes the user first, it drops them
+    /// ([`Translator::take_back_crossed`]).
+    #[serde(default)]
+    acts: Vec<(u64, ClientNumeric, String)>,
 }
 
 impl JoinFence {
@@ -339,13 +345,44 @@ impl Translator {
         for k in keys {
             f.joined.insert(k, f.sent);
         }
+        if let Some(Source::User(u)) = m.source
+            && mirror.is_ours(u)
+            && matches!(
+                m.body,
+                Body::Mode { .. } | Body::Opmode { .. } | Body::Kick { .. } | Body::Topic { .. }
+            )
+            && let Ok(line) = crate::render::to_wire(m)
+        {
+            f.acts.push((f.sent, u, line));
+        }
+        // A user of ours the view no longer holds left by a line of ours (its `QUIT`), which the peer reads after
+        // everything we sent before it.
+        f.acts.retain(|(_, u, _)| mirror.users.contains_key(u));
+    }
+
+    /// After a line of the peer: the lines of ours from users of ours it removed (a `KILL`, a nick collision) that it
+    /// may not have taken when it did. ircu2 drops a line whose source it no longer knows, so each is taken back in
+    /// the view ([`Mirror::take_back`]), newest first, for the next diff to send again what the mesh holds. True if
+    /// any was.
+    pub fn take_back_crossed(&mut self, mirror: &mut Mirror) -> bool {
+        let f = &mut self.fence;
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut f.acts)
+            .into_iter()
+            .partition(|(_, u, _)| !mirror.users.contains_key(u));
+        f.acts = kept;
+        for (_, _, line) in gone.iter().rev() {
+            if let Ok(m) = crate::parse::parse_server(line.as_bytes()) {
+                mirror.take_back(&m);
+            }
+        }
+        !gone.is_empty()
     }
 
     /// The origin token of a fence `PING` to send now, if one is wanted: lines of ours that put our users on
-    /// channels are not known to be taken and no fence is in flight. `now_ms` makes the token unique per link.
+    /// channels, or our users' channel changes, are not known to be taken and no fence is in flight. `now_ms` makes the token unique per link.
     pub fn fence_ping(&mut self, now_ms: u64) -> Option<String> {
         let f = &mut self.fence;
-        if f.ping.is_some() || f.joined.values().all(|n| *n <= f.taken) {
+        if f.ping.is_some() || (f.acts.is_empty() && f.joined.values().all(|n| *n <= f.taken)) {
             return None;
         }
         let token = format!("!{now_ms}.{}", f.sent);
@@ -363,6 +400,7 @@ impl Translator {
             f.ping = None;
             let taken = f.taken;
             f.joined.retain(|_, n| *n > taken);
+            f.acts.retain(|(n, _, _)| *n > taken);
         }
     }
 

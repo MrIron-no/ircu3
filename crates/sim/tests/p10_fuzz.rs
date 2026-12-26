@@ -2449,6 +2449,54 @@ fn p10_fuzz_seed_1798175827_part_all_leaves_a_channel_to_ours() {
     );
 }
 
+/// Seed 1798174241: a mesh user creates `#b`, takes the nick `ann` and sets `+m`, while the gateway is stalled; the
+/// tree meanwhile kills it for an older `ann` of its own. The `MODE` reached the tree after the kill, from a source it
+/// no longer knew, and was dropped, while the peer's view had taken it: the tree kept `#b` without `+m`. The view now
+/// takes back such lines when the peer removes their user before a fence shows them taken, and the diff sends the
+/// mode again from our server (seed 1798172070 was the same with a ban).
+#[test]
+fn p10_fuzz_seed_1798174241_mode_crossing_a_collision_kill() {
+    let mode = |add, letter, arg| DrawnMode { add, letter, arg };
+    regression(
+        1798174241,
+        &[
+            Op::Connect {
+                node: 147,
+                nick: 228,
+            },
+            Op::Line {
+                client: 89,
+                line: MeshLine::Join(184),
+            },
+            Op::Line {
+                client: 172,
+                line: MeshLine::Nick(70),
+            },
+            Op::P10Join {
+                user: 233,
+                chan: 31,
+            },
+            Op::Line {
+                client: 161,
+                line: MeshLine::Mode {
+                    chan: 148,
+                    modes: vec![mode(true, 'm', 7)],
+                },
+            },
+            Op::GatewayStall,
+            Op::Wait(245),
+            Op::P10User {
+                leaf: false,
+                nick: 90,
+                older: 125,
+                account: false,
+                umodes: 97,
+            },
+            Op::Settle,
+        ],
+    );
+}
+
 fn flag_of(c: char) -> Option<ChanFlag> {
     Some(match c {
         'i' => ChanFlag::InviteOnly,

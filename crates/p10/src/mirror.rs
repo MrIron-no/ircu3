@@ -1368,6 +1368,46 @@ impl Mirror {
         apply_changes(chan, changes);
     }
 
+    /// Takes back a channel change of ours (`MODE`, `OPMODE`, `KICK`, `TOPIC` from one of our users) that the peer
+    /// may have dropped: it removed the user (a `KILL`, a nick collision) perhaps before it read the line, and a
+    /// server drops a line from a source it no longer knows (`parse_server`, `ircd/parse.c`). The view then claims
+    /// the opposite of each change (a flag, ban, key, limit or status removed if the line set it, set if the line
+    /// removed it; the kicked member back; no topic), so the next diff sends what the mesh holds: lines that change
+    /// nothing where the peer did take the line.
+    pub fn take_back(&mut self, m: &Message) {
+        match &m.body {
+            Body::Mode {
+                channel, changes, ..
+            }
+            | Body::Opmode { channel, changes } => {
+                let Some(chan) = self.channels.get_mut(&casefold_rfc1459(channel)) else {
+                    return;
+                };
+                for c in changes.iter().rev() {
+                    take_back_change(chan, c);
+                }
+            }
+            Body::Kick {
+                channel, target, ..
+            } => {
+                if !self.users.contains_key(target) {
+                    return;
+                }
+                if let Some(chan) = self.channels.get_mut(&casefold_rfc1459(channel)) {
+                    chan.zombies.remove(target);
+                    chan.zombie_ops.remove(target);
+                    chan.members.entry(*target).or_default();
+                }
+            }
+            Body::Topic { channel, .. } => {
+                if let Some(chan) = self.channels.get_mut(&casefold_rfc1459(channel)) {
+                    chan.topic = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `do_clearmode` (`ircd/m_clearmode.c`): removes every listed mode.
     fn apply_clearmode(&mut self, channel: &str, letters: &str) {
         let Some(c) = self.channels.get_mut(&casefold_rfc1459(channel)) else {
@@ -1388,6 +1428,45 @@ impl Mirror {
                 f => {
                     c.modes.flags.remove(&f);
                 }
+            }
+        }
+    }
+}
+
+/// The opposite of one change ([`Mirror::take_back`]). A limit the line removed comes back as 0, which no channel
+/// holds (ircu2 refuses `+l 0`), so the diff sends the mesh's limit, or its absence, whatever the peer had.
+fn take_back_change(chan: &mut MChannel, c: &ChanModeChange) {
+    match &c.mode {
+        ChanMode::Flag(f) => {
+            if c.add {
+                chan.modes.flags.remove(f);
+            } else {
+                chan.modes.flags.insert(*f);
+            }
+        }
+        ChanMode::Limit(_) => chan.modes.limit = (!c.add).then_some(0),
+        ChanMode::Key(k) => chan.modes.key = (!c.add).then(|| k.clone()),
+        ChanMode::Apass(k) => chan.modes.apass = (!c.add).then(|| k.clone()),
+        ChanMode::Upass(k) => chan.modes.upass = (!c.add).then(|| k.clone()),
+        ChanMode::Ban(b) => {
+            let fb = casefold_rfc1459(b);
+            let at = chan.bans.iter().position(|x| casefold_rfc1459(x) == fb);
+            match (c.add, at) {
+                (true, Some(i)) => {
+                    chan.bans.remove(i);
+                }
+                (false, None) if chan.bans.len() < MAX_BANS => chan.bans.push(b.clone()),
+                _ => {}
+            }
+        }
+        ChanMode::Op(n, level) => {
+            if let Some(m) = chan.members.get_mut(n) {
+                m.op = (!c.add).then(|| level.unwrap_or(MAX_OPLEVEL));
+            }
+        }
+        ChanMode::Voice(n) => {
+            if let Some(m) = chan.members.get_mut(n) {
+                m.voice = !c.add;
             }
         }
     }

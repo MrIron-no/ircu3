@@ -873,3 +873,70 @@ fn a_channel_left_to_members_the_peer_had_keeps_its_modes() {
     l.tr.note_sent(&l.mirror, &join);
     assert!(l.tr.fence_ping(5).is_some());
 }
+
+/// Sends `line` of ours: applied to the view, then numbered against the fence, as the border does.
+fn send_ours(l: &mut Link, line: &str) {
+    let m = parse_server(line.as_bytes()).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+    l.mirror.apply(&m, NOW);
+    l.tr.note_sent(&l.mirror, &m);
+}
+
+/// The peer kills Alice before a fence shows it took her channel changes: it dropped them (their source was gone
+/// when they came), so the view takes each back and the diff sends the mesh's state again. Changes the fence shows
+/// taken stay, and so do those of a user who left by our own `QUIT`.
+#[test]
+fn channel_changes_of_a_user_the_peer_removed_first_are_taken_back() {
+    let mut l = Link::new();
+    l.run("AF N Xavier 1 900 x x.example B]AAAC AFAAA :x");
+    l.run("AF N Yves 1 900 y y.example B]AAAC AFAAB :y");
+    l.run("AFAAA C #c 1000");
+    l.run("AFAAB J #c 1000");
+    l.run("AFAAA M #c +ntl 7 1000");
+    send_ours(&mut l, "ABAAA J #c 1000");
+    l.run("AFAAA M #c +o ABAAA 1000");
+    // Taken: the fence's answer comes before the kill.
+    send_ours(&mut l, "ABAAA M #c +s 1000");
+    let token = l.tr.fence_ping(1).expect("a fence");
+    l.tr.fence_pong(&token);
+    assert_eq!(l.tr.fence_ping(2), None, "nothing left to fence");
+    // Not taken when the peer kills Alice.
+    send_ours(&mut l, "ABAAA M #c +mb-tl+v *!*@bad AFAAB 1000");
+    send_ours(&mut l, "ABAAA T #c 1000 1002 :ours");
+    send_ours(&mut l, "ABAAA K #c AFAAA :out");
+    assert!(l.tr.fence_ping(3).is_some(), "channel changes are fenced");
+    assert!(
+        !l.tr.take_back_crossed(&mut l.mirror),
+        "Alice is still there"
+    );
+    l.run("AFAAB D ABAAA :hub.example.net!y (gone)");
+    assert!(l.tr.take_back_crossed(&mut l.mirror));
+    let c = l.mirror.channel("#c").expect("#c");
+    let flags: String = c.modes.flags.iter().collect();
+    assert_eq!(flags, "nst");
+    assert_eq!(c.modes.limit, Some(0), "a limit the peer may still hold");
+    assert!(c.bans.is_empty());
+    assert!(!c.members[&cn("AFAAB")].voice);
+    assert!(c.topic.is_none());
+    assert!(
+        c.members.contains_key(&cn("AFAAA")),
+        "the kick is taken back"
+    );
+    assert!(!l.tr.take_back_crossed(&mut l.mirror), "taken back once");
+
+    // A user that quits by a line of ours: the peer reads its changes before its QUIT.
+    l.numnicks.insert(SessionId(2), cn("ABAAB"));
+    send_ours(&mut l, "AB N Bob 1 1000 b b.example B]AAAB ABAAB :Bob");
+    send_ours(&mut l, "ABAAB J #c 1000");
+    l.run("AFAAA M #c +o ABAAB 1000");
+    send_ours(&mut l, "ABAAB M #c +i 1000");
+    send_ours(&mut l, "ABAAB Q :bye");
+    assert!(!l.tr.take_back_crossed(&mut l.mirror));
+    assert!(
+        l.mirror
+            .channel("#c")
+            .expect("#c")
+            .modes
+            .flags
+            .contains(&'i')
+    );
+}

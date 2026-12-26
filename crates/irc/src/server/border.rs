@@ -1011,6 +1011,14 @@ impl Server {
         {
             self.p10_net_next();
         }
+        // The peer removed users of ours whose channel changes it may have dropped: the view took them back, and the
+        // next diff, of the channels they touched, sends them again.
+        if self.border.links.get_mut(&link).is_some_and(|l| {
+            let p = &mut l.proto;
+            p.translator.take_back_crossed(&mut p.mirror)
+        }) {
+            self.p10_net_next();
+        }
         let dropped = inbound.dropped;
         if dropped.is_none() {
             self.p10_replay_note(link, line, true);
