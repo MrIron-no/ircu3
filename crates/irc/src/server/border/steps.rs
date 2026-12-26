@@ -64,6 +64,25 @@ impl Names {
                 .copied(),
         );
         scope.channels.extend(self.channels.iter().cloned());
+        // A user who leaves every channel (a P10 `JOIN 0`) keeps its numeric, so `DiffScope::close` adds none of its
+        // channels; yet the peer's line may have left one of them to our members only, which the peer's view then
+        // takes as destroyed and created again by our `JOIN` (`left_to_ours` in the translator): the whole channel
+        // is the diff's to put right.
+        for s in &self.leaving {
+            if let Some(u) = state.users.get(s) {
+                scope.channels.extend(
+                    u.channels
+                        .iter()
+                        .filter(|k| {
+                            state
+                                .channels
+                                .get(*k)
+                                .is_some_and(|c| c.name.starts_with('#'))
+                        })
+                        .cloned(),
+                );
+            }
+        }
         for key in &self.members_of {
             if let Some(c) = state.channels.get(key) {
                 scope.users.extend(c.members.keys().copied());

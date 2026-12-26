@@ -2386,6 +2386,69 @@ fn p10_fuzz_seed_6936_relink_burst_crossing_a_mode() {
     );
 }
 
+/// Seed 1798175827: the services bot `X` creates `#a`, a pseudo-user of the service member burst-joins it and is
+/// opped, and under 4 s of lag `X` leaves with `JOIN 0` before the pseudo-user's `JOIN` has reached the tree. The
+/// tree destroyed `#a` and the `JOIN` created it again without the op, so the peer's view drops it and the op must be
+/// sent again. The step of the `JOIN 0` named only `X`, whose numeric stays, so its scoped diff left `#a` out and
+/// differed from the whole diff.
+#[test]
+fn p10_fuzz_seed_1798175827_part_all_leaves_a_channel_to_ours() {
+    regression(
+        1798175827,
+        &[
+            Op::Connect { node: 0, nick: 5 },
+            Op::P10User {
+                leaf: true,
+                nick: 8,
+                older: 53,
+                account: false,
+                umodes: 199,
+            },
+            Op::Connect { node: 1, nick: 7 },
+            Op::P10User {
+                leaf: false,
+                nick: 2,
+                older: 144,
+                account: false,
+                umodes: 34,
+            },
+            Op::PseudoIntro { which: 0 },
+            Op::Connect {
+                node: 144,
+                nick: 170,
+            },
+            Op::Connect {
+                node: 46,
+                nick: 213,
+            },
+            Op::P10Create {
+                user: 13,
+                chan: 3,
+                older: 195,
+            },
+            Op::Wait(231),
+            Op::P10Lag { ms: 4000 },
+            Op::P10Kill { target: 155 },
+            Op::BurstJoin {
+                which: 151,
+                chan: 110,
+                ts: TsChoice::Older(96),
+                modes: vec![],
+                op: false,
+            },
+            Op::BurstJoin {
+                which: 163,
+                chan: 39,
+                ts: TsChoice::Newer(35),
+                modes: vec![],
+                op: true,
+            },
+            Op::P10PartAll { user: 40 },
+            Op::Settle,
+        ],
+    );
+}
+
 fn flag_of(c: char) -> Option<ChanFlag> {
     Some(match c {
         'i' => ChanFlag::InviteOnly,
