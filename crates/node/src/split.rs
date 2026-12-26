@@ -418,13 +418,16 @@ impl Split {
         reachable
             .iter()
             .filter(|s| !side.contains(s) && members.contains(s))
-            .filter(|s| {
-                self.reports
-                    .get(s)
-                    .is_some_and(|r| self.branch.is_some() && r.branch == self.branch)
-            })
+            .filter(|s| self.reports_this_branch(**s))
             .copied()
             .collect()
+    }
+
+    /// Whether `server` last reported this node's branch (never while this node is on none).
+    pub(crate) fn reports_this_branch(&self, server: ServerId) -> bool {
+        self.reports
+            .get(&server)
+            .is_some_and(|r| self.branch.is_some() && r.branch == self.branch)
     }
 
     /// Whether a checkpoint is due (the caller checked that this node leads a settled branch): servers to take in

@@ -1081,11 +1081,8 @@ impl Log {
         self.set_branch(branch);
     }
 
-    /// Branch resolution over the folded and held branch fences (plus `extra`, the event being
-    /// inserted), then the base check: a held effective fence whose cut is below a folded seq would
-    /// make a folded event foreign or post-cut. Branch fences are placed at their own keys (an
-    /// Exclude does not unplace them).
-    fn resolve_branch(&self, extra: Option<&Event>) -> Result<BranchRes, OriginId> {
+    /// The input of branch resolution: the folded and held branch fences, plus `extra`, the event being inserted.
+    fn branch_input<'a>(&'a self, extra: Option<&'a Event>) -> BranchInput<'a> {
         let held_events = || {
             self.entries
                 .values()
@@ -1093,7 +1090,7 @@ impl Log {
                 .chain(self.aside.values())
                 .chain(extra)
         };
-        let branch = resolve_branch(BranchInput {
+        BranchInput {
             own: self.own,
             base_side: self.base.side.as_ref(),
             folded: self
@@ -1117,7 +1114,26 @@ impl Log {
                 .map(|e| (e, Some(e.order_key())))
                 .collect(),
             follow: self.follow.as_ref(),
-        })?;
+        }
+    }
+
+    /// The Merges that would beat a checkpoint this node took now with `cut` (a single-side `Merge` gets a stamp
+    /// above every held one): held, folded or left valid Merges that are not effective here and that `cut` does not
+    /// cover, with their servers. One whose servers overlap the checkpoint's side conflicts with it and wins. A
+    /// query only: nothing in the log changes.
+    pub fn checkpoint_rivals(
+        &self,
+        cut: &BTreeMap<OriginId, u64>,
+    ) -> Vec<((OriginId, u64), BTreeSet<ServerId>)> {
+        branch::checkpoint_rivals(&self.branch_input(None), &self.branch, cut)
+    }
+
+    /// Branch resolution over the folded and held branch fences (plus `extra`, the event being
+    /// inserted), then the base check: a held effective fence whose cut is below a folded seq would
+    /// make a folded event foreign or post-cut. Branch fences are placed at their own keys (an
+    /// Exclude does not unplace them).
+    fn resolve_branch(&self, extra: Option<&Event>) -> Result<BranchRes, OriginId> {
+        let branch = resolve_branch(self.branch_input(extra))?;
         // A Partition does not change what a folded Merge's state holds (the seqs its cut covers) nor a folded
         // effective branch fence, which keeps its placement: only other folded events above both count. (A Partition
         // emitted before its emitter held a Merge, with an older cut, lands after that Merge: sim scenario

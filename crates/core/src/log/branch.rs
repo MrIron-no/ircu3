@@ -293,6 +293,46 @@ fn valid_merges(merges: &[&Event], late: &BTreeMap<EventId, Option<Stamp>>) -> B
     }
 }
 
+/// The inputs of the concurrent-Merge rule: the folded Merges, the skeletons and the held Merges with a fence
+/// placement.
+fn merge_inputs<'a>(
+    folded: &[&'a Event],
+    skeletons: &[&'a Event],
+    held: &[(&'a Event, Option<OrderKey>)],
+) -> Vec<&'a Event> {
+    folded
+        .iter()
+        .copied()
+        .chain(skeletons.iter().copied())
+        .chain(held.iter().filter(|(_, k)| k.is_some()).map(|(e, _)| *e))
+        .filter(|e| merge_sides(e).is_some())
+        .collect()
+}
+
+/// The Merges that beat a checkpoint taken now with `cut` (concurrent-Merge rule, module docs): valid ones of
+/// `inp` that are not effective under `res`, which `cut` does not cover. Each conflicts with such a checkpoint if
+/// their servers overlap, and wins, as the checkpoint gets a higher stamp. With the servers of each.
+pub(super) fn checkpoint_rivals(
+    inp: &BranchInput<'_>,
+    res: &BranchRes,
+    cut: &BTreeMap<OriginId, u64>,
+) -> Vec<(EventId, BTreeSet<ServerId>)> {
+    let merges = merge_inputs(&inp.folded, &inp.skeletons, &inp.held);
+    let valid = valid_merges(&merges, &inp.late);
+    merges
+        .into_iter()
+        .filter(|m| valid.contains(&m.id()) && !res.eff.iter().any(|f| f.id() == m.id()))
+        .filter(|m| cut_of(cut, m.origin) < m.seq)
+        .filter_map(|m| {
+            let sides = merge_sides(m)?;
+            Some((
+                m.id(),
+                sides.iter().flat_map(|r| r.side.iter().copied()).collect(),
+            ))
+        })
+        .collect()
+}
+
 /// Branch resolution (module docs). `Err(origin)`: a folded Merge loses to a held concurrent one, i.e. the base
 /// contradicts the resolution (the emitter of the winning Merge is reported).
 pub(super) fn resolve_branch(inp: BranchInput<'_>) -> Result<BranchRes, OriginId> {
@@ -328,18 +368,7 @@ pub(super) fn resolve_branch(inp: BranchInput<'_>) -> Result<BranchRes, OriginId
     let mut before: Vec<(Option<BTreeSet<ServerId>>, Option<EventId>)> =
         vec![(None, None); res.folded];
 
-    let merges: Vec<&Event> = folded
-        .iter()
-        .copied()
-        .chain(inp.skeletons.iter().copied())
-        .chain(
-            inp.held
-                .iter()
-                .filter(|(_, k)| k.is_some())
-                .map(|(e, _)| *e),
-        )
-        .filter(|e| merge_sides(e).is_some())
-        .collect();
+    let merges = merge_inputs(&folded, &inp.skeletons, &inp.held);
     let valid = valid_merges(&merges, &inp.late);
     if let Some(lost) = folded
         .iter()

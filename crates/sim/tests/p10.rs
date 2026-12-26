@@ -94,6 +94,15 @@ fn node_config(name: &str, id: u32, net: &ircu3_node::config::NetworkConfig) -> 
     config
 }
 
+/// `config` advertising `max_rules` (`None`: the default), unreleased rules versions allowed when it names one.
+fn with_rules(mut config: NodeConfig, max_rules: Option<u16>) -> NodeConfig {
+    if let Some(max) = max_rules {
+        config.max_rules_version = max;
+        config.allow_unreleased_rules = max > rules::SUPPORTED_MAX_RULES;
+    }
+    config
+}
+
 fn id_of(name: &str) -> u32 {
     NODES.iter().position(|n| *n == name).expect("node") as u32 + 1
 }
@@ -2842,6 +2851,8 @@ struct Faults {
     mix: Mix,
     /// Signed configs proposed by gateway moves.
     moves: u64,
+    /// The rules version every node advertises, restarted ones too (`None`: the default).
+    max_rules: Option<u16>,
 }
 
 /// What a random run draws besides operations, mesh splits, P10 link cuts and hot reloads of the border.
@@ -2931,7 +2942,10 @@ impl Faults {
                 .find_map(|m| w.node(m).map(|n| n.network().clone()))
                 .expect("a live node");
             trace(w, &format!("restart {n}"));
-            w.restart(&n, node_config(&n, id_of(&n), &net));
+            w.restart(
+                &n,
+                with_rules(node_config(&n, id_of(&n), &net), self.max_rules),
+            );
         }
     }
 
@@ -2948,13 +2962,21 @@ impl Faults {
 /// among them); every 25 steps that leave no fault in place, and after the final heal, the mesh and the tree must
 /// settle to the same state.
 fn random_link_run(seed: u64, steps: usize, mix: Mix) -> [u8; 32] {
+    random_link_run_at(seed, steps, mix, None)
+}
+
+/// [`random_link_run`] with every node advertising `max_rules` (`None`: the default).
+fn random_link_run_at(seed: u64, steps: usize, mix: Mix, max_rules: Option<u16>) -> [u8; 32] {
     let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x5eed_0010);
-    let mut w = world(seed, "h1");
+    let mut w = world_full(seed, "h1", WorldOptions::default(), |c| {
+        *c = with_rules(c.clone(), max_rules);
+    });
     w.attach_p10_peer(peer());
     tree(&mut w);
     let mut clients = Vec::new();
     let mut faults = Faults {
         mix,
+        max_rules,
         ..Faults::default()
     };
     for step in 1..=steps {
@@ -3536,6 +3558,23 @@ fn p10_random_link_run_moves() {
 #[test]
 fn p10_random_link_run_hard() {
     random_link_runs(Mix::Hard);
+}
+
+/// Two servers heal with each other while the rest of the mesh heals apart, then both join the rest's branch by
+/// snapshot from outside its side, so no server is left on the branch of their own heal. That heal is the older of
+/// the two Merges, and it beat every growth checkpoint that would take them in: the border's events stayed foreign
+/// and the tree held servers the mesh never saw. The leader's checkpoint covers such a Merge, so it no longer
+/// conflicts with it (`cover_left_merges`). The released rules, and the rules version after them; then two moves
+/// runs where a restarted gateway's late heal with one other server, stamped below the leader's growth checkpoint,
+/// beat every later checkpoint the same way.
+#[test]
+fn p10_random_link_run_left_merge() {
+    for max_rules in [None, Some(rules::UNRELEASED_MAX_RULES)] {
+        random_link_run_at(1_798_171_220, 150, Mix::Hard, max_rules);
+    }
+    for seed in [1_798_169_750, 1_798_173_537] {
+        random_link_run(seed, 150, Mix::Moves);
+    }
 }
 
 /// A server whose own heal lost to a rival heal rejoins by snapshot. Its provider had folded the rival before the

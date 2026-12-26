@@ -405,6 +405,11 @@ single side that changes nothing but marks a point to prune up to. It is due whe
 (`checkpoint_interval_ms`) or the log holds 50,000 events (`checkpoint_max_events`), and only when every server of its
 side is visible and no heal is waiting for side states.
 
+A checkpoint also takes in servers that rejoined the branch by snapshot from outside its side (a **growth
+checkpoint**). Two concurrent merges whose servers overlap cannot both apply, and the older one wins. If the rejoined
+servers had healed with each other on a branch they have all left, the leader's checkpoint covers that heal in its
+cut, so the two do not conflict and the heal, which applies nowhere, does not hold the checkpoint back.
+
 Memory is therefore bounded by checkpoints, not by size. While a server is unreachable, a split lasts or a heal is
 under way, no checkpoint can be taken and the history grows with the network's event rate. A heal that damping holds
 back (section 6) does not stop checkpoints, so a flapping server does not cost the rest of the network its pruning.

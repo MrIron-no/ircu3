@@ -1865,6 +1865,56 @@ fn folding_a_checkpoint_prunes_the_archive_below_its_cut() {
     check(&n);
 }
 
+/// A `SideRef` of `ids` at `cut`, without a side state.
+fn bare_side(ids: &[u32], cut: &[(OriginId, u64)]) -> SideRef {
+    SideRef {
+        side: servers(ids),
+        cut: cut.iter().copied().collect(),
+        max_stamp: Stamp::ZERO,
+        hash: [0; 32],
+    }
+}
+
+/// Server 2's branch {2, 4} comes from the heal `m0`; servers 1 and 3 healed with each other in `left` (foreign
+/// here), then rejoined branch {2, 4}. `Log::checkpoint_rivals` names `left`, which beats a growth checkpoint whose
+/// cut does not cover it; with the cut raised to cover it the checkpoint descends from it and applies.
+#[test]
+fn a_checkpoint_that_covers_a_left_merge_is_not_beaten_by_it() {
+    let p = partition(O2, 1, 50, &[2], &[]);
+    let m0 = merge_event(
+        O2,
+        2,
+        100,
+        vec![bare_side(&[2], &[(O2, 1)]), bare_side(&[4], &[])],
+    );
+    let left = merge_event(O1, 1, 150, vec![bare_side(&[1], &[]), bare_side(&[3], &[])]);
+    let mut n = node(2);
+    for e in [&p, &m0, &left] {
+        n.insert(e.clone());
+    }
+    assert_eq!(n.branch_side(), Some(&servers(&[2, 4])));
+    let applied: BTreeMap<OriginId, u64> = [(O2, 2)].into_iter().collect();
+    assert_eq!(
+        n.checkpoint_rivals(&applied),
+        vec![(left.id(), servers(&[1, 3]))]
+    );
+    let mut covered = applied.clone();
+    covered.insert(O1, 1);
+    assert!(n.checkpoint_rivals(&covered).is_empty());
+
+    // Uncovered, the growth checkpoint loses; covered, it applies and takes servers 1 and 3 in.
+    for (cut, side) in [
+        (&applied, servers(&[2, 4])),
+        (&covered, servers(&[1, 2, 3, 4])),
+    ] {
+        let mut n2 = n.clone();
+        let cut: Vec<(OriginId, u64)> = cut.iter().map(|(o, c)| (*o, *c)).collect();
+        let grow = merge_event(O2, 3, 200, vec![bare_side(&[1, 2, 3, 4], &cut)]);
+        n2.insert(grow);
+        assert_eq!(n2.branch_side(), Some(&side));
+    }
+}
+
 // ---- Properties ----
 
 /// A generated event of a side: (origin index within the side, nick index or none for a probe).

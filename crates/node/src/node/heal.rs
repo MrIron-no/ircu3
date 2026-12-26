@@ -269,15 +269,17 @@ impl Node {
         ) {
             return;
         }
-        let cut = self.log.applied_seq_vector();
+        let mut cut = self.log.applied_seq_vector();
         if !self.cut_covers_branch(&cut) {
             return;
         }
+        let taken: BTreeSet<ServerId> = side.union(&joined).copied().collect();
+        self.cover_left_merges(&mut cut, &taken);
         let blob = SideState {
             state: self.log.state().clone(),
         };
         let side_ref = SideRef {
-            side: side.union(&joined).copied().collect(),
+            side: taken,
             cut,
             max_stamp: self.log.max_stamp(),
             hash: blob.hash(),
@@ -293,6 +295,34 @@ impl Node {
             self.provide_blob(blob);
             self.split.checkpoint_sent(self.now.mono_ns);
             self.counters.checkpoints_emitted += 1;
+        }
+    }
+
+    /// Raises a checkpoint's `cut` to cover each Merge that would beat it (`Log::checkpoint_rivals`) and that every
+    /// server of it has left: they are all in the checkpoint's side `taken`, and each other server reports this
+    /// branch. Such a Merge is effective nowhere (no server is on its branch any more, the servers that rejoined this
+    /// one by snapshot judge it as their provider does), yet as the older of the two it beat every checkpoint of
+    /// this branch, the growth checkpoint that takes those servers in too: their events stayed foreign for good.
+    /// Covered, the checkpoint descends from it and the two no longer conflict.
+    ///
+    /// The cut then covers that Merge's origin up to the Merge. Only if every event of that origin above the cut is
+    /// foreign here (`Log::foreign_above`): those ran on the branch that was left, are in no state of this branch, and
+    /// the checkpoint subsumes them on every node alike; none that this branch applies or will apply is covered. A
+    /// Merge that a server still on its branch may follow is left alone, and the checkpoint loses to it as before.
+    fn cover_left_merges(&self, cut: &mut BTreeMap<OriginId, u64>, taken: &BTreeSet<ServerId>) {
+        for ((origin, seq), servers) in self.log.checkpoint_rivals(cut) {
+            let left = servers.is_subset(taken)
+                && servers
+                    .iter()
+                    .all(|s| *s == self.me.server || self.split.reports_this_branch(*s))
+                && self
+                    .log
+                    .foreign_above(origin)
+                    .is_some_and(|n| n <= cut.get(&origin).copied().unwrap_or(0));
+            if left {
+                let c = cut.entry(origin).or_insert(0);
+                *c = (*c).max(seq);
+            }
         }
     }
 
