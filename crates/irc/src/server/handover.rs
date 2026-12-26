@@ -272,6 +272,25 @@ impl Server {
         }
         Ok(())
     }
+
+    /// Restore: the base of in-order views (`server/delivery.rs`), which the blob leaves out (a whole state). With
+    /// nothing changed since the last view flush (not `dirty`) and registered clients, that flush brought the views to
+    /// the decoded state itself, so the successor's next flush shows its events one by one, as the predecessor's
+    /// would have, instead of the net change: a message released before its sender's `QUIT` in the same node call
+    /// still comes before the `QUIT`. A server reloaded with a flush pending (deferred while the node settles) cannot
+    /// know the base, and its first flush shows the net change.
+    pub(super) fn restore_view_steps(&mut self) {
+        let has_clients = self
+            .conns
+            .values()
+            .any(|c| c.conn.state == crate::conn::ConnState::Registered);
+        if self.dirty || !has_clients {
+            return;
+        }
+        self.views_base = Some(self.node.state().clone());
+        self.views_in_order = true;
+        self.step_events = Vec::new();
+    }
 }
 
 /// What [`project`](crate::view::project) takes from one channel for a client in it whose own session passes the member filter, computed

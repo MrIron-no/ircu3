@@ -1203,6 +1203,7 @@ impl Server {
         // from a build that did not keep the shown set gets it computed here.
         server.node.refresh_shown();
         server.recompute_projected_views()?;
+        server.restore_view_steps();
         server.node.replace_config(node_cfg);
         server.config_seen =
             config_notice::ConfigSeen::of(server.node.state(), server.node.halted().is_some());
