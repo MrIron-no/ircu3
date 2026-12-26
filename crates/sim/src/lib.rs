@@ -494,6 +494,13 @@ pub fn mesh_failures(world: &World) -> Vec<String> {
 /// (`snapshot_joins`) holds its provider's base, not the history below it: a restarted server whose
 /// old incarnation was alone on its side can only join that way (split-semantics.md, "Lost Merge
 /// input"), so its `pruned` is not checked.
+///
+/// The one adoption a run may hold is a stranded node's (`stranded_rejoins`, `Node::rejoin_if_stranded`): a server
+/// that restarted while the network was split joins a branch by snapshot from outside its side, and once that
+/// branch's last server inside the side is gone (it died, or restarted onto another branch), taking a ready peer's
+/// snapshot is the only way back, by design. Each stranded rejoin may adopt (and load) one snapshot; any other
+/// adoption is a failure, as is a node that loaded more snapshots than it adopted. Such a node holds its provider's
+/// base as well, so its `pruned` is not checked either.
 fn counter_failures(world: &World) -> Vec<String> {
     let mut out = Vec::new();
     for name in world.node_names() {
@@ -504,14 +511,20 @@ fn counter_failures(world: &World) -> Vec<String> {
         for (counter, value) in [
             ("resolution_drift", c.resolution_drift),
             ("snapshot_mismatches", c.snapshot_mismatches),
-            ("adoptions", c.adoptions),
-            ("snapshots_loaded", c.snapshots_loaded),
+            ("adoptions", c.adoptions.saturating_sub(c.stranded_rejoins)),
+            (
+                "snapshots_loaded",
+                c.snapshots_loaded.saturating_sub(c.stranded_rejoins),
+            ),
         ] {
             if value != 0 {
-                out.push(format!("{name}: {counter} = {value}"));
+                out.push(format!(
+                    "{name}: {counter} = {value} (beyond {} stranded rejoins)",
+                    c.stranded_rejoins
+                ));
             }
         }
-        if !s.pruned.is_empty() && c.snapshot_joins == 0 {
+        if !s.pruned.is_empty() && c.snapshot_joins == 0 && c.stranded_rejoins == 0 {
             out.push(format!("{name}: pruned = {:?}", s.pruned));
         }
     }

@@ -120,8 +120,8 @@ fn world_with(seed: u64, edit: impl Fn(&mut SimNodeSpec)) -> World {
     World::with_options(seed, specs, links, options)
 }
 
-fn run(seed: u64, handovers: &[(u64, String)]) -> (Outcome, Caught) {
-    let mut w = world(seed);
+fn run(seed: u64, handovers: &[(u64, String)], rules: u16) -> (Outcome, Caught) {
+    let mut w = world_with(seed, |s| s.config.max_rules_version = rules);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     rng.set_stream(SCRIPT_STREAM);
     let mut clients: Vec<Client> = Vec::new();
@@ -274,35 +274,12 @@ fn script_step(
 fn handover_at_random_ticks_leaves_every_trace_identical() {
     let mut total = Caught::default();
     for seed in seed_range_capped(HANDOVER_DEFAULT_SEEDS) {
-        let (want, _) = run(seed, &[]);
-        let handovers = plan(seed);
-        let (got, caught) = run(seed, &handovers);
-        assert!(
-            got.trace == want.trace,
-            "seed {seed}: trace differs after handovers {handovers:?}"
-        );
-        for (conn, w) in &want.clients {
-            assert_eq!(
-                got.clients.get(conn),
-                Some(w),
-                "seed {seed}: client {conn} differs after handovers {handovers:?}"
-            );
-        }
-        assert_eq!(got.clients.len(), want.clients.len(), "seed {seed}");
-        assert_eq!(got.state_hashes, want.state_hashes, "seed {seed}");
-        assert!(
-            got.servers == want.servers,
-            "seed {seed}: server blobs differ after handovers {handovers:?}"
-        );
+        let caught = traces_identical(seed, ircu3_node::config::DEFAULT_MAX_RULES_VERSION);
         total.handovers += caught.handovers;
         total.partial_lines += caught.partial_lines;
         total.sasl_in_progress += caught.sasl_in_progress;
         total.lagged += caught.lagged;
-        total.received += want
-            .clients
-            .values()
-            .map(|(l, _)| l.len() as u64)
-            .sum::<u64>();
+        total.received += caught.received;
     }
     eprintln!("handover coverage: {total:?}");
     let seeds = seed_range_capped(HANDOVER_DEFAULT_SEEDS);
@@ -320,6 +297,47 @@ fn handover_at_random_ticks_leaves_every_trace_identical() {
             "no handover caught the input-lag queue: {total:?}"
         );
     }
+}
+
+/// Regression (found by a `SIM_SEEDS=10000` sweep, on rules 1): h2 is hot reloaded while nothing changed since its
+/// last view flush; at the heal that follows, one node call releases a held `PRIVMSG` of a user on h1 and applies the
+/// user's `QUIT` after it. The reloaded server had no in-order view base (it is not handed over), so its first flush
+/// showed the net change and the `QUIT` came before the message; without the reload the message comes first, as in
+/// IRCu.
+#[test]
+fn a_reload_with_no_flush_pending_keeps_a_message_before_its_senders_quit() {
+    traces_identical(1_798_171_581, ircu3_core::rules::INITIAL_RULES);
+}
+
+/// Runs `seed` without and with its handovers, on rules up to `rules`, and checks that every trace, client line,
+/// state and server blob is the same; returns what the handovers caught.
+fn traces_identical(seed: u64, rules: u16) -> Caught {
+    let (want, _) = run(seed, &[], rules);
+    let handovers = plan(seed);
+    let (got, mut caught) = run(seed, &handovers, rules);
+    assert!(
+        got.trace == want.trace,
+        "seed {seed}: trace differs after handovers {handovers:?}"
+    );
+    for (conn, w) in &want.clients {
+        assert_eq!(
+            got.clients.get(conn),
+            Some(w),
+            "seed {seed}: client {conn} differs after handovers {handovers:?}"
+        );
+    }
+    assert_eq!(got.clients.len(), want.clients.len(), "seed {seed}");
+    assert_eq!(got.state_hashes, want.state_hashes, "seed {seed}");
+    assert!(
+        got.servers == want.servers,
+        "seed {seed}: server blobs differ after handovers {handovers:?}"
+    );
+    caught.received = want
+        .clients
+        .values()
+        .map(|(l, _)| l.len() as u64)
+        .sum::<u64>();
+    caught
 }
 
 /// `World::handover_with` restores on a new node config, as a hot reload that loads a changed `node.toml`: raising
