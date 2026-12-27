@@ -458,6 +458,10 @@ There is no burst. A server that is new, restarted or far behind catches up in o
   state against the pinned network key (a snapshot's configuration chain must be rooted at the admin key), loads it,
   and replays whatever it still holds on top. The snapshot comes in chunks; a hash verifies it.
   Taking over another server's state this way is what the log calls *adoption*.
+  A server that loaded a snapshot judges the split and heal events that snapshot held as its provider did, until they
+  are folded into its base. The snapshot does not carry that judgement, so meanwhile such a server declines a
+  snapshot request and the asking server tries its other ready peers; a request repeated on the same link after
+  every other peer failed it is served.
 
 A starting server begins as *joining*: it takes the highest sequence numbers its ready peers report as its target and
 is ready when it reaches them. If no ready peer answers within the join grace (2 s), it starts from an empty network;

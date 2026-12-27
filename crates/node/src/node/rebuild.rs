@@ -277,12 +277,20 @@ impl Node {
     /// one snapshot per link per `snapshot_timeout_ms` (review): a requester asks again only
     /// after its own timeout, so a faster repeat is dropped rather than building and sending
     /// the whole log again.
+    ///
+    /// A node that still judges held fences as the provider of its own snapshot did (`Log::judges_for_provider`)
+    /// declines the same way: the snapshot does not carry that judgement, so a node loading it could follow another
+    /// branch and fail the state hash. The requester takes one from another peer; a request repeated on the link
+    /// after every other peer failed it is served ([`rebase::Rebase::decline_first`]).
     pub(super) fn on_snapshot_request(&mut self, link: LinkId, req: &SnapshotRequest) {
         if let Some(hash) = req.blob {
             self.serve_blob(link, req.request_id, hash);
             return;
         }
         if self.phase != Phase::Ready {
+            return;
+        }
+        if self.log.judges_for_provider() && self.rebase.decline_first(link) {
             return;
         }
         let gap_ns = self.cfg.snapshot_timeout_ms.saturating_mul(1_000_000);

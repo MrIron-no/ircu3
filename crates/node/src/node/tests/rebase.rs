@@ -716,6 +716,50 @@ fn snapshot_requests_are_served_once_per_link_per_timeout() {
     assert_eq!(snapshot_chunks(&n.handle(t(2_100), req(3))).len(), 1);
 }
 
+/// hub1 joined from hub2's snapshot, which held hub3's Partition of {2,3}: hub1 judges it as hub2 did. A joiner
+/// loading hub1's snapshot would judge it for its own server instead, so hub1 declines and the joiner asks another
+/// peer. A joiner that comes back on the same link once every other peer failed it is served, so it is never stranded.
+#[test]
+fn a_node_judging_fences_for_its_provider_declines_a_snapshot_once() {
+    let mut n = node(1, 3);
+    establish(&mut n, 1, 2);
+    establish(&mut n, 2, 3);
+    let split = Event {
+        payload: Payload::Partition {
+            side: BTreeSet::from([ServerId(2), ServerId(3)]),
+            cut: BTreeMap::from([(origin(3), 0)]),
+        },
+        ..event_at(3, 1, 10)
+    };
+    n.log = Log::from_snapshot_for(
+        n.cfg.runnable_max_rules(),
+        n.log.state().clone(),
+        Stamp::ZERO,
+        BTreeMap::new(),
+        Vec::new(),
+        vec![split],
+        ServerId(1),
+        Some(ServerId(2)),
+    )
+    .expect("loads");
+    assert!(n.log.judges_for_provider());
+    let req = |link, id| {
+        bytes(
+            link,
+            &Frame::SnapshotRequest(SnapshotRequest {
+                request_id: id,
+                blob: None,
+            }),
+        )
+    };
+    assert_eq!(snapshot_chunks(&n.handle(t(100), req(1, 1))), vec![]);
+    assert_eq!(snapshot_chunks(&n.handle(t(100), req(2, 1))), vec![]);
+    // The requester on link 1 timed out on every other peer and asks again: served.
+    assert_eq!(snapshot_chunks(&n.handle(t(2_200), req(1, 2))).len(), 1);
+    // A later fetch is declined first again.
+    assert_eq!(snapshot_chunks(&n.handle(t(4_400), req(1, 3))), vec![]);
+}
+
 #[test]
 fn oversized_snapshot_is_rejected_at_its_first_chunk() {
     let mut n = adopting_hub2();

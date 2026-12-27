@@ -2221,6 +2221,23 @@ fn a_snapshot_follows_its_providers_branch() {
     assert_eq!(own.branch_side(), Some(&servers(&[1, 3, 4])));
 }
 
+/// A log loaded from a provider's snapshot judges the held fences that snapshot carried as the provider did, and
+/// says so until they are folded; fences that arrive later, and folded ones, are judged for its own server.
+#[test]
+fn a_snapshot_joined_log_judges_held_fences_for_its_provider() {
+    let base = partition(O1, 1, 100, &[1, 3, 4], &[(O1, 0)]);
+    let split = partition(O3, 1, 150, &[3, 4], &[(O1, 1)]);
+    assert!(!on_base(&base, vec![split.clone()], 3, None).judges_for_provider());
+    assert!(!on_base(&base, vec![split.clone()], 1, Some(1)).judges_for_provider());
+    assert!(!on_base(&base, vec![], 1, Some(3)).judges_for_provider());
+    assert!(on_base(&base, vec![split.clone()], 1, Some(3)).judges_for_provider());
+
+    // A fence beyond the snapshot is the joiner's own judgement.
+    let mut joiner = on_base(&base, vec![], 1, Some(3));
+    joiner.insert(split);
+    assert!(!joiner.judges_for_provider());
+}
+
 /// Server 2's new incarnation (`O2` is its dead one).
 const O2_NEW: OriginId = OriginId {
     server: ServerId(2),

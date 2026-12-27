@@ -495,6 +495,20 @@ impl Log {
         self.follow.as_ref()
     }
 
+    /// Whether a held (not folded) branch fence is still judged as the snapshot provider judged it ([`Follow`]).
+    /// This log's branch then rests on its provider's view, which a snapshot does not carry: a node that loaded
+    /// one from this log would judge those fences as this node's server and could end up on another branch.
+    pub fn judges_for_provider(&self) -> bool {
+        let Some(fw) = &self.follow else {
+            return false;
+        };
+        self.entries
+            .values()
+            .chain(self.unplaced.values())
+            .chain(self.aside.values())
+            .any(|e| e.is_branch_fence() && fw.upto.get(&e.origin).is_some_and(|&s| e.seq <= s))
+    }
+
     /// The same log, following the branch of server `own`: placement is recomputed.
     /// A node sets this once, right after building or loading its log. The base is not validated again: this log
     /// already accepted it (`from_snapshot_up_to`).

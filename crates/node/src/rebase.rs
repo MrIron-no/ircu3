@@ -90,6 +90,10 @@ pub(crate) struct Rebase {
     rejected: BTreeMap<(OriginId, u64), Event>,
     /// Monotonic time a snapshot was last served on each link (see [`Rebase::may_serve`]).
     served: BTreeMap<LinkId, u64>,
+    /// Links whose last snapshot request was declined (see [`Rebase::decline_first`]). Not carried across a
+    /// handover: the new process declines a link's next request first again, which costs its requester one timeout.
+    #[serde(skip)]
+    declined: BTreeSet<LinkId>,
 }
 
 impl Rebase {
@@ -295,9 +299,22 @@ impl Rebase {
         true
     }
 
+    /// Whether a snapshot request on `link` is declined by a node that should not serve one
+    /// (`Log::judges_for_provider`): every other request on a link is. A declined requester times out and asks its
+    /// other ready peers first; it comes back to this link only once every one of them failed or declined it too
+    /// (such as the only peer of a two-node network), and that request is served rather than leaving it stranded.
+    pub(crate) fn decline_first(&mut self, link: LinkId) -> bool {
+        if self.declined.remove(&link) {
+            return false;
+        }
+        self.declined.insert(link);
+        true
+    }
+
     /// The link is gone: its serving record is dropped.
     pub(crate) fn on_link_down(&mut self, link: LinkId) {
         self.served.remove(&link);
+        self.declined.remove(&link);
     }
 }
 
@@ -810,6 +827,21 @@ mod tests {
         assert!(!r.may_serve(LinkId(1), 160, 50));
         r.on_link_down(LinkId(1));
         assert!(r.may_serve(LinkId(1), 160, 50), "a new link starts afresh");
+    }
+
+    #[test]
+    fn every_other_request_on_a_link_is_declined() {
+        let mut r = Rebase::default();
+        assert!(r.decline_first(LinkId(1)));
+        assert!(r.decline_first(LinkId(2)), "other links are independent");
+        assert!(!r.decline_first(LinkId(1)), "the requester came back");
+        assert!(
+            r.decline_first(LinkId(1)),
+            "a later fetch is declined first again"
+        );
+        r.on_link_down(LinkId(1));
+        assert!(r.decline_first(LinkId(1)), "a new link starts afresh");
+        assert!(!r.decline_first(LinkId(2)));
     }
 
     const MAX: u64 = crate::config::DEFAULT_MAX_SNAPSHOT_BYTES;
