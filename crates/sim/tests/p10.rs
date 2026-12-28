@@ -3591,7 +3591,7 @@ fn p10_snapshot_join_keeps_a_folded_merge_against_a_late_rival() {
 /// that far).
 #[test]
 fn p10_random_link_run_regressions() {
-    let cases: [(u64, Mix, &str); 35] = [
+    let cases: [(u64, Mix, &str); 36] = [
         (
             233,
             Mix::Hard,
@@ -3768,6 +3768,12 @@ fn p10_random_link_run_regressions() {
             Mix::Moves,
             "restarted node joined from a provider that judged a held Partition as its own provider did: \
              snapshot_mismatches",
+        ),
+        (
+            1798166018,
+            Mix::Moves,
+            "old gateway's frontier past the move but below the Merge that took the move in, whose side states it \
+             lacked: two P10 links",
         ),
     ];
     let mut failed = Vec::new();

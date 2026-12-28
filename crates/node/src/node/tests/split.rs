@@ -696,6 +696,95 @@ fn a_stalled_node_supplies_its_own_state_when_it_is_the_missing_side_state() {
     assert!(n.holds_blob(&side_b));
 }
 
+/// Delivers like `Mesh::run`, but drops every side state request node `deaf` sends: it cannot fetch a side state.
+fn run_without_blob_requests_from(m: &mut Mesh, deaf: usize) {
+    while let Some((to, link, data)) = m.queue.pop_front() {
+        let from = m.wiring.get(&(to, link)).map(|&(from, _)| from);
+        let mut dec = FrameDecoder::new();
+        dec.push(&data);
+        let mut blob_request = false;
+        while let Some(f) = dec.next_frame().expect("valid frame") {
+            blob_request |= matches!(
+                f,
+                Frame::SnapshotRequest(SnapshotRequest { blob: Some(_), .. })
+            );
+        }
+        if from == Some(deaf) && blob_request {
+            continue;
+        }
+        let out = m.nodes[to].handle(t(m.now_ms), Input::Bytes { link, data });
+        m.absorb(to, out);
+    }
+}
+
+/// The P10 handoff fence's evidence that a server applied an event is a frontier from this branch at or past the
+/// point where the event's effect enters it. For an event a Merge took in, that is the Merge, not the event's own
+/// stamp: hub4 stalls on the Merge without side A's state, so its frontier stays below the Merge, though past side
+/// A's events, which it has not applied. Once it has the side state, its frontier passes the Merge and the fence.
+#[test]
+fn a_frontier_below_the_merge_that_took_an_event_in_does_not_pass_the_handoff_fence() {
+    let mut m = split_2_2();
+    join_between(&mut m, &[0, 1], &[2, 3]);
+    let mut waited = 0;
+    while merges(&m.nodes[0]).is_empty() {
+        run_ticks(&mut m, 500);
+        waited += 500;
+        assert!(waited <= 10_000, "no Merge");
+    }
+    run_ticks(&mut m, 500);
+    let merge = merges(&m.nodes[0])[0].clone();
+    // a1: side A's own event after the split, which hub4 holds only through side A's state.
+    let a1 = created(
+        &m.nodes[0],
+        |p| matches!(p, Payload::UserConnect { nick, .. } if nick == "a1"),
+    )[0]
+    .stamp;
+    assert!(a1 < merge.stamp);
+    // hub4's log again without the side states and the Merge, which then arrives with side A's state lost.
+    let n = &mut m.nodes[3];
+    let events: Vec<Event> = n
+        .log
+        .all_events()
+        .into_iter()
+        .filter(|e| e.id() != merge.id())
+        .collect();
+    n.log = ircu3_core::log::Log::from_snapshot(
+        n.log.base_state().clone(),
+        n.log.base_frontier(),
+        n.log.base_seq().clone(),
+        n.log.base_fences(),
+        events,
+    )
+    .and_then(|l| l.with_own_server(ServerId(4)))
+    .expect("reload");
+    n.blob_archive.clear();
+    n.split = crate::split::Split::default();
+    n.log.insert(merge.clone());
+    n.sync_split();
+    assert!(n.log.blob_stall().is_some());
+    let hub4 = n.me;
+    for _ in 0..4 {
+        let at = m.now_ms + 500;
+        m.now_ms = at;
+        for i in 0..m.nodes.len() {
+            let out = tick(&mut m.nodes[i], at);
+            m.absorb(i, out);
+        }
+        run_without_blob_requests_from(&mut m, 3);
+    }
+    assert!(m.nodes[3].log.blob_stall().is_some(), "hub4 still stalled");
+    let hub1 = &m.nodes[0];
+    let (frontier, branch) = hub1.buffer.usable_frontier(hub4).expect("hub4's beacon");
+    assert_eq!(branch, hub1.log.branch_id());
+    assert!(a1 <= frontier && frontier < merge.stamp, "{frontier:?}");
+    assert_eq!(hub1.log.applied_by(a1), merge.stamp);
+    assert!(!hub1.p10_fence(hub4, a1).passed);
+    m.run();
+    run_ticks(&mut m, 2_000);
+    assert!(m.nodes[3].log.blob_stall().is_none());
+    assert!(m.nodes[0].p10_fence(hub4, a1).passed);
+}
+
 // ---- Acks for events a Merge takes in ----
 
 /// hub1, hub2, hub3 fully linked, hub4 linked only to hub3 (its only neighbour). hub4 is split off long enough for

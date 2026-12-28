@@ -297,15 +297,19 @@ impl Node {
     /// lease the old gateway gets again rests on a hub holding it, so its own state does too once it has caught up.
     ///
     /// A frontier reported from another branch says nothing about this one: the same config may not apply there.
+    /// Nor does reaching the event's own stamp show it applied when a Merge of this branch took the event in: its
+    /// effect is in the state only from the Merge on (`Log::applied_by`), and a server still waiting for that Merge's
+    /// side states reports a frontier below the Merge, but possibly above the event.
     pub(super) fn p10_fence(&self, prev: OriginId, stamp: Stamp) -> FenceCheck {
         let state = self.log.state();
         let branch = self.log.branch_id();
+        let due = self.log.applied_by(stamp);
         let applied = |server: ServerId, floor: Incarnation| {
             self.liveness
                 .current_origin(server)
                 .filter(|o| o.incarnation >= floor)
                 .and_then(|o| self.buffer.usable_frontier(o))
-                .is_some_and(|(frontier, theirs)| theirs == branch && frontier >= stamp)
+                .is_some_and(|(frontier, theirs)| theirs == branch && frontier >= due)
         };
         let on_side = |server: ServerId| {
             state

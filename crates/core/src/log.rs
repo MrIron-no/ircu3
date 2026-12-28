@@ -907,6 +907,29 @@ impl Log {
         self.branch.foreign_above(origin)
     }
 
+    /// The highest order stamp at which the effect of the event stamped `stamp` can be in this branch's state: its
+    /// own stamp, or the stamp of an effective Merge (folded or held) ordered after it that may take it in, either
+    /// in a side state (the event is subsumed) or placed right after the Merge (`OrderKey::after_merge`). A node of
+    /// this branch whose frontier reached the returned stamp has applied the event; a frontier that only reached the
+    /// event's own stamp has not, while the Merge waits for its side states (`BlobStall`) or has not come yet.
+    pub fn applied_by(&self, stamp: Stamp) -> Stamp {
+        let origin = stamp.origin();
+        self.branch
+            .eff
+            .iter()
+            .filter_map(|f| match f {
+                Eff::Merge {
+                    key, servers, cut, ..
+                } if key.stamp > stamp
+                    && (servers.contains(&origin.server) || cut.contains_key(&origin)) =>
+                {
+                    Some(key.stamp)
+                }
+                _ => None,
+            })
+            .fold(stamp, Stamp::max)
+    }
+
     /// Per origin, the highest seq subsumed by a held effective Merge (see [`Log::contains`]).
     pub fn subsumed(&self) -> &BTreeMap<OriginId, u64> {
         &self.branch.subsumed

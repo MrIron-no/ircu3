@@ -998,6 +998,39 @@ fn missing_blob_stalls_and_resumes() {
     check(&n1);
 }
 
+/// An event of the other side, subsumed by a Merge that still waits for its side states, is not applied although
+/// the frontier cap is past its own stamp: `applied_by` names the Merge's stamp, which the cap stays below. Events
+/// ordered after the Merge, and any event before the first Merge, are applied by their own stamps.
+#[test]
+fn applied_by_names_the_merge_that_takes_an_event_in() {
+    let sp = Split::table();
+    let mut n1 = node(1);
+    let erin = st(O3, 112);
+    assert_eq!(n1.applied_by(erin), erin);
+    insert_all(
+        &mut n1,
+        &[&sp.pre[..], std::slice::from_ref(&sp.pa), &sp.a[..]].concat(),
+    );
+    assert_eq!(n1.applied_by(erin), erin, "no Merge yet");
+    assert_eq!(n1.insert(sp.m.clone()), InsertOutcome::Held);
+    let stall = n1.blob_stall().expect("stalled");
+    let m_at = sp.m.order_key().stamp;
+    assert!(stall.cap >= erin && stall.cap < m_at);
+    assert_eq!(n1.applied_by(erin), m_at);
+    // Placed right after the Merge (stamped before it, above the cut).
+    assert_eq!(n1.applied_by(st(O3, 190)), m_at);
+    let gina = sp.post[3].stamp;
+    assert!(gina > m_at);
+    assert_eq!(n1.applied_by(gina), gina);
+    sp.provide(&mut n1);
+    assert_eq!(n1.blob_stall(), None);
+    assert_eq!(
+        n1.applied_by(erin),
+        m_at,
+        "applied, still bounded by the Merge"
+    );
+}
+
 // ---- Node-facing accessors ----
 
 #[test]
