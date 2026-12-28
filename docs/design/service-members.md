@@ -209,7 +209,8 @@ border uses `[p10] oper_class`:
   (a level change). A user whose grant came from elsewhere (an `OPER` grant, another service's, an account
   backend's) keeps it; `Oper` then changes nothing. The user sees no message at a re-class; its privileges follow the
   new class at once.
-- `Deoper` removes any operator grant, whatever its source, as ircu2's `-o` does.
+- `Deoper` removes any operator grant, whatever its source, as ircu2's `-o` does, and changes nothing for a user
+  who is no operator (ircu2: `IsOper(dptr)`); the act is still confirmed.
 - `HideHost` sets `+x` on a user with an account (ircu2: `IsAccount(dptr) && !HasHiddenHost(dptr)`), nothing
   otherwise.
 - The grant is never removed by the ircd: not at logout, not at an account change; the service sends `Deoper` when

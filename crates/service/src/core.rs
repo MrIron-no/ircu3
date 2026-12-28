@@ -784,8 +784,9 @@ impl ServiceCore {
     /// A user `OPMODE` from the service's server (`user.opmode`; ircu2's `OPMODE <nick> +o|-o|+x`, as a uworld
     /// server's): `Oper` makes a mesh user who is no operator an operator of `class`, network-wide: one of the
     /// grant's `oper_classes`, `None` for its first. A later `Oper` of another class re-classes an operator grant this
-    /// service gave; any other operator keeps the grant it has. `Deoper` removes any operator grant; `HideHost` sets
-    /// `+x` on a user with an account; both take no class. The grant is not removed at logout or an account change:
+    /// service gave; any other operator keeps the grant it has. `Deoper` removes any operator grant and changes
+    /// nothing for a user who is no operator; `HideHost` sets `+x` on a user with an account and changes nothing for
+    /// one without (as ircu2's `OPMODE` does; both are still confirmed); both take no class. The grant is not removed at logout or an account change:
     /// send `Deoper`. Refused for a P10 user, the service's own pseudo-users, a class the grant does not list and a
     /// class with `Deoper` or `HideHost` (`service: not a mesh user`, `service: own pseudo-user`, `service: operator
     /// class not granted`, `service: malformed act`).
