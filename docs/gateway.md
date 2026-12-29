@@ -368,9 +368,11 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   the target's server, `<inviter> I <nick> <#chan> <channel ts>`, and the P10 server lets its user join past `+i`.
   A service member's `INVITE` without a pseudo-user is refused when the service submits it: ircu2 refuses an invite
   from a server, so a service invites through one of its pseudo-users.
-- **Protocol violations** (lines that do not parse, unknown or fake sources, a refused `SERVER` or `NICK`) are noticed
-  to operators (`Protocol Violation from <peer>: <why>`, server notice mask `HACK2`, at most 5 per minute); more than
-  100 within a minute close the link (`Too many protocol violations`, noticed under `NETWORK`).
+- **Protocol violations** (lines that do not parse, a refused `SERVER` or `NICK`) are noticed to operators
+  (`Protocol Violation from <peer>: <why>`, server notice mask `HACK2`, at most 5 per minute); more than 100 within a
+  minute close the link (`Too many protocol violations`, noticed under `NETWORK`). A line from a source the gateway
+  does not know (a user that quit or was killed while the line was on its way) or from one of its own users or
+  servers is dropped and only counted, as ircu2 does: `STATS t` `prefixes` and `wrong direction`.
 - **Operator notices from the P10 side reach every server.** The gateway takes no clients, so the notices only it can
   give travel the mesh and every server shows them to its operators as its own server notices (with its own server
   name), under the usual notice masks:

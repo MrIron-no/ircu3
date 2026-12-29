@@ -3044,8 +3044,9 @@ fn p10_queries_of_the_mesh_server_are_answered() {
 
 // ---- gaps: protocol violations ----
 
-/// Malformed lines and lines from unknown or fake sources are protocol violations (ircu2's `protocol_violation`
-/// text, to operators as a `HACK2` notice, a few per window); a handful leaves the link up.
+/// Malformed lines are protocol violations (ircu2's `protocol_violation` text, to operators as a `HACK2` notice, a
+/// few per window); lines from an unknown prefix or the wrong direction are only counted, as ircu2 counts them in
+/// `STATS t`, and many of them leave the link up.
 #[test]
 fn protocol_violations_are_noticed() {
     let mut b = B::new();
@@ -3055,18 +3056,19 @@ fn protocol_violations_are_noticed() {
     b.peer("Az OM ABAAA +o");
     b.take_link();
     b.take(alice);
+    // A source the tree's copy does not know, as after a QUIT that crossed the line: counted, not noticed.
     b.peer("AzQQQ P #chan :from nobody");
-    let lines = b.take(alice);
-    assert!(
-        has(
-            &lines,
-            &format!("Protocol Violation from {PEER}: unknown prefix")
-        ),
-        "{lines:?}"
-    );
-    // Our own numnick as a source is a fake direction.
+    // Our own numnick as a source is the wrong direction: counted, not noticed.
     b.peer("ABAAA P #chan :not from here");
-    assert!(has(&b.take(alice), "fake direction"));
+    let lines = b.take(alice);
+    assert!(!has(&lines, "Protocol Violation"), "{lines:?}");
+    let totals = b.server.local_stats().totals;
+    assert_eq!((totals.unknown_prefixes, totals.wrong_direction), (1, 1));
+    // More than the violation limit of them does not close the link.
+    for _ in 0..=super::MAX_VIOLATIONS {
+        b.peer("AzQQQ P #chan :from nobody");
+    }
+    assert!(b.closed.is_empty(), "{:?}", b.closed);
     // A line that does not parse.
     b.peer("Az B");
     assert!(has(&b.take(alice), "Protocol Violation"));
@@ -3085,16 +3087,16 @@ fn too_many_protocol_violations_close_the_link() {
     b.take_link();
     b.take(alice);
     for _ in 0..super::MAX_VIOLATIONS {
-        b.peer("AzQQQ P #chan :spam");
+        b.peer("Az B");
     }
     assert!(b.closed.is_empty(), "{:?}", b.closed);
     // Violations age out: a new window starts afresh.
     b.advance(b.now_ms + super::VIOLATION_WINDOW_MS + 1);
     for _ in 0..super::MAX_VIOLATIONS {
-        b.peer("AzQQQ P #chan :spam");
+        b.peer("Az B");
     }
     assert!(b.closed.is_empty(), "{:?}", b.closed);
-    b.peer("AzQQQ P #chan :one too many");
+    b.peer("Az B");
     assert_eq!(b.closed, ["Too many protocol violations"]);
     let link = b.take_link();
     assert!(

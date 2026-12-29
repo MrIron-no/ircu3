@@ -2511,7 +2511,8 @@ fn gateway_and_hubs(seed: u64) -> [u8; 32] {
     let svc = sn(SERVICES_NUM);
     w.with_p10_peer(|p, now| {
         p.opmode(Source::Server(svc), "#c", vec![flag('m', true)], now);
-        p.send_raw(&format!("{}QQQ P #c :from nobody", sn(HUB_NUM)));
+        // A burst line without its arguments does not parse: a protocol violation.
+        p.send_raw(&format!("{} B", sn(HUB_NUM)));
     });
     // A P10 user crossing h3's new client zed on the link, younger and of another user@host: it loses.
     let zed = w.client_open("h3");

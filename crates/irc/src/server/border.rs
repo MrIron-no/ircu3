@@ -188,7 +188,8 @@ pub const MAX_COALESCE_MS: u64 = 250;
 /// what one net pass does.
 pub const MAX_P10_STEPS: usize = 4096;
 
-/// Protocol violations (§7 "Abuse": malformed lines, unknown or fake sources, refused servers and nicks) a link may
+/// Protocol violations (§7 "Abuse": malformed lines, refused servers and nicks; not unknown prefixes or the wrong
+/// direction, which are only counted, as in ircu2) a link may
 /// make within [`VIOLATION_WINDOW_MS`]; one more closes it "Too many protocol violations".
 pub const MAX_VIOLATIONS: u32 = 100;
 pub const VIOLATION_WINDOW_MS: u64 = 60_000;
@@ -1024,8 +1025,19 @@ impl Server {
             self.p10_replay_note(link, line, true);
         }
         self.p10_take(link, inbound);
-        if let Some(why) = dropped {
-            self.p10_violation(link, why);
+        match dropped {
+            // ircu2 drops these silently and only counts them (parse.c `is_unpf`, `is_wrdi`): a line from a user
+            // that quit or was killed while it was on its way is an ordinary race, not a violation.
+            Some("unknown prefix") => {
+                let t = &mut self.local_stats.totals;
+                t.unknown_prefixes = t.unknown_prefixes.saturating_add(1);
+            }
+            Some("fake direction") => {
+                let t = &mut self.local_stats.totals;
+                t.wrong_direction = t.wrong_direction.saturating_add(1);
+            }
+            Some(why) => self.p10_violation(link, why),
+            None => {}
         }
     }
 

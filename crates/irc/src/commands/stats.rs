@@ -819,7 +819,8 @@ fn commands(server: &Server, s: &str, n: &str, out: &mut Vec<IrcLine>) {
 }
 
 /// `tstats`: `249` lines of connection totals since the server started, the live connections included: accepted
-/// client connections and those refused (IRCu's IPcheck throttle), unknown commands, then per client and server
+/// client connections and those refused (IRCu's IPcheck throttle), unknown commands and P10 lines from unknown
+/// prefixes or the wrong direction, then per client and server
 /// (mesh and P10 links) the connections now, bytes sent and received, and seconds connected.
 fn locals(server: &Server, s: &str, n: &str, out: &mut Vec<IrcLine>) {
     let stats = server.local_stats();
@@ -842,7 +843,11 @@ fn locals(server: &Server, s: &str, n: &str, out: &mut Vec<IrcLine>) {
         t.accepts,
         server.counters().throttled
     )));
-    out.push(line(format!("unknown commands {}", t.unknown_commands)));
+    out.push(line(format!(
+        "unknown commands {} prefixes {}",
+        t.unknown_commands, t.unknown_prefixes
+    )));
+    out.push(line(format!("wrong direction {}", t.wrong_direction)));
     out.push(line("Client server".to_string()));
     out.push(line(format!("connected {} {}", clients.len(), links.len())));
     out.push(line(format!(

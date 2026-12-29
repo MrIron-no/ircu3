@@ -60,6 +60,13 @@ pub(crate) struct Totals {
     pub(crate) accepts: u64,
     /// Commands no handler knows (`is_unco`: `421`).
     pub(crate) unknown_commands: u64,
+    /// P10 lines from a source the tree's copy does not know (`is_unpf`), dropped without a notice.
+    #[serde(default)]
+    pub(crate) unknown_prefixes: u64,
+    /// P10 lines from one of our own users or servers, coming back over the link (`is_wrdi`), dropped without a
+    /// notice.
+    #[serde(default)]
+    pub(crate) wrong_direction: u64,
     /// Client bytes sent and received (`is_cbs`, `is_cbr`) and seconds connected (`is_cti`).
     pub(crate) client_sent: u64,
     pub(crate) client_received: u64,
