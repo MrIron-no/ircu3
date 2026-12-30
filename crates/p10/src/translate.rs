@@ -109,6 +109,12 @@ pub enum LinkEvent {
         server: String,
         from: String,
     },
+    /// A `NICK` with a nick the mesh cannot hold, killed toward the peer (ircu2 `ms_nick`'s `Bad Nick` notice):
+    /// the nick, and the name of the line's source.
+    BadNick {
+        nick: String,
+        from: String,
+    },
     /// The peer squit us.
     LinkSquit,
     /// An `SL` (S-line), ignored: there is no P10 spam filter. Counted by the border.
@@ -422,6 +428,14 @@ impl Translator {
         m: &Message,
         now: u64,
     ) -> Inbound {
+        let cut;
+        let m = match cut_user_fields(m) {
+            Some(c) => {
+                cut = c;
+                &cut
+            }
+            None => m,
+        };
         let mut out = Inbound::default();
         // Direction (P11.md §1.2).
         let source = match m.source {
@@ -568,6 +582,48 @@ impl Translator {
                 },
             ));
             out.dropped = Some("bad ident or host");
+            return out;
+        }
+        // A nick the mesh cannot hold (too long, or a character it refuses): killed toward the peer and forgotten,
+        // as ircu2 `ms_nick` kills a nick `do_nick_name` would change (`m_nick.c` 305-345). A nick change takes
+        // the user off the mesh too, as ircu2's KILL to its other servers does.
+        let bad_nick = match (&m.body, source) {
+            (Body::Nick(ni), _) if !core_p10::nick_ok(&ni.nick) => Some((ni.numeric, &ni.nick)),
+            (Body::NickChange { nick, .. }, Some(Source::User(u))) if !core_p10::nick_ok(nick) => {
+                Some((u, nick))
+            }
+            _ => None,
+        };
+        if let Some((target, nick)) = bad_nick {
+            let peer = mirror
+                .peer
+                .and_then(|p| mirror.servers.get(&p))
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let cut =
+                crate::wire::truncate_bytes(nick, usize::from(ircu3_core::rules::MAX_NICKLEN));
+            let reason = format!("({nick} <- {cut}[{peer}])");
+            out.replies.push(Message::new(
+                Source::Server(mirror.our),
+                Body::Kill {
+                    target,
+                    path: mirror.our_name.clone(),
+                    reason: Some(reason.clone()),
+                },
+            ));
+            out.link.push(LinkEvent::BadNick {
+                nick: nick.clone(),
+                from: mirror.source_name(source),
+            });
+            if matches!(m.body, Body::NickChange { .. }) {
+                mirror.remove_user(target);
+                if let Some(session) = self.forget(target) {
+                    out.ops.push(P10Op::Quit {
+                        session,
+                        reason: format!("Killed ({} {reason})", mirror.our_name),
+                    });
+                }
+            }
             return out;
         }
         let me = Message {
@@ -1469,6 +1525,31 @@ fn core_flags(f: &ServerFlags) -> core_p10::ServerFlags {
 /// `now` (seconds) plus a relative `secs`, in milliseconds.
 fn abs_ms(now: u64, secs: u64) -> u64 {
     now.saturating_add(secs).saturating_mul(1000)
+}
+
+/// IRCu's `USERLEN`, `HOSTLEN` and `REALLEN` (`include/ircd_defs.h`).
+const USERLEN: usize = 10;
+const HOSTLEN: usize = 63;
+const REALLEN: usize = 50;
+
+/// A `NICK` introduction with its ident, host and realname cut to IRCu's limits, as ircu2 stores a remote user
+/// (`s_user.c` 557-561): a P10 server built with longer limits (a relay such as PyLink) introduces users with
+/// longer fields, and ircu2 takes them cut. `None` when nothing is too long.
+fn cut_user_fields(m: &Message) -> Option<Message> {
+    let Body::Nick(ni) = &m.body else {
+        return None;
+    };
+    if ni.user.len() <= USERLEN && ni.host.len() <= HOSTLEN && ni.realname.len() <= REALLEN {
+        return None;
+    }
+    let mut ni = ni.clone();
+    ni.user = crate::wire::truncate_bytes(&ni.user, USERLEN).to_string();
+    ni.host = crate::wire::truncate_bytes(&ni.host, HOSTLEN).to_string();
+    ni.realname = crate::wire::truncate_bytes(&ni.realname, REALLEN).to_string();
+    Some(Message {
+        source: m.source,
+        body: Body::Nick(ni),
+    })
 }
 
 #[cfg(test)]

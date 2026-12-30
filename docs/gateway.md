@@ -373,6 +373,11 @@ cert_sha256 = "<64 hex digits>"        # TLS (the default): the peer's certifica
   minute close the link (`Too many protocol violations`, noticed under `NETWORK`). A line from a source the gateway
   does not know (a user that quit or was killed while the line was on its way) or from one of its own users or
   servers is dropped and only counted, as ircu2 does: `STATS t` `prefixes` and `wrong direction`.
+- **P10 users are taken as ircu2 stores them.** An ident, host or realname longer than ircu2's `USERLEN` (10),
+  `HOSTLEN` (63) or `REALLEN` (50) is cut, so users from a P10 server built with longer limits (a relay such as
+  PyLink) are kept. A nick longer than 15 bytes or with a character IRC nicks may not hold is killed toward the peer
+  with ircu2's reason and noticed (`Bad Nick: <nick> From: <source> <peer>`, mask `OLDSNO`), not counted as a
+  violation.
 - **Operator notices from the P10 side reach every server.** The gateway takes no clients, so the notices only it can
   give travel the mesh and every server shows them to its operators as its own server notices (with its own server
   name), under the usual notice masks:

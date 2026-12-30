@@ -268,18 +268,6 @@ pub(crate) fn ts_stamp(origin: OriginId, ts: u64) -> Stamp {
     }
 }
 
-/// A nick a P10 server may introduce: 1 to `MAX_NICKLEN` bytes, a letter or one of ``[]\`^{}|_`` first, then also
-/// digits and `-` (ircu2 `IsNickChar`, `do_nick_name`).
-fn nick_ok(nick: &str) -> bool {
-    let special = |c: char| "[]\\`^{}|_".contains(c);
-    let mut chars = nick.chars();
-    nick.len() <= usize::from(rules::MAX_NICKLEN)
-        && chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || special(c))
-        && chars.all(|c| c.is_ascii_alphanumeric() || special(c) || c == '-')
-}
-
 /// One batch's context: the config, the emitter, the event (its stamp is the border's receipt time).
 struct Cx<'a> {
     cfg: P10Config,
@@ -640,7 +628,7 @@ impl Cx<'_> {
         if !state.p10.servers.contains_key(server)
             || numeric.0 > MAX_CLIENT_NUMERIC
             || state.users.contains_key(session)
-            || !nick_ok(nick)
+            || !crate::p10::nick_ok(nick)
             || !crate::p10::ident_ok(ident)
             || !crate::p10::host_ok(host)
         {
@@ -698,7 +686,7 @@ impl Cx<'_> {
     /// `NICK` change of a P10 user (ircu2 `ms_nick` with a user source; P11.md §7.2): a case change applies; a held
     /// nick collides ([`apply_nick::claim_nick`]); the nick TS becomes the given one.
     fn nick_change(&self, state: &mut State, session: SessionId, nick: &str, ts: u64) {
-        if !is_foreign(state, session) || !nick_ok(nick) {
+        if !is_foreign(state, session) || !crate::p10::nick_ok(nick) {
             return;
         }
         let Some(u) = state.users.get(&session) else {

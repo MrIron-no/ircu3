@@ -1433,6 +1433,10 @@ impl Server {
         let peer = l.info.name.clone();
         match e {
             LinkEvent::SlineIgnored => self.slines.counters.p10_ignored += 1,
+            LinkEvent::BadNick { nick, from } => {
+                // ircu2 `ms_nick` (`m_nick.c` 329-332).
+                self.snotice_network(SNO_OLDSNO, &format!("Bad Nick: {nick} From: {from} {peer}"));
+            }
             LinkEvent::Ping(params) => {
                 // `ms_ping` (ircd/m_ping.c:219-268): AsLL answered with the times, else `<origin> :<sender>`.
                 let peer_num = l.proto.mirror.peer;

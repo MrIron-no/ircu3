@@ -196,13 +196,10 @@ fn direction_checks() {
 #[test]
 fn users_with_unusable_ident_or_host_are_killed() {
     let mut l = Link::new();
-    let long_host = "h".repeat(64);
     for (ident, host) in [
         ("a!b", "h.example"),
         ("ab", "h@example"),
-        ("elevenchars", "h.example"),
         ("a\u{7f}b", "h.example"),
-        ("ab", long_host.as_str()),
     ] {
         let i = l.run(&format!("AF N Bad 1 1000 {ident} {host} B]AAAB AFAAC :bad"));
         assert_eq!(i.dropped, Some("bad ident or host"), "{ident} {host}");
@@ -214,6 +211,31 @@ fn users_with_unusable_ident_or_host_are_killed() {
         assert_eq!(l.mirror.find_nick("bad"), None);
         assert_eq!(l.tr.session_of(cn("AFAAC")), None);
     }
+}
+
+/// ircu2 stores a remote user's ident, host and realname cut to `USERLEN`, `HOSTLEN` and `REALLEN`
+/// (`s_user.c` 557-561), so a longer one is cut, not refused.
+#[test]
+fn long_idents_hosts_and_realnames_are_cut() {
+    let mut l = Link::new();
+    let host = "h".repeat(70);
+    let real = "r".repeat(60);
+    let i = l.run(&format!(
+        "AF N Long 1 1000 elevenchars {host} B]AAAB AFAAC :{real}"
+    ));
+    assert_eq!(i.dropped, None);
+    assert!(replies(&i).is_empty());
+    let Some(P10Op::Nick {
+        ident,
+        host,
+        realname,
+        ..
+    }) = i.ops.first()
+    else {
+        panic!("{:?}", i.ops);
+    };
+    assert_eq!(ident, "elevenchar");
+    assert_eq!((host.len(), realname.len()), (63, 50));
 }
 
 #[test]

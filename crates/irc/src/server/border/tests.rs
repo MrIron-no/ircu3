@@ -3410,6 +3410,78 @@ fn a_p10_server_outside_the_masks_is_squit_not_its_users_killed() {
     assert!(!lines.iter().any(|l| l.contains(" D BBAAA")), "{lines:?}");
 }
 
+/// A P10 server with a longer `USERLEN` or `HOSTLEN` introduces users ircu2 stores cut to its limits
+/// (`s_user.c` 557-561): they join the mesh with the cut fields, with no kill and no violation.
+#[test]
+fn long_p10_idents_and_hosts_are_cut_as_ircu2_stores_them() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("Az OM ABAAA +o");
+    b.take_link();
+    b.take(alice);
+    let host = format!("{}.relay.example", "h".repeat(60));
+    b.peer(&format!(
+        "Az N relayed 2 1767225000 averylongident {host} +i AAAAAA AzAAB :{}",
+        "r".repeat(60)
+    ));
+    b.settle();
+    let state = b.server.state();
+    let s = *state.nicks.get("relayed").expect("the user is on the mesh");
+    let u = &state.users[&s];
+    assert_eq!(u.ident, "averylongi");
+    assert_eq!(u.host.len(), 63);
+    assert_eq!(u.realname.len(), 50);
+    let lines = b.take_link();
+    assert!(!lines.iter().any(|l| l.contains(" D AzAAB")), "{lines:?}");
+    assert!(!has(&b.take(alice), "Protocol Violation"));
+}
+
+/// A nick the mesh cannot hold is killed toward the peer at once with ircu2's reason and noticed (`ms_nick`,
+/// `m_nick.c` 305-345), whether introduced or taken by a nick change; it is no protocol violation.
+#[test]
+fn a_p10_nick_the_mesh_cannot_hold_is_killed_as_ircu2_does() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("Az OM ABAAA +o");
+    b.take_link();
+    b.take(alice);
+    b.peer("Az N waytoolongnickname 2 1767225000 u h.example +i AAAAAA AzAAB :x");
+    let lines = b.take_link();
+    assert!(
+        has(
+            &lines,
+            &format!(
+                "AB D AzAAB :{} (waytoolongnickname <- waytoolongnickn[{PEER}])",
+                "mesh.testnet"
+            )
+        ),
+        "{lines:?}"
+    );
+    b.peer("Az N bob 2 1767225000 u h.example +i AAAAAA AzAAC :x");
+    b.settle();
+    assert!(b.server.state().nicks.contains_key("bob"));
+    b.peer("AzAAC N bob/relay 1767225100");
+    b.settle();
+    let lines = b.take_link();
+    assert!(has(&lines, "AB D AzAAC :"), "{lines:?}");
+    assert!(!b.server.state().nicks.contains_key("bob"));
+    let notices = b.take(alice);
+    assert!(
+        has(&notices, "Bad Nick: waytoolongnickname From: "),
+        "{notices:?}"
+    );
+    assert!(
+        has(&notices, "Bad Nick: bob/relay From: bob "),
+        "{notices:?}"
+    );
+    assert!(!has(&notices, "Protocol Violation"), "{notices:?}");
+    assert!(b.closed.is_empty(), "{:?}", b.closed);
+}
+
 /// `hunt_server` resolves this server first, then the mesh's servers, and only then the P10 side. This server's name
 /// is its member's client-visible name, which core knows (`NetConfig::names_member`): a P10 server carrying it is
 /// refused, and a query naming it is answered here.
@@ -3567,8 +3639,8 @@ fn a_p10_numeric_from_another_member_is_dropped() {
     assert!(b.take(alice).is_empty());
 }
 
-/// A P10 user's ident and host must be usable in a client line (no blank, `!`, `@`, control characters; ircu2's
-/// USERLEN 10 and HOSTLEN 63): otherwise the `NICK` is a protocol violation, the user is killed toward the peer and
+/// A P10 user's ident and host must be usable in a client line (no blank, `!`, `@`, control characters; longer
+/// ones are cut to ircu2's USERLEN 10 and HOSTLEN 63 first): otherwise the `NICK` is a protocol violation, the user is killed toward the peer and
 /// the mesh never holds it. NUL and CR in free text never reach the mesh.
 #[test]
 fn p10_users_with_unusable_ident_or_host_are_refused() {
@@ -3579,13 +3651,10 @@ fn p10_users_with_unusable_ident_or_host_are_refused() {
     b.peer("Az OM ABAAA +o");
     b.take_link();
     b.take(alice);
-    let long_host = "h".repeat(64);
     for (numeric, nick, ident, host) in [
         ("AzAAB", "bang", "a!b", "h.example"),
         ("AzAAC", "at", "ab", "h@example"),
-        ("AzAAD", "long", "elevenchars", "h.example"),
         ("AzAAE", "ctl", "a\u{1}b", "h.example"),
-        ("AzAAF", "hostlong", "ab", long_host.as_str()),
     ] {
         b.peer(&format!(
             "Az N {nick} 2 1767225000 {ident} {host} +i AAAAAA {numeric} :bad"

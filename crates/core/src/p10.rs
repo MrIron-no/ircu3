@@ -205,6 +205,18 @@ pub fn server_name_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// A P10 user's nick as the mesh takes it: at most [`rules::MAX_NICKLEN`](crate::rules::MAX_NICKLEN) bytes, a letter
+/// or one of ``[]\\`^{}|_`` first, then those, digits and `-` (ircu2 `do_nick_name`, `s_user.c`).
+pub fn nick_ok(nick: &str) -> bool {
+    let special = |c: char| "[]\\`^{}|_".contains(c);
+    let mut chars = nick.chars();
+    nick.len() <= usize::from(crate::rules::MAX_NICKLEN)
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || special(c))
+        && chars.all(|c| c.is_ascii_alphanumeric() || special(c) || c == '-')
+}
+
 /// IRCu's `USERLEN` (`include/ircd_defs.h`): the longest user name (ident).
 pub const MAX_IDENT: usize = 10;
 /// IRCu's `HOSTLEN` (`include/ircd_defs.h`): the longest host name.
