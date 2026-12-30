@@ -3366,6 +3366,50 @@ fn p10_servers_cannot_take_mesh_server_names() {
     assert!(!b.server.state().nicks.contains_key("ghost"));
 }
 
+/// A server behind the peer whose name the configured `servers` masks do not match is squit with ircu2's hub-mask
+/// reason and noticed, not counted as a violation; its users never reach the mesh, so no diff kills them one by one.
+#[test]
+fn a_p10_server_outside_the_masks_is_squit_not_its_users_killed() {
+    let mut b = B::new();
+    let (alice, _) = b.client(1, "alice");
+    b.gnuworld_links();
+    b.gnuworld_bursts();
+    b.peer("Az OM ABAAA +o");
+    b.take_link();
+    b.take(alice);
+    b.peer("Az S pylink.evilnet.org 2 0 1767225600 J10 BB]]] + :relay");
+    let lines = b.take_link();
+    assert!(
+        has(
+            &lines,
+            &format!(
+                "AB SQ pylink.evilnet.org 1767225600 :{PEER} is not allowed to hub for pylink.evilnet.org"
+            )
+        ),
+        "{lines:?}"
+    );
+    b.peer("BB N evillink 2 1767225000 relay pylink.evilnet.org +i AAAAAA BBAAA :relay");
+    b.settle();
+    let notices = b.take(alice);
+    assert!(
+        has(&notices, "P10 server pylink.evilnet.org refused: "),
+        "{notices:?}"
+    );
+    assert!(!has(&notices, "Protocol Violation"), "{notices:?}");
+    assert!(b.closed.is_empty(), "{:?}", b.closed);
+    let state = b.server.state();
+    assert!(
+        !state
+            .p10
+            .servers
+            .values()
+            .any(|s| s.name == "pylink.evilnet.org")
+    );
+    assert!(!state.nicks.contains_key("evillink"));
+    let lines = b.take_link();
+    assert!(!lines.iter().any(|l| l.contains(" D BBAAA")), "{lines:?}");
+}
+
 /// `hunt_server` resolves this server first, then the mesh's servers, and only then the P10 side. This server's name
 /// is its member's client-visible name, which core knows (`NetConfig::names_member`): a P10 server carrying it is
 /// refused, and a query naming it is answered here.

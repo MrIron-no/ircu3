@@ -892,6 +892,58 @@ impl Server {
         Ok(())
     }
 
+    /// Why the mesh refuses `si`, a server introduced behind the peer `peer` (the checks of core's P10 `SERVER`
+    /// apply that the mirror does not make), with the protocol violation to count, if any. The reasons are ircu2's
+    /// (`m_server.c`): its `SQUIT` of a refused server, where the hub mask of the peer's `Connect` block stands for
+    /// the configured `servers` masks. ircu2 squits the server that introduced a refused one, unless the refused
+    /// one arrives in a net junction (it then squits the junction's own server); the border squits the refused
+    /// server, so a P10 link is never dropped for a server behind it.
+    fn p10_server_refusal(
+        &self,
+        si: &ServerIntro,
+        peer: &str,
+    ) -> Option<(String, Option<&'static str>)> {
+        let name = &si.name;
+        if self.p10_name_taken(name) {
+            return Some((
+                "Server exists".into(),
+                Some("server named like a mesh server"),
+            ));
+        }
+        if !ircu3_core::p10::server_name_ok(name) {
+            return Some((
+                format!("Bogus server name ({name})"),
+                Some("bogus server name"),
+            ));
+        }
+        let cfg = self.p10_config()?;
+        if !cfg.server_allowed(name) {
+            return Some((format!("{peer} is not allowed to hub for {name}"), None));
+        }
+        let state = self.node.state();
+        if let Some(j) = state
+            .jupes
+            .get(&name.to_ascii_lowercase())
+            .filter(|j| ircu3_core::rules::jupe_active(j, self.now.wall_ms))
+        {
+            return Some((format!("Juped: {}", j.reason), None));
+        }
+        let numeric = si.numeric.core();
+        if numeric == cfg.numeric
+            || Some(numeric) == cfg.hydra_numeric()
+            || state
+                .network
+                .as_ref()
+                .is_some_and(|n| n.p10_member_servers().iter().any(|(_, m, _)| *m == numeric))
+        {
+            return Some((
+                "Server exists".into(),
+                Some("server numbered like a mesh server"),
+            ));
+        }
+        None
+    }
+
     /// `name` (ASCII case-insensitive) is a mesh server's or ours: this server's own `server_name`, a member's config
     /// name or client-visible name ([`NetConfig::names_member`](ircu3_core::netconfig::NetConfig::names_member)), or
     /// the mesh's P10 name. A P10 server may take none of them
@@ -977,22 +1029,29 @@ impl Server {
             self.p10_close(link, &bogus_timestamps(si));
             return;
         }
-        // A server behind the peer named like a mesh server: refused before the mirror sees it (ircu2's
-        // `exit_new_server`, a `SQUIT` toward the link), so the mirror and the mesh stay alike.
+        // A server behind the peer that the mesh refuses: squit before the mirror sees it, so the mirror and the mesh
+        // stay alike. Were the mirror to take it, the mesh would hold none of its users and every diff would kill
+        // them one by one ("Removed by the mesh").
         if let (Body::Server(si), Some(l)) = (&m.body, self.border.links.get(&link))
             && m.source.is_some()
-            && self.p10_name_taken(&si.name)
+            && let Some((reason, violation)) = self.p10_server_refusal(si, &l.info.name)
         {
             let squit = Message::new(
                 Source::Server(l.proto.mirror.our),
                 Body::Squit {
                     server: si.name.clone(),
                     link_ts: si.link_ts,
-                    reason: "Server exists".into(),
+                    reason: reason.clone(),
                 },
             );
             self.p10_send(link, &squit);
-            self.p10_violation(link, "server named like a mesh server");
+            match violation {
+                Some(why) => self.p10_violation(link, why),
+                None => self.snotice_network(
+                    SNO_NETWORK,
+                    &format!("P10 server {} refused: {reason}", si.name),
+                ),
+            }
             return;
         }
         let ours_before = self

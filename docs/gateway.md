@@ -561,7 +561,9 @@ that hub reports the move.
 
    `uplinks` is required: 1 to 32 server names, each matching a `servers` mask when masks are given, and neither a
    member's name nor `name`. A directly connected P10 server that is not listed is refused (`Server not allowed`);
-   servers behind it are checked against `servers` only.
+   servers behind it are checked against `servers` only. A server behind it that matches no mask is squit
+   (`<uplink> is not allowed to hub for <name>`, as ircu2 answers a server its hub mask refuses) and operators get
+   `P10 server <name> refused: <reason>`; the same goes for a juped server. The link stays up.
 
    `network_features` and `network_time` (both off by default) are the
    [compatibility gate](#compatibility-with-older-p10-servers) for P10 servers older than ircu2 `main`.
