@@ -13,7 +13,7 @@ How to configure, run, upgrade and try out an ircu3 server. To install one for t
     [Server notices of mesh links](#server-notices-of-mesh-links) · [Admin API](#admin-api) · [Metrics (Prometheus)](#metrics-prometheus) · [Files](#files) · [Client certificate](#client-certificate)
 - [P10 gateway (`ircu3-gateway`)](#p10-gateway-ircu3-gateway): see [gateway.md](gateway.md)
 - [Network config and membership changes (`network.toml`)](#network-config-and-membership-changes-networktoml)
-  - [Editing the running config: export, diff and lost updates](#editing-the-running-config-export-diff-and-lost-updates) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
+  - [Editing the running config: pull, edit, push](#editing-the-running-config-pull-edit-push) · [Registration checks](#registration-checks) · [S-lines (the spam filter)](#s-lines-the-spam-filter) · [Service members](#service-members) · [Verifying a chain; cservice-api's member pins](#verifying-a-chain-cservice-apis-member-pins) · [Joining a new server](#joining-a-new-server)
 - [Network admin UI (`ircu3-admin`)](#network-admin-ui-ircu3-admin)
   - [Install](#install) · [`admin.toml`](#admintoml) · [Users](#users) · [Security model](#security-model) · [The mesh map](#the-mesh-map) · [Editing the network config](#editing-the-network-config) · [History](#history)
 - [Hot reload](#hot-reload)
@@ -735,7 +735,7 @@ the event takes to spread, usually under a second) is not seen by it: both can b
 replacing the other, or the one signed first can arrive second and be refused as `not newer` by every server. Read
 `GET /network-chain` after a post to tell which happened: the new `Signed` entry's `parent` is the head you edited
 (applied), another head (applied over a change you had not seen), or the entry is missing and the head is as new
-(overtaken). `contrib/scripts/netconfig-deploy` does all of this; see the next section.
+(overtaken). `ircd network push` and `ircd network edit` do all of this; see the next section.
 
 With `[metrics] on_admin = true` the admin API also serves `GET /metrics`, behind the same token and guards (see
 [Metrics (Prometheus)](#metrics-prometheus)); without it `/metrics` is `404` here.
@@ -1043,10 +1043,58 @@ listener on loopback or a private network and, with `admin_token` set, add
 `-H "Authorization: Bearer $TOKEN"` to the `curl` call. A removed server cannot link again
 with its old certificate. A new server joins once the config that adds it has been accepted (next section).
 
-### Editing the running config: export, diff and lost updates
+### Editing the running config: pull, edit, push
 
-A local `network.toml` goes stale when another admin, or another machine, signs a config after it was written. Signing
-the stale file would silently undo their change. Start from the running config instead and post with a precondition:
+A local `network.toml` goes stale when another admin, or another machine, signs a config after it was written, for
+example from the admin web UI. Signing the stale file would silently undo their change. The running network is the
+source of truth: start from the config it runs and post with a precondition, so that a config changed in the
+meantime is refused instead of overwritten. `ircd network edit` does it in one go:
+
+```sh
+ircd network edit --key admin.key --url http://127.0.0.1:8080 --token-file admin.token
+```
+
+It fetches the running config (`GET /network-config`), opens it as `network.toml` in `$VISUAL`, `$EDITOR` or `vi`,
+and when you saved a change shows what it changes, with warnings (`ircd network diff`, below), asks, signs it with
+the admin key as the next version and posts it with `If-Match` on the config you started from. Leaving the editor
+without a change posts nothing. If the network's config changed while you edited, the member answers `412` and
+nothing changes; the command shows what changed on the network and how your file differs from the new running
+config (a change made there shows as undone by your file), and offers to reopen the editor with your file so you
+can redo your edit on top of it. An edit that is not posted is kept in the history directory (`--out`).
+
+To keep the file in a working directory or under version control, pull and push it instead:
+
+```sh
+ircd network pull --url http://127.0.0.1:8080 --token-file admin.token   # network.toml, network.base.json
+$EDITOR network.toml
+ircd network push --key admin.key --url http://127.0.0.1:8080 --token-file admin.token
+```
+
+`pull` writes the running config as `network.toml` and the answer as the base file `network.base.json`, which records
+which config the file is (a `network.toml` that differs is first kept in the history directory). `push` signs the file
+as the next version above the base, shows the diff with warnings, asks (`--yes` does not), and posts it with
+`If-Match` on the base's head. On a `412` it prints what changed on the network since the base and the file against
+the running config: pull again and redo the edit. After an applied push the base file records the new config.
+
+After a post, both read the chain back (`GET /network-chain`) and name the outcome: applied; applied over a change it
+had not seen (a config posted at another member at the same moment, which this one replaced: the change it undid is
+shown, and the command exits non-zero); or overtaken (that other config came first and this one was not applied).
+
+| Option (environment) | Meaning |
+| --- | --- |
+| `--key FILE` (`IRCU3_ADMIN_KEY`) | the network admin's secret key, default `./admin.key` (`push`, `edit`) |
+| `--url URL` (`IRCU3_ADMIN_URL`) | a member's admin API, default `http://127.0.0.1:8080` (plain HTTP) |
+| `--token-file FILE` (`IRCU3_ADMIN_TOKEN_FILE`) | the file holding `admin_token`; or the token itself in `IRCU3_ADMIN_TOKEN`. Never printed |
+| `--ssh HOST` | reach the admin API through an SSH tunnel to `HOST`; `--url` is then as seen from `HOST` |
+| `--base FILE` | the base file, default `./network.base.json` (`pull`, `push`; `push` uses it when it exists) |
+| `--no-base` | `push` without a precondition from the base file |
+| `--fetch` | `push`: sign against the running config fetched first, so the version is above it even when this machine's clock is behind; without a base file it becomes the base, and with no config yet the post is the network's first (`If-None-Match: *`) |
+| `--copy DEST` | once accepted, copy the file with `scp` to `DEST` (e.g. `root@hub1:/etc/ircu3/network.toml`), so a member that starts from disk starts from it; repeatable (`push`, `edit`) |
+| `--out DIR` | the history directory, default `./netconfig-history`: signed files, fetched configs, replaced and unposted files, named by time |
+| `--dry-run` | sign, but do not post (`push`, `edit`) |
+| `--yes`, `-y` | do not ask before posting (`push`, `edit`); `edit` then gives up on a `412` instead of reopening the editor |
+
+Underneath, these are the steps below, which also work by hand:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/network-config > base.json
@@ -1070,12 +1118,6 @@ name and links as unordered pairs, then warnings: `DANGER` for a removed member 
 admin key or network name and a removed P10 border; `caution` for removed links, re-pinned members, features switched
 on or off, a changed vote total, a role change and a moved P10 gateway. Each side is a JSON document as for export or a
 `network.toml`, which takes the version and admin key of the other side; `--json` prints the diff as JSON.
-
-`contrib/scripts/netconfig-deploy` wraps these steps; see [INSTALL.md](../INSTALL.md#upgrading) and its `--help`:
-`netconfig-deploy pull` writes `network.toml` and the base file `network.base.json`; a later deploy signs against the
-base, posts with `If-Match`, prints both diffs on a `412` (what changed on the network, and the file against the
-running config) and asks you to pull again; after the post it reads the chain back and says whether the config was
-applied, applied over a change it had not seen (showing the change it undid), or overtaken.
 
 ### Registration checks
 

@@ -10,6 +10,8 @@ use anyhow::Context;
 use ircu3_host::launch::Profile;
 use ircu3_host::{auth, netadmin, netdiff, netverify, process, tls, upgrade_cli};
 
+mod netsync;
+
 const USAGE: &str = "\
 Usage: ircd --config <path> [--pidfile <path>]
        ircd --version
@@ -21,6 +23,13 @@ Usage: ircd --config <path> [--pidfile <path>]
        ircd network verify --admin-key <hex> [--member-pins yaml|json] <chain.json|->
        ircd network export [--json] [--out <file>] <config.json|->
        ircd network diff [--json] <old> <new>
+       ircd network pull [--url <url>] [--token-file <file>] [--ssh <host>] [--base <file>]
+                         [--out <dir>] [<network.toml>]
+       ircd network push [--key <secret-file>] [--url <url>] [--token-file <file>] [--ssh <host>]
+                         [--base <file> | --no-base] [--fetch] [--copy <dest>]... [--out <dir>]
+                         [--dry-run] [--yes] [<network.toml>]
+       ircd network edit [--key <secret-file>] [--url <url>] [--token-file <file>] [--ssh <host>]
+                         [--copy <dest>]... [--out <dir>] [--dry-run] [--yes]
 
 Runs one mesh IRC node, or administers the signed network config.
 
@@ -81,6 +90,36 @@ network diff       prints what changes from the config in <old> to the one in <n
                    Each side is a JSON document as for export, or a network.toml (named
                    *.toml, or not JSON), which takes the version and admin key of the other
                    side. --json prints {\"changes\": [..], \"warnings\": [..]} instead.
+network pull       fetches the running config from a member (GET /network-config) and writes
+                   it as <network.toml> (default ./network.toml), and the answer as the base
+                   file (--base, default ./network.base.json) that records which config it
+                   is. A <network.toml> that differs is first kept in --out.
+network push       signs <network.toml> as the next version above the base (its version is
+                   the signing time), shows the diff with warnings, asks (unless --yes) and
+                   posts it with If-Match on the base's head. When the network's config
+                   changed since the base (HTTP 412) nothing changes: it prints what changed
+                   on the network and how the file differs from the running config; pull
+                   again and redo the edit. After the post it reads the chain back and says
+                   whether the config was applied, applied over a change posted at another
+                   member at the same moment (showing what it undid; exit status 1), or
+                   overtaken by one; an applied push updates the base file. --no-base posts
+                   without a precondition; --fetch signs against the running config fetched
+                   first (for a clock that is behind; without a base file it becomes the
+                   base, and with no config yet the post is the network's first);
+                   --dry-run signs without posting; --copy scp's the file to each <dest>
+                   once accepted (e.g. root@hub1:/etc/ircu3/network.toml).
+network edit       fetches the running config, opens it in $VISUAL, $EDITOR or vi, and when
+                   the file changed shows the diff with warnings, asks (unless --yes),
+                   signs and posts it with If-Match. On HTTP 412 it shows what changed on
+                   the network and offers to reopen the editor with your file, to redo the
+                   edit on the new running config. An edit not posted is kept in --out.
+                   pull, push and edit: --key (IRCU3_ADMIN_KEY, default ./admin.key) is the
+                   secret key; --url (IRCU3_ADMIN_URL, default http://127.0.0.1:8080) a
+                   member's admin API; the admin token is read from --token-file
+                   (IRCU3_ADMIN_TOKEN_FILE) or IRCU3_ADMIN_TOKEN and never printed; --ssh
+                   reaches the admin API through an SSH tunnel to <host> (--url is then as
+                   seen from there); --out (default ./netconfig-history) keeps the signed
+                   files, fetched configs and replaced files.
 
 SIGHUP reloads node.toml as REHASH does; SIGTERM and SIGINT stop the server.
 
@@ -126,6 +165,8 @@ enum Command {
         new: PathBuf,
         json: bool,
     },
+    /// `ircd network pull|push|edit`: talk to a member's admin API.
+    NetSync(netsync::SyncArgs),
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -158,13 +199,18 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 
 /// `ircd network keygen|sign|verify …`.
 fn parse_network_args(args: &[String]) -> Result<Command, String> {
-    let sub = args
-        .first()
-        .ok_or("network needs a subcommand: keygen, sign, verify, export or diff")?;
+    let sub = args.first().ok_or(
+        "network needs a subcommand: keygen, sign, verify, export, diff, pull, push or edit",
+    )?;
+    let env = |name: &str| std::env::var(name).ok();
+    let sync = |sub| netsync::parse(sub, &args[1..], env).map(Command::NetSync);
     match sub.as_str() {
         "verify" => return parse_verify_args(&args[1..]),
         "export" => return parse_export_args(&args[1..]),
         "diff" => return parse_diff_args(&args[1..]),
+        "pull" => return sync(netsync::Sub::Pull),
+        "push" => return sync(netsync::Sub::Push),
+        "edit" => return sync(netsync::Sub::Edit),
         _ => {}
     }
     let mut key = None;
@@ -209,7 +255,7 @@ fn parse_network_args(args: &[String]) -> Result<Command, String> {
             out,
         }),
         other => Err(format!(
-            "unknown network subcommand {other:?}: expected keygen, sign, verify, export or diff"
+            "unknown network subcommand {other:?}: expected keygen, sign, verify, export, diff, pull, push or edit"
         )),
     }
 }
@@ -391,7 +437,7 @@ fn password_from_input(input: &str) -> anyhow::Result<&str> {
 }
 
 /// `ircd hash-password`, `ircd pin` and `ircd network keygen|sign|verify|export|diff`: offline admin tools, no
-/// runtime.
+/// runtime; `ircd network pull|push|edit`, which talk to a member's admin API.
 fn run_admin_command(cmd: Command) -> anyhow::Result<()> {
     match cmd {
         Command::HashPassword => {
@@ -463,6 +509,7 @@ fn run_admin_command(cmd: Command) -> anyhow::Result<()> {
                 print!("{}", netdiff::render(&diff));
             }
         }
+        Command::NetSync(args) => netsync::run(&args)?,
         Command::Help | Command::Version | Command::Run { .. } | Command::Upgrade(_) => {
             unreachable!("not an admin command")
         }
@@ -727,6 +774,36 @@ mod tests {
             let e = parse_args(&args(&bad)).expect_err("bad");
             assert!(e.contains(why), "{bad:?}: {e}");
         }
+    }
+
+    #[test]
+    fn network_pull_push_edit_args() {
+        for (sub, want) in [
+            ("pull", netsync::Sub::Pull),
+            ("push", netsync::Sub::Push),
+            ("edit", netsync::Sub::Edit),
+        ] {
+            match parse_args(&args(&["network", sub, "--url", "http://127.0.0.1:9"])) {
+                Ok(Command::NetSync(a)) => {
+                    assert_eq!(a.sub, want);
+                    assert_eq!(a.url, "http://127.0.0.1:9");
+                }
+                other => panic!("{sub}: {other:?}"),
+            }
+        }
+        match parse_args(&args(&["network", "push", "--fetch", "n.toml"])) {
+            Ok(Command::NetSync(a)) => {
+                assert!(a.fetch);
+                assert_eq!(a.file, PathBuf::from("n.toml"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let e = parse_args(&args(&["network", "pull", "--fetch"])).expect_err("bad");
+        assert!(e.contains("not an option of network pull"), "{e}");
+        assert_eq!(
+            parse_args(&args(&["network", "edit", "--help"])),
+            Ok(Command::Help)
+        );
     }
 
     #[test]

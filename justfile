@@ -23,11 +23,6 @@ build *flags:
 install *args:
     contrib/scripts/install {{args}}
 
-# Sign ./network.toml with ./admin.key and post it to a member (contrib/scripts/netconfig-deploy --help):
-# just netconfig-deploy [--ssh hub1.example.net] [--token-file token] [--fetch]
-netconfig-deploy *args:
-    contrib/scripts/netconfig-deploy {{args}}
-
 # Format all crates.
 fmt:
     cargo fmt --all

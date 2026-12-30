@@ -141,7 +141,7 @@ function banners(v) {
   }
   if (v.running_error) out.push(alert("bad", h("b", {}, "The hub does not answer: "), v.running_error));
   if (!v.running && !v.running_error) {
-    out.push(alert("info", "The hub runs no signed config yet. Sign the network's first config with ", h("code", {}, "ircd network sign"), " and post it with netconfig-deploy; then edit it here."));
+    out.push(alert("info", "The hub runs no signed config yet. Sign the network's first config with ", h("code", {}, "ircd network sign"), " and post it with ", h("code", {}, "ircd network push --fetch"), "; then edit it here."));
   }
   if (!v.can_edit) {
     out.push(alert("info", st.env.session.network_admin_key

@@ -1134,7 +1134,7 @@ pub fn rebase(
 // ---------------------------------------------------------------------------------------------------------------
 // The outcome of an apply
 
-/// What became of a posted config, read from the chain afterwards (as `netconfig-deploy` does).
+/// What became of a posted config, read from the chain afterwards (as `ircd network push` does).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {

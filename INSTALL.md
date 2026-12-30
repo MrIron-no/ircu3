@@ -511,31 +511,34 @@ An upgrade of a server with TLS connections needs kTLS: with `[upgrade] enabled 
 - **Network config changes** (members, links, network-wide settings) are signed by the admin and posted to any
   server, independently of a binary upgrade; see
   [Network config and membership changes](docs/operating.md#network-config-and-membership-changes-networktoml).
-  `just netconfig-deploy` does it in one step: it signs `./network.toml` with `./admin.key`, posts it to a member,
-  waits until the member serves it, and can copy the file to the members' `/etc/ircu3`:
+  Edit the config the network runs, not a local copy that may be stale: `ircd network edit` fetches it from a
+  member, opens it in your editor, shows what your change does (with warnings), signs it with `./admin.key` and
+  posts it:
 
   ```sh
-  just netconfig-deploy --key admin.key --ssh hub1.example.net --token-file hub1.token \
+  ircd network edit --key admin.key --ssh hub1.example.net --token-file hub1.token
+  ```
+
+  Or keep the file in a working directory (or under version control): `pull` writes it, `push` signs and posts it.
+
+  ```sh
+  ircd network pull --ssh hub1.example.net --token-file hub1.token   # writes network.toml, network.base.json
+  $EDITOR network.toml
+  ircd network push --key admin.key --ssh hub1.example.net --token-file hub1.token \
       --copy root@hub1.example.net:/etc/ircu3/network.toml network.toml
   ```
 
-  `--ssh` reaches the member's admin API (which listens on 127.0.0.1) through an SSH tunnel; `--fetch` signs against
-  the running config, for a signing machine whose clock may be behind; `--dry-run` signs without posting. See `contrib/scripts/netconfig-deploy --help`.
-
-  To edit the config the network runs rather than a local copy that may be stale, pull it first:
-
-  ```sh
-  just netconfig-deploy pull --ssh hub1.example.net --token-file hub1.token   # writes network.toml, network.base.json
-  $EDITOR network.toml
-  just netconfig-deploy --key admin.key --ssh hub1.example.net --token-file hub1.token network.toml
-  ```
-
-  The deploy then posts with `If-Match` on the config it was pulled from. If someone changed the network's config in
-  the meantime the member refuses it (nothing changes), and the script prints what changed on the network and how your
-  file differs from the running config: pull again and redo the edit. After an accepted post it reads the chain back
-  and reports whether the config was applied, applied over a change posted at another member at the same moment
+  `--ssh` reaches the member's admin API (which listens on 127.0.0.1) through an SSH tunnel; `--copy` copies the
+  file to the members' `/etc/ircu3` once it is accepted, so a member that starts from disk starts from it; `--dry-run`
+  signs without posting. The post carries `If-Match` on the config the edit started from. If someone changed the
+  network's config in the meantime the member refuses it (nothing changes), and the command prints what changed on
+  the network and how your file differs from the running config: `edit` offers to reopen the editor to redo the edit
+  on the new config, after `push` pull again and redo the edit. After an accepted post it reads the chain back and
+  reports whether the config was applied, applied over a change posted at another member at the same moment
   (showing the change it undid), or overtaken by such a change; see
-  [Editing the running config](docs/operating.md#editing-the-running-config-export-diff-and-lost-updates).
+  [Editing the running config](docs/operating.md#editing-the-running-config-pull-edit-push).
+  These replace `contrib/scripts/netconfig-deploy` with the same options and environment variables:
+  `ircd network pull` for `netconfig-deploy pull`, `ircd network push` for a deploy.
 - The order of a rolling upgrade, and how builds of different releases link, are in
   [Upgrading](docs/operating.md#upgrading); the mechanism, its limits and the Docker test builds are in
   [Hot reload](docs/operating.md#hot-reload).
