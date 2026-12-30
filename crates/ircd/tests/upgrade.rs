@@ -1215,8 +1215,13 @@ fn the_old_process_hands_the_main_pid_over_before_it_exits() {
         Some(true),
         "the old process waits for the barrier: {seen:?}"
     );
+    // The successor writes to the same socket, so its READY=1 may land between the old
+    // process's MAINPID= and BARRIER=1; the old process itself sends nothing in between.
     assert_eq!(
-        seen.get(at + 1).map(|(m, ..)| m.as_str()),
+        seen[at + 1..]
+            .iter()
+            .map(|(m, ..)| m.as_str())
+            .find(|m| *m != successor_ready),
         Some("BARRIER=1"),
         "{seen:?}"
     );
